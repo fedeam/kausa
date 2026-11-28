@@ -1001,10 +1001,11 @@ before this ADR and kurita's ADR 0008 are accepted:
    and the `kubectl auth can-i` matrix unchanged.
 2. A full fact queue at the longest names adds at most 2 MiB (0027's point 10, unchanged).
 3. The table of created Incidents at 500 entries is at most 0.5 MiB.
-4. 1024 `Detected` Events and 1024 Incident creates in a row: no watch error, relist or restart in
-   kausa or kurita; the drain time recorded against the 7.9 to 21.5 seconds of Events alone, with
-   the `get`s of point 3's read counted and the time they held the slot, and the fact queue's
-   length recorded while they ran.
+4. 1,024 failing workloads; 500 Incident creates, then 524 answered `refused{table-full}`, and
+   their 1,024 `Detected` Events in a row: no watch error, relist or restart in kausa or kurita;
+   the drain time recorded against the 7.9 to 21.5 seconds of Events alone, with the `get`s of
+   point 3's read counted and the time they held the slot, and the fact queue's length recorded
+   while they ran.
 5. A sweep of 1,000 Incidents, kausa's worst case between two sweeps (point 4), deletes the 500
    beyond the cap within its 30 seconds and causes no relist.
 6. The stored sizes of both resources, `managedFields` included, on k3s with its default
@@ -1016,6 +1017,9 @@ before this ADR and kurita's ADR 0008 are accepted:
    counted, the incidents' Events and `detected` messages are all written and posted (within
    `--notify-max-per-hour`), and after a restart that adds 500 more, one sweep returns the count
    to 500 inside its 30 seconds.
+
+[Measure the Incident resource and the remediation
+report](../how-to/measure-incidents.md) says how to run each measurement.
 
 kurita's ADR 0008 adds two bars of its own (its 8 and 9, in its own numbering), on its relist and
 its cap; the two ADRs are accepted together. If bar 2 fails after the trims of point 3, the

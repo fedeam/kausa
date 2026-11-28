@@ -1,4 +1,4 @@
-# 2026-11-28 — The remediation report
+# 2026-11-28 — The remediation report and the incident measurements
 
 ## Request
 
@@ -72,3 +72,63 @@ document it.
 - Add the fixture `tests/e2e/fixtures/kurita-remediation-crd.yaml`, kurita's
   CustomResourceDefinition, and run the kind test in both scopes on GitHub Actions before 0028 is
   accepted.
+
+## The incident measurements
+
+
+### Request
+
+Write the scripts that measure the "Conditions of acceptance" of [0028. Publish each incident as
+an immutable Incident that only kausa writes, and report by webhook what kurita proposed for it,
+both off by default](../adr/0028-incident-resource-and-remediation-report.md) and probe the API
+server answers its "Not verified" section relies on, without running them.
+
+### What was done
+
+- **The scripts**, in `tests/bench/`, with their shared helpers in `bench-lib.sh`:
+  - `measure-start.sh --configs`: bar 1, kausa's idle memory with its defaults, with
+    `--incidents` and with the remediation report, through a logging `kubectl proxy`;
+  - `measure-incidents.sh bar4`: 1,024 failing Deployments among about 10,000 parked Pods, read
+    through the API server's audit log (`audit-policy.yaml`) and kausa's counters: the drain
+    time, the owner lookup's `get`s and their times, the fact queue's length derived from the
+    counters, memory before and after, and the watch counters; `bar4-slow` pads the first 256
+    with the largest annotation the API server allows;
+  - `measure-incidents.sh bar5`: a sweep of 1,000 Incidents seeded as the admin;
+  - `measure-incidents.sh bar8`: more than 500 fingerprints settling within an hour, against a
+    fake webhook, with a restart and, with `--refill`, a second one;
+  - `measure-cel-cost.sh`: bar 7, both CustomResourceDefinitions against the CEL cost budget;
+  - `probe-api.sh`: an ownerReference's `uid` of `x`, an Event's `regarding.uid` of `x`, `..`
+    and `?` in a looked-up name with kausa's own token, a ReplicaSet's revisions, and
+    `object.kind`'s pattern against a kind `fooBar`;
+  - `incidents_summary.py`, which reads a run's files into the bars' figures.
+- **Their safety**: the context only from `KAUSA_BENCH_CONTEXT`, checked to be kind by name, by
+  `kind get clusters` and by its server unless `--not-kind` is passed; everything in namespaces
+  named `bench0028-*`; cleanup on exit, also on failure; no token, kubeconfig or certificate
+  printed; `measure-start.sh --configs` refuses an existing Incident CustomResourceDefinition and
+  `--not-kind`, since kausa's start sweep lists every Incident, and checks its ports free before
+  each start; `probe-api.sh` checks the API server's certificate with the context's certificate
+  authority, as data or as a file, or refuses.
+- **The documentation**: [Measure the Incident resource and the remediation
+  report](../how-to/measure-incidents.md), linked from the front page, from [Set up a development
+  environment and run the checks](../how-to/develop.md) and from the ADR's "Conditions of
+  acceptance"; a line in the changelog.
+- **What was checked**: each script passes `shellcheck -x` and `bash -n`, the Python passes
+  `py_compile`, each `--help` runs under macOS's `/bin/bash` 3.2, and the refusals that need no
+  cluster were run. **None of the scripts has been run against a cluster**: no cluster and no
+  Docker were used, so no figure of the ADR comes from them yet, and no workflow runs them.
+
+### Decisions
+
+- **Bar 4's figure**: the table holds 500 entries, so one process cannot make 1,024 Incident
+  creates. The bar now reads 1,024 failing workloads; 500 Incident creates, then 524 answered
+  `refused{table-full}`, and their 1,024 `Detected` Events in a row. 0028 stays `proposed`.
+- **The runs are not committed**: `tests/bench/runs/*-0028-*/` is ignored, since a run holds
+  kausa's log and audit lines with the cluster's own names; the figures go to the ADR or a
+  research page. The kind configuration goes there too, as it holds the checkout's absolute
+  path.
+
+### Follow-ups
+
+- Run every script on a kind cluster kept for the bench, then the Raspberry Pi half of bars 1
+  to 4 and bar 7 on the oldest supported k3s, and record the figures in 0028.
+- The bullets of "Not verified" with no script, listed in the how-to, stay open.

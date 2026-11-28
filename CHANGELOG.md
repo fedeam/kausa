@@ -82,6 +82,11 @@ the request to the model provider; the only change in that request is `D013`'s n
   lines: `remediation ignored`, `remediation source missing`, `remediation dropped` and `remediation
   capped`. Off, kausa sends no request about Remediations, and its renders, role and metrics are
   unchanged.
+- Scripts in `tests/bench/` for the measurements 0028 asks before it is accepted, not yet run:
+  `measure-incidents.sh` (bars 4, 5 and 8, with an audit policy for kind), `measure-cel-cost.sh`
+  (bar 7), `probe-api.sh` (the API server's answers its "Not verified" section relies on), and
+  `measure-start.sh --configs` (idle memory with incidents and the report on); [Measure the
+  Incident resource and the remediation report](docs/how-to/measure-incidents.md).
 
 ### Changed
 

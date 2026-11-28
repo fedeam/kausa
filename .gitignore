@@ -3,6 +3,10 @@
 /target-fuzz/
 __pycache__/
 
+# The runs of the ADR 0028 measurements hold kausa's logs and a cluster's audit lines
+# (docs/how-to/measure-incidents.md); their figures go to the docs, not the runs themselves
+/tests/bench/runs/*-0028-*/
+
 # Private agent notes (see AGENTS.md)
 .claude/
 
