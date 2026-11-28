@@ -816,6 +816,116 @@ fn help_lists_the_incident_flags_and_what_kausa_writes() {
     assert!(help.lines().all(|l| l.len() <= 84), "{help}");
 }
 
+// `kausa run --report-remediations` (docs/adr/0028-incident-resource-and-remediation-report.md,
+// point 6): it needs --incidents and --notify-url-file and is not used with --dry-run, so it is
+// never silently off; each refused combination is a usage error with the exact message, before
+// anything connects, and the accepted form fails only on the missing cluster.
+
+const REPORT_NOT_IN_DRY_RUN: &str =
+    "--report-remediations is not used with --dry-run: no message is sent";
+const REPORT_NEEDS_INCIDENTS: &str = "--report-remediations needs --incidents";
+const REPORT_NEEDS_URL_FILE: &str = "--report-remediations needs --notify-url-file";
+
+#[test]
+fn the_report_of_remediations_refuses_every_other_combination() {
+    let dir = notify_dir("report-remediations");
+    let url = file(&dir, "url", HOOK);
+    let report = "--report-remediations";
+    let cases: [(Vec<&str>, &str); 9] = [
+        (vec!["run", report], REPORT_NEEDS_INCIDENTS),
+        (
+            vec!["run", report, "--notify-url-file", &url],
+            REPORT_NEEDS_INCIDENTS,
+        ),
+        (vec!["run", report, "--incidents"], REPORT_NEEDS_URL_FILE),
+        (
+            vec!["run", "--incidents", report, "--no-events"],
+            REPORT_NEEDS_URL_FILE,
+        ),
+        (vec!["run", report, "--dry-run"], REPORT_NOT_IN_DRY_RUN),
+        (
+            vec!["run", report, "--notify-url-file", &url, "--dry-run"],
+            REPORT_NOT_IN_DRY_RUN,
+        ),
+        // --incidents with --dry-run is refused first, by its own check.
+        (
+            vec!["run", "--incidents", report, "--dry-run"],
+            INCIDENTS_NOT_IN_DRY_RUN,
+        ),
+        (
+            vec![
+                "run",
+                "--incidents",
+                report,
+                "--notify-url-file",
+                &url,
+                "--dry-run",
+            ],
+            INCIDENTS_NOT_IN_DRY_RUN,
+        ),
+        // An endpoint changes nothing.
+        (
+            vec!["run", report, "--endpoint", ENDPOINT, "--model", "m"],
+            REPORT_NEEDS_INCIDENTS,
+        ),
+    ];
+    for (args, message) in cases {
+        assert_usage_error(&kausa(&args), message, &format!("{args:?}"));
+    }
+}
+
+#[test]
+fn run_accepts_the_report_of_remediations_and_fails_only_on_the_missing_cluster() {
+    let dir = notify_dir("report-accepted");
+    let url = file(&dir, "url", HOOK);
+    for args in [
+        vec![
+            "run",
+            "--incidents",
+            "--report-remediations",
+            "--notify-url-file",
+            &url,
+        ],
+        vec![
+            "run",
+            "--report-remediations",
+            "--notify-url-file",
+            &url,
+            "--incidents",
+        ],
+        vec![
+            "run",
+            "--incidents",
+            "--report-remediations",
+            "--notify-url-file",
+            &url,
+            "--no-events",
+            "--namespace",
+            "shop",
+        ],
+    ] {
+        assert_gets_past_the_flags(&kausa(&args), &format!("{args:?}"));
+    }
+}
+
+#[test]
+fn help_lists_the_report_of_remediations() {
+    let output = kausa(&["--help"]);
+    assert_eq!(output.status.code(), Some(0));
+    let help = stdout(&output);
+    let lines: Vec<&str> = help.lines().collect();
+    let expected = [
+        "  --incident-days <N>    Delete Incidents older than N days (1-30, default 1)",
+        "  --report-remediations  Post kurita's proposals for these Incidents to the",
+        "                         webhook (needs --incidents and --notify-url-file)",
+        "  --notify-url-file <PATH>  Post each detection and each new explanation to the",
+    ];
+    assert!(
+        lines.windows(expected.len()).any(|w| w == expected),
+        "the report line does not follow --incident-days: {help}"
+    );
+}
+
 // `kausa run --notify-*` (docs/adr/0015-notifications.md): usage errors with the exact message,
 // in the order of the checks, before anything connects, and never with the content of the URL
 // or token file; the accepted setups get past the flags and fail only on the missing cluster.
@@ -1637,7 +1747,8 @@ fn help_lists_the_notify_flags_and_where_data_goes() {
         "  --notify-telegram-chat-id <ID>  telegram's chat: an integer or @channel",
         "  --notify-token-file <PATH>  json only: a bearer token for the webhook",
         "  --notify-allow-http       Allow a plain http:// webhook (local or in-cluster)",
-        "  --notify-max-per-hour <N>  Detections posted in any hour (1-3600, default 30)",
+        "  --notify-max-per-hour <N>  Detections posted in any hour (1-3600, default 30);",
+        "                            as many remediations, counted apart",
     ] {
         assert!(lines.contains(&line), "missing '{line}': {help}");
     }

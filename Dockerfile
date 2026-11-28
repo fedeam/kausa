@@ -391,6 +391,25 @@ RUN set -eu; \
       helm lint --strict charts/kausa $scope $on > /tmp/lint 2>&1 || { cat /tmp/lint >&2; fail "helm lint --strict with $scope fails with incidents on"; }; \
     done; \
     rm -f /tmp/lint
+# The remediation report (docs/adr/0028-incident-resource-and-remediation-report.md), off by
+# default. With incidents.reportRemediations, the Incidents and the notifications on, kausa's
+# ClusterRole or each Role gets list and watch on kurita.fedeam.com's remediations right after the
+# incidents rule, and the args get --report-remediations right after the --incident-days value;
+# nothing else changes. Off, the render is the one without the key, byte for byte, and names no
+# remediations. tests/chart/render.sh checks the same renders in more detail, and every refusal.
+RUN set -eu; \
+    base="--set incidents.enabled=true --set notifications.enabled=true --set notifications.existingSecret=w"; \
+    fail() { echo "remediation report: $*" >&2; exit 1; }; \
+    render() { helm template kausa charts/kausa --kube-version 1.36.0 --namespace kausa-system "$@" || fail "does not render with $*"; }; \
+    for scope in "--set rbac.scope=cluster" "--set rbac.scope=namespaced --set rbac.namespaces={e2e-a,e2e-b}"; do \
+      off=$(render $scope $base); \
+      [ "$off" = "$(render $scope $base --set incidents.reportRemediations=false)" ] || fail "$scope: false renders unlike no key"; \
+      if printf '%s\n' "$off" | grep -qi 'remediation\|kurita'; then fail "$scope: the report off names remediations"; fi; \
+      on=$(render $scope $base --set incidents.reportRemediations=true); \
+      expected=$(printf '%s\n' "$off" | awk '{ print }; days { match($0, /^ */); printf "%s- --report-remediations\n", substr($0, 1, RLENGTH); days = 0 }; /^ *- --incident-days$/ { days = 1 }; $0 == "    verbs: [\"create\", \"list\", \"delete\"]" { print "  - apiGroups: [\"kurita.fedeam.com\"]"; print "    resources: [\"remediations\"]"; print "    verbs: [\"list\", \"watch\"]" }'); \
+      [ "$(printf '%s\n' "$on" | grep -c 'kurita.fedeam.com')" -ge 1 ] || fail "$scope: no remediations rule"; \
+      [ "$on" = "$expected" ] || fail "$scope: not the render off with the remediations rule after the incidents rule and --report-remediations"; \
+    done
 # Notifications (docs/adr/0015-notifications.md), off by default. With notifications.enabled, the
 # args get --notify-url-file /var/run/secrets/kausa-notify/url --notify-format "<format>" and, by
 # format, the Telegram chat id, the token file and --notify-allow-http, before --metrics-address;

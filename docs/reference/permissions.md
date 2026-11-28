@@ -23,7 +23,8 @@ needs a Lease: [0019. Offer an optional standby replica that takes over through 
 Lease, elected by kausa's own code](../adr/0019-high-availability.md); why kausa may create and
 delete its own Incidents, a decision still `proposed`: [0028. Publish each incident as an immutable
 Incident that only kausa writes, and report by webhook what kurita proposed for it, both off by
-default](../adr/0028-incident-resource-and-remediation-report.md), point 5. The kind test
+default](../adr/0028-incident-resource-and-remediation-report.md), point 5, which also lets kausa
+`list` and `watch` kurita's Remediations with the report on. The kind test
 (`tests/e2e/run.sh`) checks the installed role against this table with `kubectl auth can-i`, both
 what it allows and a list of what it must refuse, in each scope; both scopes passed on 2026-10-28 on
 the maintainer's machine. Its cases for the `incidents` row, with incidents on and off, passed in
@@ -54,6 +55,7 @@ The kind test checks that the `kubectl auth can-i` lists stay the same with noti
 | `batch` | `jobs` | `get` | Follow a Job's owner reference to its CronJob, for a Pod or for an event about the Job (`D008`, `D011`) |
 | `kausa.fedeam.com` | `explanations` | `list`, `create`, `patch`, `delete` | Only while kausa writes history. `list`: read one object by name (a `metadata.name` field selector) before a write, and the sweep; `create`: an incident's first explanation; `patch`: append to its history (`status` and `resourceVersion` only; `spec` is immutable); `delete`: retention by age and by count ([Explanation resource](explanation-resource.md)) |
 | `kausa.fedeam.com` | `incidents` | `create`, `list`, `delete` | Only while kausa creates Incidents. `create`: one immutable Incident per settled incident; `list`: the sweep, never a read before a create; `delete`: retention by age and by count, each with the listed UID and `resourceVersion` as preconditions ([Incident resource](incident-resource.md)) |
+| `kurita.fedeam.com` | `remediations` | `list`, `watch` | Only while kausa reports kurita's remediations (`incidents.reportRemediations`, which needs incidents and notifications on). The Remediation watch: each object is reduced at once to the fields kausa checks and is not kept ([The `remediation` message](data-sent-in-notifications.md#the-remediation-message)). No `get` and no write. The chart installs no CustomResourceDefinition for it: kurita does |
 
 The `explanations` rule comes after the others and only with the history on; why kausa may write
 its own resource: [0014. Keep each incident's full explanations in a namespaced Explanation
@@ -63,7 +65,10 @@ only with incidents on: with the defaults, the rules are byte for byte what they
 `tests/chart/render.sh`). With `dryRun` the chart turns incidents off, since kausa refuses
 `--incidents` with `--dry-run`; the rule and the flag come from the same helper,
 `kausa.writesIncidents`, so the rule is never granted to a kausa that does not use it, nor the
-reverse.
+reverse. The `remediations` rule comes right after it, and only with the report on; with the
+report off the rules are what they are with incidents alone. The rule and `--report-remediations`
+come from one helper too, `kausa.reportsRemediations`, and the chart refuses the value without
+incidents, without notifications or with `dryRun` instead of leaving it off.
 
 ## Where the permissions apply
 
@@ -81,6 +86,7 @@ without it. It changes where the rows above apply, never which rows there are:
 | `batch` `jobs`: `get` | every namespace | the listed namespaces only |
 | `kausa.fedeam.com` `explanations`: `list`, `create`, `patch`, `delete` (history on) | every namespace | the listed namespaces only |
 | `kausa.fedeam.com` `incidents`: `create`, `list`, `delete` (incidents on) | every namespace | the listed namespaces only |
+| `kurita.fedeam.com` `remediations`: `list`, `watch` (report on) | every namespace | the listed namespaces only |
 | ClusterRole and ClusterRoleBinding | created | not created |
 
 - **`cluster`**: one ClusterRole and one ClusterRoleBinding, as in v0.1, and kausa watches every
@@ -188,23 +194,32 @@ What the kind test asks `kubectl auth can-i`, as kausa's service account
   `deletecollection` and any verb on `incidents/status` `no`; subjects bound to `view`, `edit` and
   `admin` can `get`, `list` and `watch` Incidents and nothing else on them. Turning incidents off
   again gives the defaults' matrix.
+- **The report of Remediations**, in both scopes (written, not run as of 2026-11-28): with the
+  report off, every verb on `remediations` `no`. With it on, `list` and `watch` on `remediations`
+  `yes` where kausa watches and `no` elsewhere, the rule last, right after the `incidents` one;
+  `get`, `create`, `update`, `patch`, `delete`, `deletecollection` and `remediations/status` `no`
+  everywhere, with every other row of the Incidents unchanged. Turning it off again gives the
+  matrix of incidents alone.
 
 ## Never granted
 
 - `secrets` and `configmaps`, in any verb. `list` on Secrets would return their data.
 - Any write verb other than `create` and `patch` on Events, with the history `create`, `patch`
   and `delete` on `explanations`, with incidents `create` and `delete` on `incidents`, and with
-  two replicas `patch` on kausa's one Lease.
+  two replicas `patch` on kausa's one Lease. No write of any kind on `remediations` or
+  `remediations/status`.
 - On Deployments, anything but `list` and `watch`: no `get`, `create`, `update`, `patch`,
   `delete` or `deletecollection`, and no `deployments/status`, `deployments/scale` or
   `deployments/rollback`. No verb on `statefulsets`, `daemonsets` or `cronjobs`, and no `list` or
   `watch` on `replicasets` (`get` only).
 - `pods/exec`, `pods/attach`, `pods/portforward`, `pods/eviction`, `nodes`, `nodes/proxy`,
   `serviceaccounts/token`, impersonation, and wildcards (`*`) in groups, resources or verbs.
-- Any custom resource but kausa's own Explanations and Incidents. On Explanations never `get`,
-  `watch`, `update`, `deletecollection` or a subresource (there is none); on Incidents never
-  `get`, `watch`, `patch`, `update`, `deletecollection` or `incidents/status`. Nothing on
-  `remediations` or any other project's resource.
+- Any custom resource but kausa's own Explanations and Incidents and, with the report on,
+  kurita's Remediations, which kausa only reads. On Explanations never `get`, `watch`, `update`,
+  `deletecollection` or a subresource (there is none); on Incidents never `get`, `watch`,
+  `patch`, `update`, `deletecollection` or `incidents/status`; on Remediations never anything but
+  `list` and `watch`, and nothing at all with the report off. Nothing on any other project's
+  resource.
 - Any verb on CustomResourceDefinitions: the chart installs the CRD, kausa never does.
 - On Leases, `create`, `update`, `list`, `watch`, `delete` and `deletecollection`, in any
   namespace; `get` and `patch` on any Lease but `<full name>-leader` in kausa's own namespace;

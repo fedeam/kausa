@@ -133,6 +133,9 @@ spec:
             - --incident-days
             - {{ include "kausa.incidentDays" . | quote }}
             {{- end }}
+            {{- if include "kausa.reportsRemediations" . }}
+            - --report-remediations
+            {{- end }}
             {{- if $notifies }}
             {{- $format := include "kausa.notifyFormat" . }}
             - --notify-url-file

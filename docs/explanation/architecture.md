@@ -558,7 +558,8 @@ Summarised here, and in full in the [Security policy](../../SECURITY.md):
   ([0009. Run with read-only permissions that never include
   Secrets](../adr/0009-least-privilege-rbac.md)), kausa's own Explanations with the history, its
   own Incidents (`create`, and `delete` to sweep) with the Incidents on, and, with a standby, a
-  merge patch of the `spec` of its one Lease.
+  merge patch of the `spec` of its one Lease. With the remediation report on, it also reads
+  kurita's Remediations (`list` and `watch`), and never acts on one: it only reports it.
 - **Nothing unredacted reaches the model**, and nothing goes anywhere but the configured
   endpoint and, with notifications on, the configured webhook, which gets only the fields of
   [Data sent in notifications](../reference/data-sent-in-notifications.md).

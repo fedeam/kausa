@@ -1206,20 +1206,21 @@ check_cluster incidents-dry-run-endpoint yes no "${ENDPOINT[@]}" "${INCIDENTS_ON
 check_cluster incidents-off no yes --set incidents.enabled=false --set incidents.installCRD=true \
   --set incidents.days=30 --set incidents.readers.aggregate=true
 same_render cluster/incidents-off "$WORK/cluster-incidents-off" "$WORK/cluster-default"
-# Without incidents, nothing in any render names them, and no render or template names
-# remediations (the report of point 6 is not in the chart) but in the ADR's file name.
+# Without incidents, nothing in any render names them; and with incidents on and
+# incidents.reportRemediations at its default, no render names remediations or kurita but in the
+# ADR's file name (the report has a section of its own, after the notifications).
 for name in default endpoint dry-run no-events history; do
   if grep -qi 'incident-\|incidents\.kausa\|"incidents"\|--incident' "$WORK/cluster-$name"; then
     fail "cluster/$name: names incidents with incidents off"
   fi
 done
-grep -rhi 'remediation' "$CHART" "$WORK/cluster-incidents" "$WORK/cluster-incidents-history" |
-  sed 's/0028-incident-resource-and-remediation-report//g' | grep -i 'remediation' \
+cat "$WORK/cluster-incidents" "$WORK/cluster-incidents-history" |
+  sed 's/0028-incident-resource-and-remediation-report//g' | grep -i 'remediation\|kurita' \
   >"$WORK/remediations" || true
 if [ -s "$WORK/remediations" ]; then
-  fail "the chart or a render with incidents names remediations: $(head -5 "$WORK/remediations")"
+  fail "a render with incidents names remediations: $(head -5 "$WORK/remediations")"
 else
-  ok "no template, value or render with incidents names remediations"
+  ok "no render with incidents and the report off names remediations"
 fi
 
 # Another release: the reader takes its full name; the CRD's name is the same for every release.
@@ -2412,6 +2413,142 @@ refuse_in "$NONOTIFY_CHART" notify-nomap-no-secret "$NOTIFY_NO_SECRET" "${CL[@]}
   "${ENDPOINT[@]}" --set notifications.enabled=true
 refuse_in "$NONOTIFY_CHART" notify-nomap-np "$NOTIFY_NEEDS_TO" "${CL[@]}" "${ENDPOINT[@]}" \
   "${NOTIFY_FULL[@]}" "${NP_ON[@]}"
+
+# --- The remediation report (docs/adr/0028-incident-resource-and-remediation-report.md) --------
+
+# incidents.reportRemediations, off by default, needs the Incidents and the notifications; on, it
+# adds list and watch on kurita's remediations as the last rule of the ClusterRole and of every
+# Role, and one --report-remediations right after the incidents args, and nothing else. Off, every
+# render is the one without the key, byte for byte. The chart installs no CRD of kurita's.
+REPORT_ON=("${INCIDENTS_ON[@]}" "${NOTIFY_ON[@]}" --set incidents.reportRemediations=true)
+REPORT_OFF=("${INCIDENTS_ON[@]}" "${NOTIFY_ON[@]}")
+rule_remediations() {
+  printf '%s\n' '-apiGroups:["kurita.fedeam.com"]' 'resources:["remediations"]' \
+    'verbs:["list","watch"]'
+}
+# report_render NAME SCOPE ARGS...: renders into $WORK/report-NAME in SCOPE (cluster, or
+# namespaced over e2e-a and e2e-b); its rules, one file per Role or the ClusterRole, and args.
+report_render() {
+  local name=$1 scope=$2
+  shift 2
+  local out="$WORK/report-$name" scope_args role
+  if [ "$scope" = cluster ]; then
+    scope_args=(--set rbac.scope=cluster)
+  else
+    scope_args=(--set rbac.scope=namespaced --set 'rbac.namespaces={e2e-a,e2e-b}')
+  fi
+  if ! render "$out" "$RELEASE" "$CHART" "${scope_args[@]}" "$@"; then
+    fail "report/$name does not render: $(cat "$out.err")"
+    return 1
+  fi
+  if [ "$scope" = cluster ]; then
+    docs "$out" ClusterRole "" kausa | section rules >"$out.rules"
+  else
+    for role in e2e-a e2e-b; do
+      docs "$out" Role "$role" kausa | section rules >"$out.$role.rules"
+    done
+  fi
+  args "$out" >"$out.args"
+}
+for scope in cluster namespaced; do
+  report_render "$scope-on" "$scope" "${REPORT_ON[@]}" || continue
+  report_render "$scope-off" "$scope" "${REPORT_OFF[@]}" || continue
+  report_render "$scope-false" "$scope" "${REPORT_OFF[@]}" \
+    --set incidents.reportRemediations=false || continue
+  report_render "$scope-null" "$scope" "${REPORT_OFF[@]}" \
+    --set incidents.reportRemediations=null || continue
+  since=$FAILURES
+  for off in false null; do
+    cmp -s "$WORK/report-$scope-off" "$WORK/report-$scope-$off" ||
+      fail "report/$scope: reportRemediations=$off renders unlike no key:" \
+        "$(diff "$WORK/report-$scope-off" "$WORK/report-$scope-$off" | head -10)"
+  done
+  if [ "$scope" = cluster ]; then
+    report_rules=("$WORK/report-$scope-on.rules")
+  else
+    report_rules=("$WORK/report-$scope-on.e2e-a.rules" "$WORK/report-$scope-on.e2e-b.rules")
+  fi
+  for on in "${report_rules[@]}"; do
+    off=${on/-on./-off.}
+    { cat "$off"; rule_remediations; } >"$on.expected"
+    diff -u "$on.expected" "$on" >"$on.diff" ||
+      fail "report/$scope: the rules are not the report-off rules and the remediations rule:" \
+        "$(cat "$on.diff")"
+  done
+  awk '{ print } $0 == "- --incident-days" { days = 1; next }
+       days { print "- --report-remediations"; days = 0 }' \
+    "$WORK/report-$scope-off.args" >"$WORK/report-$scope-on.args.expected"
+  diff -u "$WORK/report-$scope-on.args.expected" "$WORK/report-$scope-on.args" \
+    >"$WORK/report-$scope-on.args.diff" ||
+    fail "report/$scope: the args: $(cat "$WORK/report-$scope-on.args.diff")"
+  # Only the Roles' or the ClusterRole's rules and the one arg change.
+  grep -v 'kurita\|remediations"\|"list", "watch"\]\|--report-remediations' \
+    "$WORK/report-$scope-on" >"$WORK/report-$scope-on.rest"
+  grep -v 'kurita\|remediations"\|"list", "watch"\]\|--report-remediations' \
+    "$WORK/report-$scope-off" >"$WORK/report-$scope-off.rest"
+  cmp -s "$WORK/report-$scope-off.rest" "$WORK/report-$scope-on.rest" ||
+    fail "report/$scope: more than the rule and the arg changes:" \
+      "$(diff "$WORK/report-$scope-off.rest" "$WORK/report-$scope-on.rest" | head -10)"
+  # No CustomResourceDefinition of kurita's, and no verb on remediations but list and watch.
+  docs "$WORK/report-$scope-on" CustomResourceDefinition | grep -qi 'kurita' &&
+    fail "report/$scope: renders a CustomResourceDefinition of kurita's"
+  grep -qi 'remediation\|kurita' "$WORK/report-$scope-off" &&
+    fail "report/$scope: the render with the report off names remediations"
+  passed "$since" "report/$scope: the remediations rule and --report-remediations, only on"
+done
+# The defaults with reportRemediations=false render as the defaults.
+out="$WORK/report-default-false"
+if render "$out" "$RELEASE" "$CHART" --set rbac.scope=cluster \
+  --set incidents.reportRemediations=false; then
+  same_render report/default-false "$out" "$WORK/cluster-default"
+else
+  fail "report/default-false does not render: $(cat "$out.err")"
+fi
+# Refusals: the report without the Incidents, without the notifications, with dryRun, and a value
+# that is not a boolean.
+REPORT_NOT_DRY='incidents.reportRemediations is not used with dryRun: kausa writes no Incident and sends no message'
+REPORT_NEEDS_INCIDENTS='incidents.reportRemediations needs incidents.enabled: a remediation is reported only for an Incident kausa created'
+REPORT_NEEDS_NOTIFY='incidents.reportRemediations needs notifications.enabled: a remediation is reported only to the webhook'
+not_a_bool() { echo "incidents.reportRemediations must be true or false, not '$1'"; }
+REPORT=(--set incidents.reportRemediations=true)
+for scope in cluster namespaced; do
+  if [ "$scope" = cluster ]; then
+    scope_args=(--set rbac.scope=cluster)
+  else
+    scope_args=(--set rbac.scope=namespaced --set 'rbac.namespaces={e2e-a}')
+  fi
+  refuse "report-alone-$scope" "$REPORT_NEEDS_INCIDENTS" "${scope_args[@]}" "${REPORT[@]}"
+  refuse "report-no-incidents-$scope" "$REPORT_NEEDS_INCIDENTS" "${scope_args[@]}" \
+    "${NOTIFY_ON[@]}" "${REPORT[@]}"
+  refuse "report-no-notify-$scope" "$REPORT_NEEDS_NOTIFY" "${scope_args[@]}" \
+    "${INCIDENTS_ON[@]}" "${REPORT[@]}"
+  refuse "report-dry-run-$scope" "$REPORT_NOT_DRY" "${scope_args[@]}" "${REPORT_ON[@]}" "${DRY[@]}"
+  refuse "report-incidents-off-$scope" "$REPORT_NEEDS_INCIDENTS" "${scope_args[@]}" \
+    "${REPORT_ON[@]}" --set incidents.enabled=false
+  refuse "report-notify-off-$scope" "$REPORT_NEEDS_NOTIFY" "${scope_args[@]}" \
+    "${REPORT_ON[@]}" --set notifications.enabled=false
+done
+refuse report-string "$(not_a_bool yes)" --set rbac.scope=cluster "${REPORT_OFF[@]}" \
+  --set-string incidents.reportRemediations=yes
+refuse report-quoted-true "$(not_a_bool true)" --set rbac.scope=cluster "${REPORT_OFF[@]}" \
+  --set-string incidents.reportRemediations=true
+refuse report-number "$(not_a_bool 1)" --set rbac.scope=cluster --set incidents.reportRemediations=1
+# Ahead of the notification checks.
+refuse order-report-before-notify "$REPORT_NEEDS_INCIDENTS" --set rbac.scope=cluster \
+  --set notifications.enabled=true "${REPORT[@]}"
+# helm lint --strict with the report on, in both scopes.
+if "$HELM" lint --strict "$CHART" --set rbac.scope=cluster "${REPORT_ON[@]}" \
+  >"$WORK/lint-report" 2>&1; then
+  ok "helm lint --strict with the remediation report on"
+else
+  fail "helm lint --strict with the remediation report on: $(cat "$WORK/lint-report")"
+fi
+if "$HELM" lint --strict "$CHART" --set rbac.scope=namespaced --set 'rbac.namespaces={e2e-a}' \
+  "${REPORT_ON[@]}" >"$WORK/lint-report" 2>&1; then
+  ok "helm lint --strict with the remediation report on, namespaced"
+else
+  fail "helm lint --strict with the remediation report on, namespaced: $(cat "$WORK/lint-report")"
+fi
 
 # --- Standby replica (docs/adr/0019-high-availability.md) ---------------------------------------
 

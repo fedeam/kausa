@@ -308,10 +308,12 @@ pub(crate) struct Report<'a> {
 }
 
 impl Report<'_> {
+    #[cfg(any(test, fuzzing))]
     pub(crate) fn action(&self) -> Action {
         self.action
     }
 
+    #[cfg(any(test, fuzzing))]
     pub(crate) fn proposed_at(&self) -> Timestamp {
         self.proposed_at
     }
@@ -539,6 +541,7 @@ impl Limiter {
     }
 
     /// How many occurrences of `reason` were held back, not logged.
+    #[cfg(test)]
     pub(crate) fn held(&self, reason: Reason) -> u64 {
         self.held[reason as usize]
     }
@@ -732,6 +735,26 @@ mod tests {
             Action::ALL,
             "one row per action, in the enum's order"
         );
+    }
+
+    #[test]
+    fn the_reference_page_lists_the_allowed_table() {
+        // docs/reference/data-sent-in-notifications.md, "The actions kausa reports".
+        let page = include_str!("../docs/reference/data-sent-in-notifications.md");
+        let mut table = String::from("| Action | Allowed for |\n|---|---|\n");
+        for (action, detections) in ALLOWED {
+            let allowed = if detections.is_empty() {
+                "—".to_owned()
+            } else {
+                detections
+                    .iter()
+                    .map(|d| format!("`{}`", d.id()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            table.push_str(&format!("| `{}` | {allowed} |\n", action.as_str()));
+        }
+        assert!(page.contains(&table), "the page lacks:\n{table}");
     }
 
     /// The rules of kurita's schema that bound the actions, and its action and detection enums,

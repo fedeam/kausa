@@ -44,7 +44,9 @@ an immutable Incident that only kausa writes, and report by webhook what kurita 
 both off by default](../adr/0028-incident-resource-and-remediation-report.md), `proposed`), checked
 by the renders; the kind test's cases for them passed in both scopes in CI on 2026-11-25. With the
 defaults the chart renders byte for byte what it rendered before them, in each scope ([The
-Incidents](#the-incidents)).
+Incidents](#the-incidents)). In the code as of 2026-11-28, not released and not yet run in kind,
+the value `incidents.reportRemediations` (0028's point 6), checked by the renders; with it
+`false` or missing the chart renders byte for byte what it rendered before it.
 
 ## Objects
 
@@ -115,6 +117,7 @@ is not about the watched namespaces but about kausa's own Lease, and is the same
 | `incidents.days` | `1` | `--incident-days`: Incidents created more than this many days ago are deleted, 1 to 30 |
 | `incidents.installCRD` | `true` | Whether this release installs the Incident CustomResourceDefinition and its reader role. `false` when another release or a cluster administrator installs them |
 | `incidents.readers.aggregate` | `true` | The reader role, which lets `view`, `edit` and `admin` read Incidents; `false` leaves it out |
+| `incidents.reportRemediations` | `false` | With `incidents.enabled`, `notifications.enabled` and `dryRun` false (the chart refuses it otherwise): `--report-remediations` after the Incidents' arguments and a rule of `list` and `watch` on `remediations` in `kurita.fedeam.com`, last in `kausa.rules`, in each scope; kausa then posts what kurita proposed for each Incident to the webhook ([0028](../adr/0028-incident-resource-and-remediation-report.md)'s point 6, [Data sent in notifications](data-sent-in-notifications.md)). The chart installs no CustomResourceDefinition for Remediations: kurita does |
 | `notifications.enabled` | `false` | Post each new detection and explanation to one webhook ([Notifications](#notifications)): `--notify-url-file /var/run/secrets/kausa-notify/url --notify-format <format>`, and the Secret volume. With or without `model.endpoint`; not with `dryRun` |
 | `notifications.format` | `json` | `--notify-format`: `json`, `slack` or `telegram` |
 | `notifications.existingSecret` | `""` | Required when enabled: a Secret of yours in the release namespace that holds the webhook URL, mounted read-only at `/var/run/secrets/kausa-notify/` (mode 0440, group 65532) |
@@ -169,6 +172,10 @@ reason, and nothing is applied) in these cases, checked in this order, with thes
 | `model.timeoutSeconds` is not a whole number from 10 to 600, with or without an endpoint (for example `9`, `601`, `abc` or `1.5`); a missing key or `null` is `120` | `model.timeoutSeconds must be a whole number of seconds from 10 to 600, not '<value>'` |
 | `endpointCheck.enabled` is anything but `true` or `false` (for example `yes`) | `endpointCheck.enabled must be true or false, not '<value>'` |
 | `endpointCheck` is set to anything but a map or `null` (for example `endpointCheck: false` or `--set endpointCheck=false`, meant as off: use `endpointCheck.enabled=false`) | `endpointCheck must be a map with enabled: true or false, not '<value>'` |
+| `incidents.reportRemediations` is anything but `true` or `false` (for example `yes`); a missing key or `null` is `false` | `incidents.reportRemediations must be true or false, not '<value>'` |
+| `incidents.reportRemediations` with `dryRun` | `incidents.reportRemediations is not used with dryRun: kausa writes no Incident and sends no message` |
+| `incidents.reportRemediations` without `incidents.enabled` | `incidents.reportRemediations needs incidents.enabled: a remediation is reported only for an Incident kausa created` |
+| `incidents.reportRemediations` without `notifications.enabled` | `incidents.reportRemediations needs notifications.enabled: a remediation is reported only to the webhook` |
 | Notifications without `existingSecret` | `notifications.existingSecret is required with notifications.enabled: the Secret that holds the webhook URL` |
 | Notifications with another format | `notifications.format must be json, slack or telegram, not '<value>'` |
 | `telegram` without a chat id | `notifications.telegramChatId is required with notifications.format=telegram` |
@@ -378,23 +385,35 @@ that a cluster administrator installs it.
 
 ## The Incidents
 
-Three helpers in `templates/_helpers.tpl` decide what the Incidents render:
+Four helpers in `templates/_helpers.tpl` decide what the Incidents render:
 
 | Helper | Gives `true` when | Renders |
 |---|---|---|
-| `kausa.writesIncidents` | `incidents.enabled` and `dryRun` false, with or without `model.endpoint` | `--incidents --incident-days "<days>"` in the Deployment's arguments (after the history's, before the notifications' and `--metrics-address`), `--dedup-hours` after `--settle-seconds` when there is no endpoint (from `budget.dedupHours`, which then also sets the window of the `detected` notifications), the `incidents` rule, last in `kausa.rules`, and the Incidents paragraph of `NOTES.txt` |
+| `kausa.writesIncidents` | `incidents.enabled` and `dryRun` false, with or without `model.endpoint` | `--incidents --incident-days "<days>"` in the Deployment's arguments (after the history's, before the notifications' and `--metrics-address`), `--dedup-hours` after `--settle-seconds` when there is no endpoint (from `budget.dedupHours`, which then also sets the window of the `detected` notifications), the `incidents` rule, last in `kausa.rules` but for the `remediations` rule, and the Incidents paragraph of `NOTES.txt` |
 | `kausa.incidentDays` | (gives the days as a string, `1` when missing) | The value of `--incident-days` and of the `incidents.days` check |
 | `kausa.installsIncidentCRD` | `kausa.writesIncidents` and `incidents.installCRD` | `templates/incident-crd.yaml`, and with `incidents.readers.aggregate`, `templates/incident-reader.yaml` |
+| `kausa.reportsRemediations` | `incidents.reportRemediations` is `true`, with `kausa.writesIncidents` and `kausa.notifies` | `--report-remediations` after `--incident-days`, before the notifications' arguments, and the `remediations` rule, after the `incidents` rule |
 
 The rule, the flags and the CustomResourceDefinition come from the same helper, so no value grants
 the rule to a kausa that does not use it, or the reverse; with `dryRun`, kausa would refuse
 `--incidents`, so the chart renders none of them. `incidents` is read nil-safely, like `history`: a
 release whose stored values have no `incidents` map, or `--set incidents=null`, renders as
-`enabled: false`, `days: 1`, `installCRD: true` and `readers.aggregate: true`. The NetworkPolicy
-does not change: Incidents go to the API server only. `NOTES.txt` gains a paragraph only while the
+`enabled: false`, `days: 1`, `installCRD: true`, `readers.aggregate: true` and
+`reportRemediations: false`. The NetworkPolicy does not change: Incidents and Remediations go to
+and come from the API server only, and a `remediation` message goes to the webhook the
+notifications' NetworkPolicy already allows. `NOTES.txt` gains a paragraph only while the
 release writes Incidents, as for the history: how to read them, per scope, and that uninstalling
 the release or turning its Incidents off deletes the CustomResourceDefinition and every Incident
 (or, with `incidents.installCRD=false`, who installs it). With the defaults it does not change.
+
+`incidents.reportRemediations` adds only the argument and the rule, both from
+`kausa.reportsRemediations`, and kausa itself refuses `--report-remediations` without
+`--incidents` and `--notify-url-file` or with `--dry-run`; the chart refuses the same values
+first, with the messages above, so the switch is never on in the values and off in the Pod. The
+chart ships no Remediation CustomResourceDefinition and no role to read Remediations for anyone
+else: kurita, a separate project, installs it. Until it exists, kausa logs `remediation source
+missing` at most once an hour, keeps `kausa_remediation_source_ready` at 0 and keeps trying;
+nothing else waits for it ([Command line](command-line.md)). `NOTES.txt` does not change.
 
 **With the defaults, nothing changes.** `tests/golden/chart-default-cluster.yaml` and
 `tests/golden/chart-default-namespaced.yaml` are the default renders of each scope from before the
@@ -435,9 +454,12 @@ with and without the NetworkPolicy, values without a `notifications` map, the `r
 Role and RoleBinding and the PodDisruptionBudget added, and with a user affinity), and every
 `rbac`, `history.days`, `replicaCount` and notification refusal, and `incidents` on and off (the
 rule last, the flags before `--metrics-address`, the CustomResourceDefinition read back equal to its
-schema file, with an empty `status` subresource, and `dryRun` rendering as without them), and
+schema file, with an empty `status` subresource, and `dryRun` rendering as without them), the
+remediation report (off rendering as without the key and naming no remediations, on adding only
+the rule after the `incidents` rule and `--report-remediations` after the `--incident-days`
+value), and
 `tests/chart/render.sh` runs a longer set of the same checks (helm only, no cluster), with the
-`incidents.days` refusals and the default-render goldens,
+`incidents.days` and `incidents.reportRemediations` refusals and the default-render goldens,
 including a comparison of the cluster-scope rules with the v0.1.0 chart's: equal with `rollouts:
 false`, and with only the `deployments` rule more by default.
 

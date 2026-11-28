@@ -115,6 +115,15 @@ kausa_incidents_deleted_total{reason="cap"} 0
 # HELP kausa_incident_sweep_errors_total Failed list or delete calls of the incident sweep.
 # TYPE kausa_incident_sweep_errors_total counter
 kausa_incident_sweep_errors_total 0
+# HELP kausa_remediations_ignored_total Remediation records not reported, by reason (incident-unknown, invalid, unknown-action, target-mismatch, time-out-of-range, duplicate); a relist evaluates every record again.
+# TYPE kausa_remediations_ignored_total counter
+kausa_remediations_ignored_total{reason="duplicate"} 1
+kausa_remediations_ignored_total{reason="incident-unknown"} 2
+kausa_remediations_ignored_total{reason="invalid"} 0
+# HELP kausa_remediation_notifications_total Notifications of type remediation, by final outcome (sent, failed, dropped, capped); never counted in kausa_notifications_total.
+# TYPE kausa_remediation_notifications_total counter
+kausa_remediation_notifications_total{outcome="dropped"} 0
+kausa_remediation_notifications_total{outcome="sent"} 1
 # HELP kausa_leader 1 while this process acts (it holds the Lease, or runs without --leader-lease), 0 as a standby.
 # TYPE kausa_leader gauge
 kausa_leader 1
@@ -147,6 +156,9 @@ kausa_owner_cache_entries 4
 # HELP kausa_dedup_cache_entries Explanations in the deduplication cache (at most 1024), expired ones included until read again or evicted.
 # TYPE kausa_dedup_cache_entries gauge
 kausa_dedup_cache_entries 5
+# HELP kausa_remediation_source_ready 1 once every watch of kurita's Remediations has listed in this term since its last failure, 0 while one fails (the resource is not installed or not allowed) and on a standby.
+# TYPE kausa_remediation_source_ready gauge
+kausa_remediation_source_ready 1
 # HELP kausa_model_call_duration_seconds Duration of the calls to the model endpoint, by outcome (ok, error, invalid).
 # TYPE kausa_model_call_duration_seconds histogram
 kausa_model_call_duration_seconds_bucket{outcome="error",le="0.5"} 1

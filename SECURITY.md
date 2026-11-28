@@ -44,7 +44,15 @@ These are vulnerabilities, not ordinary bugs:
   and a `delete` with UID and `resourceVersion` preconditions; never a `get`, `watch`, `patch`,
   `update` or a write of `incidents/status`), and, with `--leader-lease`, the `spec` (and the
   `resourceVersion` precondition) of its one Lease; or asking for any verb on Leases but `get` and
-  `patch` on that one Lease in its own namespace;
+  `patch` on that one Lease in its own namespace; or, with `--report-remediations`, asking for any
+  verb on kurita's `remediations` but `list` and `watch`, or any verb on them without it;
+- a field of a Remediation other than its action id and `proposedAt` reaching a notification, an
+  Event, a request to the model, a metric or kausa's state, a Remediation's namespace or name
+  reaching the log before its pattern is checked, a `remediation` message for an Incident kausa
+  did not create in this process or for an action [the actions
+  table](docs/reference/data-sent-in-notifications.md#the-actions-kausa-reports) does not allow
+  for its detection, more than one such message per Incident, or a stored Remediation that makes
+  kausa crash;
 - a value read from kausa's Lease (its holder, times or labels) reaching kausa's log, a request to
   the model, an Event, an Explanation, a notification or a metric, or a stored Lease that makes
   kausa crash;
@@ -101,7 +109,11 @@ ones ([0028. Publish each incident as an immutable Incident that only kausa writ
 webhook what kurita proposed for it, both off by
 default](docs/adr/0028-incident-resource-and-remediation-report.md), `proposed`; [Incident
 resource](docs/reference/incident-resource.md)); its kind cases passed in both scopes in CI on
-2026-11-25. With `--notify-url-file` (off by default; the chart's `notifications.enabled`; since
+2026-11-25. With `--report-remediations` as well (off by default; the chart's
+`incidents.reportRemediations`; in the code as of 2026-11-28, not released, its kind cases not yet
+run), it lists and watches kurita's Remediations and posts the action kurita proposed for an
+Incident, and when, to the webhook (0028's point 6).
+With `--notify-url-file` (off by default; the chart's `notifications.enabled`; since
 v0.3.0), it also posts each settled incident (`detected`, since the release after v0.6.3, with or
 without `--endpoint`) and each new explanation to one webhook, with the real names of the namespace
 and the top-level owner ([0015. Post each new explanation to one optional webhook, as JSON, Slack or
@@ -167,7 +179,8 @@ kausa must:
   Deployment watch is on (no `get`, no write, nothing on StatefulSets or DaemonSets), `get` on
   `pods/log` only while log collection is on, `list`, `create`, `patch` and `delete` on its own `explanations` only while it writes
   history, `create`, `list` and `delete` on `incidents` only while it writes Incidents (never
-  `get`, `watch`, `patch`, `update`, `deletecollection` or `incidents/status`), and `get` and
+  `get`, `watch`, `patch`, `update`, `deletecollection` or `incidents/status`), `list` and
+  `watch` on kurita's `remediations` only while it reports them (never a write), and `get` and
   `patch` on its one Lease, `<full name>-leader` in its own namespace, only with `replicaCount: 2`
   (the same Role in both scopes; never `create`, `update`, `list`, `watch` or `delete` on Leases,
   and no other Lease). Never any verb on CustomResourceDefinitions: the chart installs the CRD,
@@ -379,6 +392,16 @@ kausa must:
   of others. Messages dropped when kausa stops or its lease term ends owe nothing. Whoever can
   create Pods in a watched namespace still decides which incidents there are, so the cap bounds
   the channel, not who fills it.
+- **Whoever can write Remediations can make kausa post.** With `--report-remediations`, a
+  Remediation that names an Incident kausa created, with a matching fingerprint, detection and
+  object and an action allowed for that detection, becomes a `remediation` message. Anyone the
+  cluster lets create Remediations, not only kurita, can choose which of the allowed actions is
+  posted and when, once per Incident. They cannot choose any text: the message holds only fields
+  of kausa's own Incident, the action id from a fixed list and the time, cut to the second. The
+  messages are bounded by one per Incident, a cap of their own of `--notify-max-per-hour`, and the
+  queue of 16, from which they are dropped first and where they wait behind every `detected` and
+  `explained` message. A posted action is a proposal of kurita's, not something kausa checked
+  would help or did.
 - **Facts and the model's text are told apart by a mark.** The `Explained` Event, the Slack and
   Telegram texts and the `json` body's `explanation` key are the model's, and the first two start
   with `Model's explanation, not verified:`. The mark is a fixed string, not a guarantee: injected

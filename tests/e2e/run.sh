@@ -118,7 +118,12 @@
 # metadata nor spec. view, edit and admin get, list and watch incidents and nothing else. With kausa
 # scaled to 0 and 500 hand-made Incidents seeded, the new process sweeps by the cap first: no
 # Incident of it is older than the incidents swept line. No Remediation resource is served, passed
-# or logged. incidents.enabled=false removes the CustomResourceDefinition, the reader role, the
+# or logged. incidents.reportRemediations=true then grants list and watch on remediations where the
+# incidents grant holds and nowhere else (every other "never" row stays refused), keeps kausa Ready
+# with the gauge at 0 until kurita's CustomResourceDefinition (tests/e2e/fixtures, kurita's) is
+# applied and at 1 after it without a restart, and sends one remediation body, the golden one, for
+# one valid Remediation and none for none, each ignored reason, a duplicate or another namespace.
+# incidents.enabled=false removes the CustomResourceDefinition, the reader role, the
 # rule, the flags and the counters, and the matrix is the defaults' again.
 # With one replica, both then upgrade to an empty model.endpoint and no history, and check that kausa
 # writes Detected Events and nothing else (no other reason, no model request, no explanation line),
@@ -165,6 +170,12 @@ esac
 if [ "$REPLICAS" = 2 ] && [ "$SCOPE" != namespaced ]; then
   fail "KAUSA_E2E_REPLICAS=2 runs with KAUSA_E2E_SCOPE=namespaced only"
 fi
+# kurita's Remediation CustomResourceDefinition, which the remediation report's cases install: a
+# fixture taken from kurita, never written here. Without it the suite cannot check the report.
+REMEDIATION_CRD=tests/e2e/fixtures/kurita-remediation-crd.yaml
+[ -f "$REMEDIATION_CRD" ] ||
+  fail "$REMEDIATION_CRD is missing: the remediation report's cases install kurita's Remediation" \
+    "CustomResourceDefinition from it (docs/adr/0028-incident-resource-and-remediation-report.md)"
 
 trap cleanup EXIT
 
@@ -1638,8 +1649,17 @@ fi
 # kausa create, list and delete on incidents where its grant holds, and refuses every row point 5
 # names "never"; view, edit and admin get, list and watch incidents and nothing else. After a
 # restart with 500 hand-made Incidents seeded, the sweep at start deletes the oldest beyond 500
-# before any Incident of the new process is created. No Remediation resource is installed and the
-# log never names one. The CustomResourceDefinition and the reader role go with incidents off.
+# before any Incident of the new process is created. With the report off, no Remediation resource
+# is installed and the log never names one. Then the report (point 6): on before kurita's resource
+# exists, kausa is Ready, the gauge reads 0, one remediation source missing line is logged and list
+# and watch on remediations are the last rule; with $REMEDIATION_CRD applied the gauge reads 1
+# without a restart. Against crasher's Incident of that process, a none Remediation and one per
+# reason the schema lets through are counted under their reason (none is not) and sent nowhere;
+# a valid one gives exactly one remediation body, the golden one; a second one for the same
+# Incident is a duplicate, and one in kausa's namespace is sent nowhere. The log holds no field of
+# a record but its namespace and name. The report off again takes the rule, the flag and the
+# series away, and the CustomResourceDefinition is deleted. The CustomResourceDefinition and the
+# reader role go with incidents off.
 if [ "$REPLICAS" = 1 ]; then
   INCIDENTS=incidents.kausa.fedeam.com
   INCIDENT_READER=$RELEASE-incident-reader
@@ -2252,6 +2272,334 @@ print("%d new Incidents, %d refused as starting" % (len(new), starting))
   fi
   if grep -qi remediation "$WORK/kausa.log"; then fail "kausa's log names a Remediation"; fi
   echo "no Remediation resource, argument or log line"
+
+  # The remediation report (point 6 of 0028), on: kurita's CustomResourceDefinition is not served
+  # yet, so the list is answered 404. kausa is Ready, the gauge reads 0, the counters start at 0,
+  # and one remediation source missing line is logged however often the list is retried.
+  report_series() {
+    for reason in incident-unknown invalid unknown-action target-mismatch time-out-of-range \
+      duplicate; do
+      echo "kausa_remediations_ignored_total{reason=\"$reason\"}"
+    done
+    for outcome in sent failed dropped capped; do
+      echo "kausa_remediation_notifications_total{outcome=\"$outcome\"}"
+    done
+    echo kausa_remediation_source_ready
+  }
+  # The value of kausa's series $1 now (empty if absent).
+  report_metric() {
+    kausa_metrics > "$WORK/metrics.txt"
+    metric_of "$1" "$WORK/metrics.txt"
+  }
+  # Waits up to $2 seconds for series $1 to read at least $3; fails with $4 otherwise.
+  wait_metric_at_least() {
+    for _ in $(seq 1 "$2"); do
+      value=$(report_metric "$1")
+      [ -n "$value" ] && [ "$value" -ge "$3" ] && return 0
+      sleep 1
+    done
+    fail "$4"
+  }
+  # The rules of kausa's RBAC objects about the report: "on" when the rule on remediations is the
+  # last and is list and watch only, right after the incidents rule; "off" when no rule names
+  # kurita.fedeam.com or remediations.
+  report_rules() {
+    k get "$@" -o json | python3 -I -c '
+import json, sys
+rules = json.load(sys.stdin).get("rules") or []
+incidents = {"apiGroups": ["kausa.fedeam.com"], "resources": ["incidents"],
+             "verbs": ["create", "list", "delete"]}
+remediations = {"apiGroups": ["kurita.fedeam.com"], "resources": ["remediations"],
+                "verbs": ["list", "watch"]}
+about = [r for r in rules if "kurita.fedeam.com" in (r.get("apiGroups") or [])
+         or any(x.startswith("remediations") for x in r.get("resources") or [])]
+if about == [remediations] and rules[-2:] == [incidents, remediations]:
+    print("on")
+elif not about:
+    print("off")
+else:
+    print("other rules: " + json.dumps(about))
+'
+  }
+  report_rules_are() {
+    if [ "$SCOPE" = namespaced ]; then
+      for ns in "$TARGET" "$DENIED"; do
+        [ "$(report_rules role/"$RELEASE" -n "$ns")" = "$1" ] ||
+          fail "the rules of $ns's Role about remediations are not the report $1"
+      done
+    else
+      [ "$(report_rules clusterrole/"$RELEASE")" = "$1" ] ||
+        fail "the ClusterRole's rules about remediations are not the report $1"
+    fi
+  }
+  # The can-i rows with the report on: list and watch remediations where the incidents grant
+  # holds and nowhere else, the incidents rows of incidents on, and every other "never" row.
+  report_rows() {
+    allowed_in "${granted[0]}" "${incident_where[0]}" ||
+      fail "kausa cannot ${granted[0]} ${incident_where[0]}: its never rows would prove nothing"
+    for check in "list $REMEDIATIONS" "watch $REMEDIATIONS"; do
+      for where in "${incident_where[@]}"; do
+        allowed_in "$check" "$where" || fail "kausa cannot $check $where with the report on"
+      done
+      for where in "${incident_elsewhere[@]}"; do
+        if allowed_in "$check" "$where"; then fail "kausa can $check $where with the report on"; fi
+      done
+    done
+    for check in "${incident_granted[@]}"; do
+      for where in "${incident_where[@]}"; do
+        allowed_in "$check" "$where" || fail "kausa cannot $check $where with the report on"
+      done
+      for where in "${incident_elsewhere[@]}"; do
+        if allowed_in "$check" "$where"; then fail "kausa can $check $where with the report on"; fi
+      done
+    done
+    for check in "${incident_never[@]}"; do
+      case "$check" in "list $REMEDIATIONS" | "watch $REMEDIATIONS") continue ;; esac
+      for where in "${everywhere[@]}"; do
+        if allowed_in "$check" "$where"; then fail "kausa can $check $where with the report on"; fi
+      done
+    done
+  }
+  # The remediation bodies the receiver answered 200 after its first $1 lines, one per line.
+  remediation_bodies() {
+    tail -n +$(($1 + 1)) "$WORK/hooks.jsonl" | python3 -I -c '
+import json, sys
+for line in sys.stdin:
+    hook = json.loads(line)
+    body = json.loads(hook["body"])
+    if body.get("type") == "remediation":
+        if hook["status"] != 200:
+            sys.exit("FAIL: the receiver answered a remediation body %s" % hook["status"])
+        print(json.dumps(body, sort_keys=True))
+'
+  }
+  # A Remediation in namespace $2 about crasher's Incident of this process (in
+  # WORK/report-incident.json), as kurita's schema takes it, proposing needs-human at $3 and
+  # changed for case $1: valid, none (nothing proposed), or the reason it is to be ignored for.
+  remediation_manifest() {
+    python3 -I -c '
+import json, sys
+incident_file, case, namespace, now = sys.argv[1:5]
+incident = json.load(open(incident_file))
+spec, name = incident["spec"], incident["metadata"]["name"]
+record = {"incident": {"name": name, "uid": incident["metadata"]["uid"],
+                       "detection": spec["detection"], "fingerprint": spec["fingerprint"]},
+          "target": dict(spec["object"]), "action": "needs-human", "reason": "no-safe-action",
+          "mode": "proposed", "proposedAt": now, "preconditions": [], "decider": "table"}
+if case == "none":
+    record.update(action="none", reason="not-reproduced")
+elif case == "incident-unknown":
+    record["incident"]["uid"] = "00000000-0000-4000-8000-000000000000"
+elif case == "invalid":
+    record["incident"]["detection"] = "D002"
+elif case == "unknown-action":
+    record["action"] = "scale-to-zero"
+    del record["reason"]
+elif case == "target-mismatch":
+    record["target"]["name"] = spec["object"]["name"] + "-other"
+elif case == "time-out-of-range":
+    record["proposedAt"] = "2000-01-01T00:00:00Z"
+elif case != "valid":
+    sys.exit("FAIL: no Remediation case " + case)
+print(json.dumps({"apiVersion": "kurita.fedeam.com/v1alpha1", "kind": "Remediation",
+                  "metadata": {"name": "kurita." + name[len("kausa."):], "namespace": namespace},
+                  "spec": record}))
+' "$WORK/report-incident.json" "$1" "$2" "$3"
+  }
+
+  hooks_report=$(lines_of "$WORK/hooks.jsonl")
+  h upgrade "$RELEASE" charts/kausa -n "$NAMESPACE" --wait --timeout 180s --reuse-values \
+    --set incidents.reportRemediations=true
+  [ "$(pods_ready 1)" = yes ] || fail "the upgrade with the report left no one Ready kausa Pod"
+  if [ "$SCOPE" = namespaced ]; then has_roles "$DENIED"; fi
+  pod_name=$(kausa_pods | head -n 1)
+  pod=pod/$pod_name
+  args=$(kausa_args "$pod")
+  [ "$(printf '%s\n' "$args" | grep -cxF -- --report-remediations)" = 1 ] ||
+    fail "the kausa Pod does not run with exactly one --report-remediations"
+  printf '%s\n' "$args" | awk 'two == "--incident-days" && prev == "1" &&
+    $0 == "--report-remediations" { ok = 1 } { two = prev; prev = $0 } END { exit !ok }' ||
+    fail "--report-remediations does not follow the value of --incident-days"
+  report_rules_are on
+  report_rows
+  restarts=$(restart_count "$pod_name")
+  kausa_metrics > "$WORK/metrics.txt"
+  while read -r series; do
+    [ "$(metric_of "$series" "$WORK/metrics.txt")" = 0 ] ||
+      fail "$series is not 0 before the CustomResourceDefinition"
+  done < <(report_series)
+  # The retries 1, 2, 4, 8 and 16 seconds apart are all over by then, under one line.
+  sleep 35
+  [ "$(pods_ready 1)" = yes ] || fail "kausa is not Ready without kurita's resource"
+  [ "$(report_metric kausa_remediation_source_ready)" = 0 ] ||
+    fail "kausa_remediation_source_ready is not 0 without kurita's resource"
+  kausa_log "$pod"
+  [ "$(log_count "remediation source missing" < "$WORK/kausa.log")" = 1 ] ||
+    fail "not one remediation source missing line while the list is answered 404"
+  echo "the report on before kurita's resource: Ready, the gauge 0, one remediation source" \
+    "missing line, list and watch on remediations last"
+
+  # kurita's CustomResourceDefinition, applied as cluster administrator: the gauge reads 1 within
+  # the longest retry wait, with no restart.
+  k apply -f "$REMEDIATION_CRD" >/dev/null
+  k wait --for=condition=Established "crd/$REMEDIATIONS" --timeout 60s >/dev/null
+  wait_metric_at_least kausa_remediation_source_ready 60 1 \
+    "kausa_remediation_source_ready is not 1 a minute after kurita's resource was installed"
+  if [ "$(kausa_pods | head -n 1)" != "$pod_name" ] ||
+    [ "$(restart_count "$pod_name")" != "$restarts" ]; then
+    fail "kausa restarted to see kurita's resource"
+  fi
+  echo "kurita's resource installed: the gauge 1, no restart"
+
+  # crasher's Incident of this process: the report is only about Incidents kausa created.
+  started=$(k -n "$NAMESPACE" get "$pod" -o jsonpath='{.metadata.creationTimestamp}')
+  found=""
+  for _ in $(seq 1 60); do
+    k -n "$TARGET" get "$INCIDENTS" -o json | python3 -I -c '
+import json, sys
+started, out = sys.argv[1:3]
+mine = [i for i in json.load(sys.stdin)["items"]
+        if i["metadata"]["creationTimestamp"] >= started
+        and i["spec"]["detection"] == "D001"
+        and (i["spec"]["object"]["kind"], i["spec"]["object"]["name"]) == ("Deployment", "crasher")]
+if len(mine) != 1:
+    sys.exit(1)
+json.dump(mine[0], open(out, "w"))
+' "$started" "$WORK/report-incident.json" && found=yes && break
+    sleep 3
+  done
+  [ -n "$found" ] || fail "no one Incident of crasher created by the Pod with the report on"
+
+  # One Remediation at a time: they all take the Incident's name. none first: it is not sent,
+  # counted or marked. Then one per reason, each counted and sent nowhere. Each is deleted, which
+  # kausa ignores, before the next.
+  remediation_case() {
+    remediation_manifest "$1" "$2" "$(utc_now)" > "$WORK/remediation.json"
+    k create -f "$WORK/remediation.json" >/dev/null 2> "$WORK/remediation.err"
+  }
+  remediation_gone() {
+    k -n "$1" delete "$REMEDIATIONS" --all --wait >/dev/null
+  }
+  remediation_case none "$TARGET" ||
+    fail "kurita's schema refused none: $(cat "$WORK/remediation.err")"
+  remediation_gone "$TARGET"
+  for reason in incident-unknown invalid unknown-action target-mismatch time-out-of-range; do
+    series="kausa_remediations_ignored_total{reason=\"$reason\"}"
+    before=$(report_metric "$series")
+    if ! remediation_case "$reason" "$TARGET"; then
+      # kurita's schema closes the action vocabulary: an action kausa does not know is refused
+      # before kausa can see it, while both vocabularies are the same.
+      if [ "$reason" != unknown-action ] || ! grep -q 'spec.action' "$WORK/remediation.err"; then
+        fail "kurita's schema refused the $reason case: $(cat "$WORK/remediation.err")"
+      fi
+      [ "$(report_metric "$series")" = "$before" ] || fail "$series moved with no Remediation"
+      echo "the $reason case: refused by kurita's schema, nothing counted"
+      continue
+    fi
+    wait_metric_at_least "$series" 60 $((before + 1)) "the $reason case was not counted"
+    remediation_gone "$TARGET"
+    echo "the $reason case: counted"
+  done
+  [ -z "$(remediation_bodies "$hooks_report")" ] ||
+    fail "the receiver got a remediation body before the valid Remediation"
+
+  # The valid one: exactly one remediation body, the golden body with this Incident's detection,
+  # object and fingerprint, and the record's action and time.
+  proposed=$(utc_now)
+  remediation_manifest valid "$TARGET" "$proposed" > "$WORK/remediation.json"
+  k create -f "$WORK/remediation.json" >/dev/null
+  wait_metric_at_least 'kausa_remediation_notifications_total{outcome="sent"}' 60 1 \
+    "no remediation message sent for the valid Remediation"
+  remediation_bodies "$hooks_report" > "$WORK/remediation-bodies.jsonl"
+  python3 -I -c '
+import json, sys
+bodies, incident_file, golden_file, target, version, proposed = sys.argv[1:7]
+found = [json.loads(line) for line in open(bodies)]
+if len(found) != 1:
+    sys.exit("FAIL: %d remediation bodies for the valid Remediation" % len(found))
+spec = json.load(open(incident_file))["spec"]
+want = json.load(open(golden_file))
+want["kausa_version"] = version
+want["detection"] = {"id": "D001", "name": "crash loop"}
+want["object"] = {"apiVersion": spec["object"]["apiVersion"], "kind": spec["object"]["kind"],
+                  "namespace": target, "name": spec["object"]["name"]}
+want["fingerprint"] = spec["fingerprint"]
+want["remediation"] = {"action": "needs-human", "result": "proposed", "time": proposed}
+if found[0] != want:
+    sys.exit("FAIL: the remediation body is not the golden one: " + json.dumps(found[0]))
+' "$WORK/remediation-bodies.jsonl" "$WORK/report-incident.json" \
+    tests/golden/notification-remediation.json "$TARGET" "$APP_VERSION" "$proposed"
+  echo "the valid Remediation: one remediation body, the golden one"
+
+  # A second Remediation for the same Incident: a duplicate, sent nowhere.
+  series='kausa_remediations_ignored_total{reason="duplicate"}'
+  before=$(report_metric "$series")
+  remediation_gone "$TARGET"
+  remediation_case valid "$TARGET" || fail "the second Remediation: $(cat "$WORK/remediation.err")"
+  wait_metric_at_least "$series" 60 $((before + 1)) "the second Remediation is no duplicate"
+  # The same record in kausa's own namespace, which holds no Incident: unknown in the cluster scope,
+  # not watched in the namespaced one; sent nowhere either way.
+  series='kausa_remediations_ignored_total{reason="incident-unknown"}'
+  before=$(report_metric "$series")
+  remediation_case valid "$NAMESPACE" ||
+    fail "the Remediation in $NAMESPACE: $(cat "$WORK/remediation.err")"
+  if [ "$SCOPE" = cluster ]; then
+    wait_metric_at_least "$series" 60 $((before + 1)) \
+      "the Remediation in $NAMESPACE was not counted"
+  else
+    sleep 10
+    [ "$(report_metric "$series")" = "$before" ] || fail "kausa saw the Remediation in $NAMESPACE"
+  fi
+  sleep 5
+  [ "$(remediation_bodies "$hooks_report" | wc -l | tr -d ' ')" = 1 ] ||
+    fail "the receiver got another remediation body"
+  kausa_metrics > "$WORK/metrics.txt"
+  for outcome in failed dropped capped; do
+    [ "$(metric_of "kausa_remediation_notifications_total{outcome=\"$outcome\"}" \
+      "$WORK/metrics.txt")" = 0 ] || fail "a remediation message was $outcome"
+  done
+  sent=$(metric_of 'kausa_remediation_notifications_total{outcome="sent"}' "$WORK/metrics.txt")
+  [ "$sent" = 1 ] ||
+    fail "kausa_remediation_notifications_total{outcome=\"sent\"} is not 1"
+  # The log names the checked namespace and name of a record, and nothing else of it.
+  kausa_log "$pod"
+  python3 -I -c '
+import json, sys
+log = open(sys.argv[1]).read()
+for text in ("no-safe-action", "not-reproduced", "crasher-other", "needs-human"):
+    if text in log:
+        sys.exit("FAIL: kausa logged " + text + ", from a Remediation")
+for line in log.splitlines():
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        continue
+    if isinstance(entry, dict) and entry.get("msg") == "remediation ignored":
+        extra = set(entry) - {"msg", "level", "time", "reason", "namespace", "name"}
+        if extra:
+            sys.exit("FAIL: a remediation ignored line has " + ", ".join(sorted(extra)))
+' "$WORK/kausa.log"
+  echo "a duplicate and a Remediation in $NAMESPACE: sent nowhere; the log holds no field of" \
+    "a record"
+
+  # The report off again, incidents on: the rule, the flag and the series go, the gauge with
+  # them; the can-i rows are incidents on's. Then kurita's resource goes.
+  h upgrade "$RELEASE" charts/kausa -n "$NAMESPACE" --wait --timeout 180s --reuse-values \
+    --set incidents.reportRemediations=false
+  [ "$(pods_ready 1)" = yes ] || fail "the upgrade without the report left no one Ready kausa Pod"
+  pod=pod/$(kausa_pods | head -n 1)
+  if kausa_args "$pod" | grep -qi remediation; then
+    fail "the kausa Pod runs with an argument about Remediations with the report off"
+  fi
+  report_rules_are off
+  incident_rules_are on
+  incident_rows on
+  kausa_metrics > "$WORK/metrics.txt"
+  if grep -q remediation "$WORK/metrics.txt"; then
+    fail "a series of the report is exposed with the report off"
+  fi
+  k delete --wait -f "$REMEDIATION_CRD" >/dev/null
+  echo "the report off again: no rule, flag or series; kurita's resource deleted"
 
   # Off again: the CustomResourceDefinition goes with every Incident, the reader role and the rule
   # go, the args and the counters are those of before, and the matrix is today's.

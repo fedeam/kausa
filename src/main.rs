@@ -31,8 +31,8 @@ mod owner;
 mod prompt;
 mod record;
 mod redact;
-#[cfg(test)]
 mod remediation;
+mod remediations;
 mod report;
 mod run;
 
@@ -70,7 +70,7 @@ const MODEL_TIMEOUTS: std::ops::RangeInclusive<u64> = 10..=600;
 
 /// The flags of `kausa run` that `kausa check-endpoint` refuses by name: every flag of `run` but
 /// the six model flags they share ([`ModelFlags`]).
-const RUN_ONLY_FLAGS: [&str; 22] = [
+const RUN_ONLY_FLAGS: [&str; 23] = [
     "--settle-seconds",
     "--namespace",
     "--no-rollouts",
@@ -81,6 +81,7 @@ const RUN_ONLY_FLAGS: [&str; 22] = [
     "--history-days",
     "--incidents",
     "--incident-days",
+    "--report-remediations",
     "--notify-url-file",
     "--notify-format",
     "--notify-telegram-chat-id",
@@ -136,13 +137,16 @@ const HELP: &str = concat!(
     "  --incidents            Keep each settled incident's facts in an Incident\n",
     "                         object in its namespace (needs the CRD)\n",
     "  --incident-days <N>    Delete Incidents older than N days (1-30, default 1)\n",
+    "  --report-remediations  Post kurita's proposals for these Incidents to the\n",
+    "                         webhook (needs --incidents and --notify-url-file)\n",
     "  --notify-url-file <PATH>  Post each detection and each new explanation to the\n",
     "                            webhook whose URL is in this file\n",
     "  --notify-format <FORMAT>  json (default), slack or telegram\n",
     "  --notify-telegram-chat-id <ID>  telegram's chat: an integer or @channel\n",
     "  --notify-token-file <PATH>  json only: a bearer token for the webhook\n",
     "  --notify-allow-http       Allow a plain http:// webhook (local or in-cluster)\n",
-    "  --notify-max-per-hour <N>  Detections posted in any hour (1-3600, default 30)\n",
+    "  --notify-max-per-hour <N>  Detections posted in any hour (1-3600, default 30);\n",
+    "                            as many remediations, counted apart\n",
     "  --max-calls-per-hour <N>  Model calls allowed in any hour (default 30); each\n",
     "                            start allows 3 at once, then one every 3600/N seconds\n",
     "  --max-calls-per-day <N>   Model calls allowed in any day, per process\n",
@@ -178,8 +182,8 @@ const HELP: &str = concat!(
     "and, with --history, its own Explanation objects, with --incidents, its own\n",
     "Incident objects, and, with --leader-lease, the spec of its one Lease, and\n",
     "sends nothing unredacted to the model. With --notify-url-file, only the\n",
-    "documented fields of each detection and each new explanation go to the\n",
-    "webhook.\n",
+    "documented fields of each detection, each new explanation and, with\n",
+    "--report-remediations, each proposal of kurita's it reports go to the webhook.\n",
     "\n",
     "Exit status: 0 on success or a clean stop, 1 when it cannot start or a watch\n",
     "ends (watch errors are logged and retried), 2 on a usage error or when stdout\n",
@@ -226,6 +230,7 @@ fn run_command(args: &[OsString]) -> ExitCode {
     let mut history_days: Option<u32> = None;
     let mut incidents = false;
     let mut incident_days: Option<u32> = None;
+    let mut report_remediations = false;
     let mut metrics_address: Option<String> = None;
     let mut namespaces: Vec<String> = Vec::new();
     let mut leader_lease: Option<(String, String)> = None;
@@ -363,6 +368,7 @@ fn run_command(args: &[OsString]) -> ExitCode {
             },
             "--history" => history = true,
             "--incidents" => incidents = true,
+            "--report-remediations" => report_remediations = true,
             "--no-events" => no_events = true,
             "--no-rollouts" => no_rollouts = true,
             "--dry-run" => dry_run = true,
@@ -390,6 +396,10 @@ fn run_command(args: &[OsString]) -> ExitCode {
         return usage_error(message);
     }
     if let Err(message) = check_incidents(incidents, incident_days, dry_run) {
+        return usage_error(message);
+    }
+    let notify = notify_flags.url_file.is_some();
+    if let Err(message) = check_report(report_remediations, incidents, notify, dry_run) {
         return usage_error(message);
     }
     let notifier = match check_notify(notify_flags, notify_max_per_hour.is_some(), dry_run) {
@@ -443,7 +453,7 @@ fn run_command(args: &[OsString]) -> ExitCode {
         notify,
         // docs/adr/0028-incident-resource-and-remediation-report.md, point 1: the gate's window is
         // --dedup-hours.
-        incidents: incident_settings(incidents, incident_days, &limits),
+        incidents: incident_settings(incidents, incident_days, report_remediations, &limits),
     };
     match runtime.block_on(run::run(options)) {
         Ok(()) => ExitCode::SUCCESS,
@@ -552,6 +562,30 @@ fn check_incidents(incidents: bool, days: Option<u32>, dry_run: bool) -> Result<
     }
     if incidents && dry_run {
         return Err("--incidents is not used with --dry-run: no Incident is written");
+    }
+    Ok(())
+}
+
+/// Checks `--report-remediations` against the other flags, in this order: it is not used with
+/// `--dry-run`, and needs `--incidents` and `--notify-url-file`
+/// (docs/adr/0028-incident-resource-and-remediation-report.md, point 6): it is never silently off.
+fn check_report(
+    report: bool,
+    incidents: bool,
+    notify: bool,
+    dry_run: bool,
+) -> Result<(), &'static str> {
+    if !report {
+        return Ok(());
+    }
+    if dry_run {
+        return Err("--report-remediations is not used with --dry-run: no message is sent");
+    }
+    if !incidents {
+        return Err("--report-remediations needs --incidents");
+    }
+    if !notify {
+        return Err("--report-remediations needs --notify-url-file");
     }
     Ok(())
 }
@@ -702,11 +736,13 @@ impl Default for Limits {
 fn incident_settings(
     incidents: bool,
     days: Option<u32>,
+    report_remediations: bool,
     limits: &Limits,
 ) -> Option<incidents::Settings> {
     incidents.then(|| incidents::Settings {
         window: limits.dedup_ttl(),
         days: days.unwrap_or(DEFAULT_INCIDENT_DAYS),
+        report_remediations,
     })
 }
 
@@ -979,15 +1015,16 @@ mod tests {
     #[test]
     fn incidents_are_off_unless_the_switch_is_given() {
         let limits = Limits::default();
-        assert_eq!(incident_settings(false, None, &limits), None);
+        assert_eq!(incident_settings(false, None, false, &limits), None);
         // The days alone never turn incidents on (the usage error comes first).
-        assert_eq!(incident_settings(false, Some(7), &limits), None);
+        assert_eq!(incident_settings(false, Some(7), false, &limits), None);
         let six_hours = std::time::Duration::from_secs(6 * 3600);
         assert_eq!(
-            incident_settings(true, None, &limits),
+            incident_settings(true, None, false, &limits),
             Some(incidents::Settings {
                 window: six_hours,
-                days: 1
+                days: 1,
+                report_remediations: false,
             })
         );
         let twelve = Limits {
@@ -995,10 +1032,11 @@ mod tests {
             ..Limits::default()
         };
         assert_eq!(
-            incident_settings(true, Some(30), &twelve),
+            incident_settings(true, Some(30), true, &twelve),
             Some(incidents::Settings {
                 window: std::time::Duration::from_secs(12 * 3600),
-                days: 30
+                days: 30,
+                report_remediations: true,
             })
         );
     }
@@ -1016,6 +1054,29 @@ mod tests {
         assert_eq!(
             check_incidents(true, Some(1), true),
             Err("--incidents is not used with --dry-run: no Incident is written")
+        );
+    }
+
+    #[test]
+    fn check_report_refuses_in_order() {
+        for (incidents, notify, dry_run) in [
+            (false, false, false),
+            (false, false, true),
+            (true, true, true),
+            (true, false, false),
+        ] {
+            assert_eq!(check_report(false, incidents, notify, dry_run), Ok(()));
+        }
+        assert_eq!(check_report(true, true, true, false), Ok(()));
+        let dry_run = "--report-remediations is not used with --dry-run: no message is sent";
+        assert_eq!(check_report(true, true, true, true), Err(dry_run));
+        assert_eq!(check_report(true, false, false, true), Err(dry_run));
+        let incidents = "--report-remediations needs --incidents";
+        assert_eq!(check_report(true, false, true, false), Err(incidents));
+        assert_eq!(check_report(true, false, false, false), Err(incidents));
+        assert_eq!(
+            check_report(true, true, false, false),
+            Err("--report-remediations needs --notify-url-file")
         );
     }
 

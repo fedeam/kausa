@@ -1,6 +1,8 @@
 # Send notifications to Slack, Telegram or a webhook
 
-How to have kausa post each settled incident and each new explanation to one webhook (a receiver of your own, a Slack
+How to have kausa post each settled incident and each new explanation (and, with
+`incidents.reportRemediations`, what kurita proposed for them) to one webhook (a receiver of your
+own, a Slack
 incoming webhook or a Telegram bot), check that it arrives, and turn it off.
 
 Status as of 2026-11-24: released in v0.3.0, off by default; from the release after v0.6.3 it needs no model endpoint and sends `v2` bodies (see [Upgrade from `v1` bodies](#upgrade-from-v1-bodies)).
@@ -191,6 +193,41 @@ A release without a model endpoint that has notifications on starts posting `det
 on upgrade, and, unless `events: false`, writing `Detected` Events ([Upgrade to the `Detected`
 Event](install-with-helm.md#upgrade-to-the-detected-event)).
 
+## Report kurita's remediations
+
+Off by default, and not released as of 2026-11-28 ([0028. Publish each incident as an immutable
+Incident that only kausa writes, and report by webhook what kurita proposed for it, both off by
+default](../adr/0028-incident-resource-and-remediation-report.md), `proposed`). With incidents
+and notifications on, kausa can post what kurita proposed for each of its Incidents, as one
+`remediation` message per Incident ([The `remediation`
+message](../reference/data-sent-in-notifications.md#the-remediation-message)):
+
+```sh
+helm upgrade kausa "$CHART" --version "$VERSION" -n kausa --reuse-values \
+  --set incidents.reportRemediations=true
+```
+
+The chart refuses it without `incidents.enabled`, without `notifications.enabled` or with
+`dryRun`. It adds `list` and `watch` on `remediations.kurita.fedeam.com` to kausa's role, and
+installs no CustomResourceDefinition: kurita does. Until kurita's is installed, kausa stays
+Ready, logs `remediation source missing` at most once an hour, keeps
+`kausa_remediation_source_ready` at 0 and tries again; once it is, the gauge goes to 1 with no
+restart. kausa reports only Remediations of the Incidents the running process created: after a
+restart or a takeover, earlier ones are counted as `incident-unknown` and not sent.
+
+Check it with the counters:
+
+```sh
+kubectl get --raw /api/v1/namespaces/kausa/services/kausa-metrics:9090/proxy/metrics |
+  grep kausa_remediation
+```
+
+`kausa_remediation_notifications_total{outcome="sent"}` counts the messages the webhook took, and
+`kausa_remediations_ignored_total{reason}` the Remediations kausa checked and did not send, with
+the reason of the check that failed; `kubectl -n kausa logs deploy/kausa | grep
+'"msg":"remediation'`
+shows their `remediation ignored` lines, at most one a minute per reason.
+
 ## Alert on failures
 
 A failed notification is not tried again until its incident comes back, never stops kausa and
@@ -210,6 +247,9 @@ and `kausa_notifications_retried_total` counts second attempts.
 helm upgrade kausa "$CHART" --version "$VERSION" -n kausa --reuse-values --set notifications.enabled=false
 kubectl -n kausa delete secret kausa-notify
 ```
+
+With `incidents.reportRemediations` on, add `--set incidents.reportRemediations=false` to the
+upgrade: the chart refuses the report without notifications.
 
 kausa then starts without `--notify-url-file` and posts nothing. If the URL may have leaked,
 rotate it at the provider (a new Slack webhook, or a new bot token from BotFather): anyone who has

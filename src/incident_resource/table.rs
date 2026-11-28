@@ -71,22 +71,18 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn api_version(&self) -> &str {
         &self.api_version
     }
 
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn kind(&self) -> &str {
         &self.kind
     }
 
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
 
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn uid(&self) -> Option<Uid> {
         self.uid
     }
@@ -145,38 +141,31 @@ impl Entry {
         })
     }
 
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn namespace(&self) -> &str {
         &self.namespace
     }
 
     /// The fingerprint, as its 16 hexadecimal characters.
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn fingerprint(&self) -> String {
         format!("{:016x}", self.fingerprint)
     }
 
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn first_seen(&self) -> Timestamp {
         self.first_seen
     }
 
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn uid(&self) -> Uid {
         self.uid
     }
 
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn detection(&self) -> Detection {
         self.detection
     }
 
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn target(&self) -> &Target {
         &self.target
     }
 
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn reported(&self) -> bool {
         self.reported
     }
@@ -192,7 +181,6 @@ impl Entry {
 
     /// Whether the Incident's name is `name`: `kausa.`, the fingerprint, `.` and the first-seen
     /// second, written without a leading zero.
-    #[cfg(any(test, fuzzing))]
     fn is_named(&self, name: &str) -> bool {
         let Some((fingerprint, second)) = name
             .strip_prefix("kausa.")
@@ -220,7 +208,6 @@ impl Entry {
 /// Where an entry sits in the table, from a lookup. It names that entry only while the slot holds
 /// it: `Table::mark_reported` checks the UID again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg(any(test, fuzzing))]
 pub(crate) struct Slot(usize);
 
 /// The table was full: `CAPACITY` entries younger than `KEEP`.
@@ -294,7 +281,6 @@ impl Table {
 
     /// The Incident named `name` in `namespace` whose UID is `uid`, if this process created it and
     /// still holds it.
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn find(&self, namespace: &str, name: &str, uid: Uid) -> Option<(Slot, &Entry)> {
         self.entries()
             .find(|(_, entry)| {
@@ -305,7 +291,6 @@ impl Table {
 
     /// Marks the entry at `slot` as reported, if the slot still holds the Incident of `uid` and it
     /// was not reported before; whether it marked it.
-    #[cfg(test)]
     pub(crate) fn mark_reported(&mut self, slot: Slot, uid: Uid) -> bool {
         match self.slots.get_mut(slot.0).and_then(Option::as_mut) {
             Some(entry) if entry.uid == uid && !entry.reported => {

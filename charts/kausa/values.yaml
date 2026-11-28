@@ -97,6 +97,12 @@ incidents:
   readers:
     # Let the built-in view, edit and admin roles read Incidents, as they read Events.
     aggregate: true
+  # Post each remediation kurita (a separate project) proposes for an Incident to the webhook,
+  # once per Incident, after every other message (docs/reference/data-sent-in-notifications.md).
+  # Needs enabled, notifications.enabled and dryRun false. Grants list and watch on
+  # remediations.kurita.fedeam.com; the chart does not install that CustomResourceDefinition, and
+  # kausa waits for it while it is missing.
+  reportRemediations: false
 # Post each settled incident (detected) and each new explanation (explained) to one webhook, as
 # JSON, a Slack message or a Telegram message (docs/adr/0015-notifications.md,
 # docs/adr/0027-fact-statement-for-the-detections.md). Only the documented fields are sent, and a

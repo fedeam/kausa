@@ -143,6 +143,33 @@ pub const INCIDENT_COUNTERS: [(&str, &str); 4] = [
     ),
 ];
 
+/// The counters of the report of kurita's Remediations
+/// (docs/adr/0028-incident-resource-and-remediation-report.md, point 6), rendered after the
+/// counters of the Incident objects and, like them, only once a series was set: `kausa run` sets
+/// each at 0 at start with `--report-remediations`, so that without it the exposition has no line
+/// of them.
+pub const REMEDIATION_COUNTERS: [(&str, &str); 2] = [
+    (
+        "kausa_remediations_ignored_total",
+        "Remediation records not reported, by reason (incident-unknown, invalid, unknown-action, \
+         target-mismatch, time-out-of-range, duplicate); a relist evaluates every record again.",
+    ),
+    (
+        "kausa_remediation_notifications_total",
+        "Notifications of type remediation, by final outcome (sent, failed, dropped, capped); \
+         never counted in kausa_notifications_total.",
+    ),
+];
+
+/// The gauge of the report of kurita's Remediations (docs/adr/0028-incident-resource-and-remediation-report.md,
+/// point 10), rendered after the other gauges and only once set: `kausa run` sets it at 0 at
+/// start with `--report-remediations`.
+pub const REMEDIATION_GAUGES: [(&str, &str); 1] = [(
+    "kausa_remediation_source_ready",
+    "1 once every watch of kurita's Remediations has listed in this term since its last \
+     failure, 0 while one fails (the resource is not installed or not allowed) and on a standby.",
+)];
+
 /// The gauges kausa exports, with their help text, rendered after the counters
 /// (docs/adr/0019-high-availability.md). `kausa_leader` is always rendered; the budget and queue
 /// gauges (docs/adr/0021-refill-the-call-budget.md) and the endpoint gauges
@@ -322,7 +349,7 @@ impl Metrics {
                 out.push_str(&format!("{name} 0\n"));
             }
         }
-        for (name, help) in INCIDENT_COUNTERS {
+        for (name, help) in INCIDENT_COUNTERS.iter().chain(&REMEDIATION_COUNTERS) {
             // A counter never set is not rendered at all.
             let mut series = String::new();
             if push_series(&mut series, name, &counters) {
@@ -339,6 +366,14 @@ impl Metrics {
                 ));
                 continue;
             }
+            // A gauge never set is not rendered at all.
+            let mut series = String::new();
+            if push_series(&mut series, name, &gauges) {
+                out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} gauge\n"));
+                out.push_str(&series);
+            }
+        }
+        for (name, help) in REMEDIATION_GAUGES {
             // A gauge never set is not rendered at all.
             let mut series = String::new();
             if push_series(&mut series, name, &gauges) {
@@ -1557,6 +1592,31 @@ mod tests {
             ("kausa_incidents_deleted_total", vec![("reason", "age")], 3),
             ("kausa_incidents_deleted_total", vec![("reason", "cap")], 0),
             ("kausa_incident_sweep_errors_total", vec![], 0),
+            (
+                "kausa_remediations_ignored_total",
+                vec![("reason", "incident-unknown")],
+                2,
+            ),
+            (
+                "kausa_remediations_ignored_total",
+                vec![("reason", "duplicate")],
+                1,
+            ),
+            (
+                "kausa_remediations_ignored_total",
+                vec![("reason", "invalid")],
+                0,
+            ),
+            (
+                "kausa_remediation_notifications_total",
+                vec![("outcome", "sent")],
+                1,
+            ),
+            (
+                "kausa_remediation_notifications_total",
+                vec![("outcome", "dropped")],
+                0,
+            ),
         ] {
             m.add(name, &labels, by);
         }
@@ -1582,6 +1642,7 @@ mod tests {
             ("kausa_records", vec![("kind", "deployments")], 1),
             ("kausa_owner_cache_entries", vec![], 4),
             ("kausa_dedup_cache_entries", vec![], 5),
+            ("kausa_remediation_source_ready", vec![], 1),
         ] {
             m.set_gauge(name, &labels, value);
         }
@@ -1621,7 +1682,9 @@ mod tests {
         for (name, _) in COUNTERS
             .iter()
             .chain(INCIDENT_COUNTERS.iter())
+            .chain(REMEDIATION_COUNTERS.iter())
             .chain(GAUGES.iter())
+            .chain(REMEDIATION_GAUGES.iter())
         {
             assert!(
                 golden.contains(&format!("\n{name}{{")) || golden.contains(&format!("\n{name} ")),

@@ -124,8 +124,9 @@ pub fn parse_chat_id(text: &str) -> Option<ChatId> {
 /// (docs/adr/0028-incident-resource-and-remediation-report.md, point 6): these fields and nothing
 /// else. `result` is kausa's fixed word, since kurita only proposes. The message,
 /// [`Proposal`](crate::remediation::Proposal), is built only from kausa's own entry; it lives in
-/// `src/remediation.rs` so that this file still builds alone in the `notification` fuzz target.
-#[cfg(test)]
+/// `src/remediation.rs`, and the four `remediation` functions are left out with `cfg(fuzzing)`, so
+/// that this file still builds alone in the `notification` fuzz target.
+#[cfg(not(fuzzing))]
 pub fn remediation_json_body(r: &crate::remediation::Proposal, kausa_version: &str) -> Value {
     json!({
         "schema": SCHEMA,
@@ -146,7 +147,7 @@ pub fn remediation_json_body(r: &crate::remediation::Proposal, kausa_version: &s
 /// The one line of a `remediation` message's text formats. Its values are fixed words and the
 /// names of kausa's own Incident, bounded by their patterns, so it needs no cut; the kind and the
 /// name go through [`one_line`] as in every other header.
-#[cfg(test)]
+#[cfg(not(fuzzing))]
 pub fn remediation_text(r: &crate::remediation::Proposal) -> String {
     format!(
         "kausa: kurita proposed {} for {} ({}) in {}, {} {}",
@@ -161,14 +162,14 @@ pub fn remediation_text(r: &crate::remediation::Proposal) -> String {
 
 /// The `slack` body of a `remediation` message: its line with a `JOINER` after every `@`, then
 /// escaped, as every `slack` body.
-#[cfg(test)]
+#[cfg(not(fuzzing))]
 pub fn remediation_slack_body(r: &crate::remediation::Proposal) -> Value {
     slack_json(join(remediation_text(r), |c| c == '@'))
 }
 
 /// The `telegram` body of a `remediation` message: its line with a `JOINER` after every `@` and
 /// every `/`, as every `telegram` body.
-#[cfg(test)]
+#[cfg(not(fuzzing))]
 pub fn remediation_telegram_body(r: &crate::remediation::Proposal, chat: &ChatId) -> Value {
     telegram_json(join(remediation_text(r), |c| matches!(c, '@' | '/')), chat)
 }
@@ -829,6 +830,15 @@ mod tests {
             let block = format!("```text\n{text}\n```");
             assert!(page.contains(&block), "the page lacks:\n{block}");
         }
+    }
+
+    #[test]
+    fn the_reference_page_holds_the_remediation_body_and_line() {
+        let page = include_str!("../docs/reference/data-sent-in-notifications.md");
+        let block = format!("```json\n{}\n```", GOLDEN_REMEDIATION_JSON.trim_end());
+        assert!(page.contains(&block), "the page lacks:\n{block}");
+        let block = format!("```text\n{}\n```", remediation_text(&remediation()));
+        assert!(page.contains(&block), "the page lacks:\n{block}");
     }
 
     #[test]

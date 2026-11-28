@@ -30,14 +30,18 @@ use crate::leader::pure::WRITE_BOUND;
 use crate::log;
 use crate::metrics::Metrics;
 use crate::owner::{OwnerLookup, is_dns_label};
+use crate::remediations;
 use crate::report::Fact;
 
-/// What `--incidents` sets: the window of the gate, `--dedup-hours`, and the days after which the
-/// sweep deletes an Incident by its `creationTimestamp`, `--incident-days` (1 to 30, default 1).
+/// What `--incidents` sets: the window of the gate, `--dedup-hours`, the days after which the
+/// sweep deletes an Incident by its `creationTimestamp`, `--incident-days` (1 to 30, default 1),
+/// and whether kurita's Remediations of those Incidents are reported, `--report-remediations`
+/// (docs/adr/0028-incident-resource-and-remediation-report.md, point 6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub window: Duration,
     pub days: u32,
+    pub report_remediations: bool,
 }
 
 /// The counters of `metrics::INCIDENT_COUNTERS`, in its order.
@@ -88,8 +92,9 @@ fn resource() -> ApiResource {
 }
 
 /// The Incidents of one process: its client, the table of the Incidents it created, the hour
-/// marks of the `incident refused` line and the metrics it counts in. None of it is ever borrowed
-/// across an `await`.
+/// marks of the `incident refused` line, what the watch of Remediations keeps with
+/// `--report-remediations` and the metrics it counts in. None of it is ever borrowed across an
+/// `await`.
 pub struct Incidents<'a> {
     client: Client,
     resource: ApiResource,
@@ -97,6 +102,7 @@ pub struct Incidents<'a> {
     days: u32,
     table: RefCell<Table>,
     limiter: RefCell<Limiter>,
+    remediations: Option<remediations::State>,
     metrics: &'a Metrics,
 }
 
@@ -109,8 +115,25 @@ impl<'a> Incidents<'a> {
             days: settings.days,
             table: RefCell::new(Table::default()),
             limiter: RefCell::new(Limiter::default()),
+            remediations: settings
+                .report_remediations
+                .then(remediations::State::default),
             metrics,
         }
+    }
+
+    /// The client of the Incidents, which the watch of Remediations shares.
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// What the watch of Remediations keeps; `None` without `--report-remediations`.
+    pub(crate) fn remediations(&self) -> Option<&remediations::State> {
+        self.remediations.as_ref()
+    }
+
+    pub(crate) fn metrics(&self) -> &Metrics {
+        self.metrics
     }
 
     /// The Incident of `fact`, after its `Detected` Event and its `detected` message, in this
@@ -397,12 +420,10 @@ impl<'a> Incidents<'a> {
         self.metrics.counter(SWEEP_ERRORS, &[])
     }
 
-    #[cfg(test)]
     pub(crate) fn table(&self) -> std::cell::Ref<'_, Table> {
         self.table.borrow()
     }
 
-    #[cfg(test)]
     pub(crate) fn table_mut(&self) -> std::cell::RefMut<'_, Table> {
         self.table.borrow_mut()
     }
@@ -592,6 +613,7 @@ pub(crate) mod tests {
     pub(crate) const SETTINGS: Settings = Settings {
         window: Duration::from_secs(24 * 3600),
         days: 1,
+        report_remediations: false,
     };
 
     /// Metrics of their own for one test's Incidents, which live as long as the test process.

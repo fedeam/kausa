@@ -102,6 +102,14 @@ dryRun turns them off, as it turns off the history. */}}
 {{- if and $i.enabled (not .Values.dryRun) }}true{{ end }}
 {{- end }}
 
+{{/* kausa reports kurita's Remediations with incidents.reportRemediations, which kausa.validate
+allows only with the Incidents and the notifications on
+(docs/adr/0028-incident-resource-and-remediation-report.md, point 7). */}}
+{{- define "kausa.reportsRemediations" -}}
+{{- $i := .Values.incidents | default dict }}
+{{- if and (eq (toString $i.reportRemediations) "true") (include "kausa.writesIncidents" .) (include "kausa.notifies" .) }}true{{ end }}
+{{- end }}
+
 {{/* incidents.days as a string, 1 when missing; kausa.validate checks it. */}}
 {{- define "kausa.incidentDays" -}}
 {{- $i := .Values.incidents | default dict }}
@@ -251,6 +259,11 @@ only here, so that both scopes grant the same.
   resources: ["incidents"]
   verbs: ["create", "list", "delete"]
 {{- end }}
+{{- if include "kausa.reportsRemediations" . }}
+- apiGroups: ["kurita.fedeam.com"]
+  resources: ["remediations"]
+  verbs: ["list", "watch"]
+{{- end }}
 {{- end }}
 
 {{/*
@@ -259,7 +272,8 @@ against the scope, every name, the first repeat, and the count. rbac is read nil
 release's stored values and --set rbac=null have no rbac map, and must reach the "not set"
 message, not a nil-pointer error. history.days, incidents.days, replicaCount,
 model.timeoutSeconds, endpointCheck (a map or null) and endpointCheck.enabled come next, with or
-without an endpoint, and the notification checks last, only with notifications.enabled.
+without an endpoint, then incidents.reportRemediations, and the notification checks last, only
+with notifications.enabled.
 */}}
 {{- define "kausa.validate" -}}
 {{- $rbac := .Values.rbac | default dict }}
@@ -336,6 +350,21 @@ without an endpoint, and the notification checks last, only with notifications.e
 {{- $check := include "kausa.endpointCheckEnabled" . }}
 {{- if not (has $check (list "true" "false")) }}
 {{- fail (printf "endpointCheck.enabled must be true or false, not '%s'" $check) }}
+{{- end }}
+{{- $report := (.Values.incidents | default dict).reportRemediations }}
+{{- if not (or (kindIs "invalid" $report) (kindIs "bool" $report)) }}
+{{- fail (printf "incidents.reportRemediations must be true or false, not '%s'" (toString $report)) }}
+{{- end }}
+{{- if $report }}
+{{- if .Values.dryRun }}
+{{- fail "incidents.reportRemediations is not used with dryRun: kausa writes no Incident and sends no message" }}
+{{- end }}
+{{- if not (include "kausa.writesIncidents" .) }}
+{{- fail "incidents.reportRemediations needs incidents.enabled: a remediation is reported only for an Incident kausa created" }}
+{{- end }}
+{{- if not (include "kausa.notifies" .) }}
+{{- fail "incidents.reportRemediations needs notifications.enabled: a remediation is reported only to the webhook" }}
+{{- end }}
 {{- end }}
 {{- if include "kausa.notifies" . }}
 {{- $n := .Values.notifications | default dict }}

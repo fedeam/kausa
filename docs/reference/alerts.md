@@ -447,7 +447,9 @@ comes back, and it never shows in an Event.
 too. `kausa_notifications_total{outcome="dropped"}` counts notifications pushed out of the queue
 of 16 by a burst, `kausa_notifications_total{outcome="capped"}` the `detected` messages over
 `--notify-max-per-hour`, and `kausa_notifications_retried_total` second attempts; none has an
-alert.
+alert. None of them counts a `remediation` message (`--report-remediations`), which has its own
+counter, `kausa_remediation_notifications_total{outcome}`, and no alert: a writer of kurita's
+Remediations cannot make this alert fire or hide a failure behind its own.
 
 **When it does not fire:** without notifications; it resolves about an hour after the last
 failure.

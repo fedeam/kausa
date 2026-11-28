@@ -65,7 +65,7 @@ use crate::leader::pure::{TIMINGS, Timings};
 use crate::leader::{self, KubeLease, LEASE_ERROR_PERIOD, LeaseApi, LeaseErrors, Lost, Term};
 use crate::log;
 use crate::metrics::{self, Metrics};
-use crate::notify::{Notifier, Outbox};
+use crate::notify::{Low, LowClass, LowOutcome, Notifier, Outbox, Outgoing};
 use crate::owner::{
     Hop, OwnerLookup, REFUSED, bounded_name, is_dns_label, is_dns_subdomain, top_owner,
 };
@@ -74,6 +74,8 @@ use crate::record::{
     DeploymentRecord, EventRecord, OwnerRef, PodRecord, REVISION_ANNOTATION, Uid, controller_of,
     parse_revision,
 };
+use crate::remediation::Reason;
+use crate::remediations;
 use crate::report::{self, About, Fact, IncidentData, MaybeUid, Reporter};
 
 /// The reporting controller of the Events kausa writes, excluded from its own watch.
@@ -333,10 +335,10 @@ fn ended(kind: Kind, watch: &WatchKey) -> RunError {
 }
 
 /// An item of one watch, tagged with its watch; `None` once that watch has ended.
-type Tagged<K> = (WatchKey, Option<Result<watcher::Event<K>, watcher::Error>>);
+pub(crate) type Tagged<K> = (WatchKey, Option<Result<watcher::Event<K>, watcher::Error>>);
 
 /// The watches of one kind, merged: one on the whole cluster, or one per namespace.
-type Watches<K> = SelectAll<BoxStream<'static, Tagged<K>>>;
+pub(crate) type Watches<K> = SelectAll<BoxStream<'static, Tagged<K>>>;
 
 /// One watch that starts over with a fresh watcher after a `403`, so that it lists again once
 /// access is back: kube-runtime 4.2.0 relists only after a failed list, and resumes a refused
@@ -403,7 +405,7 @@ where
 }
 
 /// The watcher settings every watch starts from: lists in pages of [`LIST_PAGE_SIZE`].
-fn watcher_config() -> watcher::Config {
+pub(crate) fn watcher_config() -> watcher::Config {
     watcher::Config::default().page_size(LIST_PAGE_SIZE)
 }
 
@@ -417,6 +419,21 @@ where
     K: Resource<Scope = NamespaceResourceScope> + Clone + DeserializeOwned + Debug + Send + 'static,
     K::DynamicType: Default,
 {
+    watches_with(client, namespaces, config, watcher::DefaultBackoff::default)
+}
+
+/// [`watches`] with the backoff `backoff` starts for each watch instead of kube-runtime's default.
+pub(crate) fn watches_with<K, B>(
+    client: &Client,
+    namespaces: &[String],
+    config: &watcher::Config,
+    backoff: fn() -> B,
+) -> Watches<K>
+where
+    K: Resource<Scope = NamespaceResourceScope> + Clone + DeserializeOwned + Debug + Send + 'static,
+    K::DynamicType: Default,
+    B: Backoff + Send + Unpin + 'static,
+{
     let apis: Vec<(WatchKey, Api<K>)> = if namespaces.is_empty() {
         vec![(None, Api::all(client.clone()))]
     } else {
@@ -429,7 +446,7 @@ where
         let end = watch.clone();
         let config = config.clone();
         let start = move || watcher(api.clone(), config.clone()).boxed();
-        Restarting::new(start, watcher::DefaultBackoff::default())
+        Restarting::new(start, backoff())
             .map(move |item| (watch.clone(), Some(item)))
             .chain(stream::once(async move { (end, None) }))
             .boxed()
@@ -1011,6 +1028,12 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
                     cleared as u64,
                 );
             }
+            // The `remediation` messages dropped with the queue, and the source shown not ready
+            // while a standby, with `--report-remediations` only.
+            if reports_remediations(self.reporter, Some(outbox)) {
+                count_low(outbox, self.metrics);
+                self.metrics.set_gauge(remediations::SOURCE_READY, &[], 0);
+            }
         }
         Ok(())
     }
@@ -1066,8 +1089,28 @@ async fn lead<C: Cluster>(
     // the explanation slot, so a fact waits for it no longer than for a write (invariant 6).
     let mut incident_sweeping: Option<Notifying<'_>> = None;
     let mut last_incident_sweep: Option<Instant> = None;
+    // kurita's Remediations, only with `--report-remediations`: a watch of this term that no
+    // readiness waits for and no watch counter counts
+    // (docs/adr/0028-incident-resource-and-remediation-report.md, point 7).
+    let remediation_report = reports_remediations(reporter, outbox);
+    let mut remediation_watch = remediation_report
+        .then(|| reporter.and_then(|r| r.incidents))
+        .flatten()
+        .map(|incidents| {
+            // Each watch of the term starts unlisted, so that the gauge is 1 only once all have
+            // listed.
+            if let Some(state) = incidents.remediations() {
+                state.begin(&options.namespaces);
+            }
+            remediations::watch(incidents.client(), &options.namespaces)
+        });
 
     loop {
+        // The watch of Remediations lives only while the term holds: past its end, it is dropped
+        // at the next pass, before `lead` itself is (docs/adr/0028, point 7).
+        if remediation_watch.is_some() && !outbox.is_some_and(|o| o.term.holds()) {
+            remediation_watch = None;
+        }
         if let Some(reporter) = reporter
             && reporting.is_none()
             && let Some(fact) = facts.pop()
@@ -1158,11 +1201,23 @@ async fn lead<C: Cluster>(
         {
             let next = {
                 let dedup = shared.map(|s| s.dedup.borrow());
-                outbox.take_next(dedup.as_deref(), tokio::time::Instant::now())?
+                next_message(
+                    outbox,
+                    dedup.as_deref(),
+                    remediation_report,
+                    tokio::time::Instant::now(),
+                )?
             };
-            if let Some(item) = next {
-                notifying = Some(Box::pin(outbox.deliver(item, shared.map(|s| &s.dedup))));
-            }
+            notifying = match next {
+                Some(Message::Ranked(item)) => {
+                    Some(Box::pin(outbox.deliver(item, shared.map(|s| &s.dedup))))
+                }
+                Some(Message::Low(item)) => Some(Box::pin(outbox.deliver_low(item))),
+                None => None,
+            };
+        }
+        if remediation_report && let Some(outbox) = outbox {
+            count_low(outbox, metrics);
         }
         tokio::select! {
             result = async { running.as_mut().expect("guarded by the condition").await },
@@ -1275,6 +1330,19 @@ async fn lead<C: Cluster>(
                 }
                 Some((watch, None)) => return Err(ended(Kind::Deployments, &watch)),
                 None => return Err(ended(Kind::Deployments, &None)),
+            },
+            item = async { remediation_watch.as_mut().expect("guarded by the condition").next().await },
+                if remediation_watch.is_some() => match item {
+                Some((watch, Some(item))) => {
+                    if let (Some(incidents), Some(outbox)) =
+                        (reporter.and_then(|r| r.incidents), outbox)
+                    {
+                        remediations::handle(&watch, item, incidents, outbox)?;
+                    }
+                }
+                Some((_, None)) | None => {
+                    return Err(RunError::Failure("the remediation watch ended".to_owned()));
+                }
             },
             _ = ticker.tick() => {
                 let now = Timestamp::now();
@@ -1424,6 +1492,73 @@ fn show_zero_counters(metrics: &Metrics, options: &Options) {
     if options.incidents.is_some() {
         metrics.add(incidents::WRITE_ERRORS, &[], 0);
         metrics.add(incidents::SWEEP_ERRORS, &[], 0);
+    }
+    // The report of kurita's Remediations (docs/adr/0028-incident-resource-and-remediation-report.md,
+    // points 6 and 10): its counters and its gauge only with the switch on.
+    if options.incidents.is_some_and(|s| s.report_remediations) {
+        for reason in Reason::ALL {
+            metrics.add(remediations::IGNORED, &[("reason", reason.as_str())], 0);
+        }
+        for outcome in LowOutcome::ALL {
+            metrics.add(
+                remediations::NOTIFICATIONS,
+                &[("outcome", outcome.as_str())],
+                0,
+            );
+        }
+        metrics.set_gauge(remediations::SOURCE_READY, &[], 0);
+    }
+}
+
+/// The next message the notification slot sends.
+#[derive(Debug)]
+enum Message {
+    /// A `detected`, `explained` or `capped` message.
+    Ranked(Outgoing),
+    /// A message of a lower class, only when none of the others waits.
+    Low(Low),
+}
+
+/// The next message to send: the dequeue rule's first, and only when it gives none and
+/// `remediation_report` holds, the next message of a lower class
+/// (docs/adr/0028-incident-resource-and-remediation-report.md, point 6).
+fn next_message(
+    outbox: &Outbox<'_>,
+    dedup: Option<&Dedup>,
+    remediation_report: bool,
+    now: tokio::time::Instant,
+) -> io::Result<Option<Message>> {
+    if let Some(item) = outbox.take_next(dedup, now)? {
+        return Ok(Some(Message::Ranked(item)));
+    }
+    if !remediation_report {
+        return Ok(None);
+    }
+    Ok(outbox.take_low(now)?.map(Message::Low))
+}
+
+/// Whether kurita's Remediations are reported: with `--report-remediations`, which needs incidents
+/// and a webhook.
+fn reports_remediations(reporter: Option<&Reporter<'_>>, outbox: Option<&Outbox<'_>>) -> bool {
+    outbox.is_some()
+        && reporter
+            .and_then(|r| r.incidents)
+            .is_some_and(|i| i.remediations().is_some())
+}
+
+/// Adds the outcomes of the lower classes since the last call to each class's counter: only the
+/// `remediation` class, whose messages exist only with `--report-remediations`.
+fn count_low(outbox: &Outbox<'_>, metrics: &Metrics) {
+    for (class, outcome, count) in outbox.take_low_outcomes() {
+        match class {
+            LowClass::Remediation => {
+                metrics.add(
+                    remediations::NOTIFICATIONS,
+                    &[("outcome", outcome.as_str())],
+                    count,
+                );
+            }
+        }
     }
 }
 
@@ -2219,6 +2354,7 @@ mod tests {
     const INCIDENTS: crate::incidents::Settings = crate::incidents::Settings {
         window: Duration::from_secs(24 * 3600),
         days: 1,
+        report_remediations: false,
     };
 
     /// Every Pod in these tests has no owner, so no lookup is made; a lookup is an error.
@@ -7772,5 +7908,250 @@ mod tests {
             let (_, on) = facts_of(&state);
             assert_eq!(about(&on), (&sample, true), "run {run}");
         }
+    }
+
+    /// The report of kurita's Remediations on.
+    const REPORT: crate::incidents::Settings = crate::incidents::Settings {
+        report_remediations: true,
+        ..INCIDENTS
+    };
+
+    const KURITA: &str = "/apis/kurita.fedeam.com/";
+
+    /// `lead` with the fact path of `options` and a webhook never reached, against a fake API
+    /// server whose lists of Remediations answer `code` and whose other requests hang, for
+    /// `run_for` once the first request about Remediations came (with the report on, within
+    /// `WAIT`; with it off, from the start), closing the term at that request when `close` holds: the paths of
+    /// the requests, those about Remediations sent before the term closed, and the metrics.
+    fn lead_with_remediations(
+        options: &Options,
+        code: u16,
+        close: bool,
+        run_for: Duration,
+    ) -> (Vec<String>, usize, Metrics) {
+        use crate::incidents::tests::{Answer, api_server, client, failure, sent};
+        let (url, requests) = api_server(move |request| {
+            if request.path.starts_with(KURITA) && !request.path.contains("watch=true") {
+                failure(code)
+            } else {
+                Answer::Hang
+            }
+        });
+        // Every watch of kausa's own lists, so kausa is Ready.
+        let keys: Vec<WatchKey> = if options.namespaces.is_empty() {
+            vec![CLUSTER]
+        } else {
+            options.namespaces.iter().map(|n| ns(n)).collect()
+        };
+        let pods = keys
+            .iter()
+            .flat_map(|k| list(k, Vec::<Pod>::new()))
+            .collect();
+        let events = keys
+            .iter()
+            .flat_map(|k| list(k, Vec::<Event>::new()))
+            .collect();
+        let deployments = keys
+            .iter()
+            .flat_map(|k| list(k, Vec::<Deployment>::new()))
+            .collect();
+        let cluster = ScriptedCluster::new(pods, events, deployments);
+        let (metrics, term) = (Metrics::default(), Term::unbounded());
+        let notifier = crate::notify::tests::nowhere();
+        let outbox = Outbox::new(notifier, Duration::ZERO, 30, &metrics, &term);
+        let kurita = || {
+            sent(&requests)
+                .iter()
+                .filter(|r| r.path.starts_with(KURITA))
+                .count()
+        };
+        let before_close = runtime().block_on(async {
+            let client = client(&url);
+            let incidents = incidents_of(&client, options, &metrics);
+            let reporter = reporter(
+                &client,
+                options,
+                Some(&outbox),
+                incidents.as_ref(),
+                &metrics,
+                &term,
+            )
+            .expect("a reporter");
+            let leading = lead(
+                options,
+                &cluster,
+                None,
+                Some(&reporter),
+                Some(&outbox),
+                &metrics,
+                TEST_TICK,
+            );
+            let watching = async {
+                // With the report off, no request about Remediations is waited for.
+                let report = options.incidents.is_some_and(|s| s.report_remediations);
+                let limit = if report { WAIT } else { Duration::ZERO };
+                let _ = until(limit, || kurita() >= 1).await;
+                let before_close = kurita();
+                if close {
+                    term.close();
+                }
+                tokio::time::sleep(run_for).await;
+                before_close
+            };
+            tokio::select! {
+                result = leading => {
+                    let Err(error) = result;
+                    match error {
+                        RunError::Failure(error) => panic!("the term ended: {error}"),
+                        RunError::Output(error) => panic!("the log failed: {error}"),
+                    }
+                }
+                before_close = watching => before_close,
+            }
+        });
+        let paths = sent(&requests).into_iter().map(|r| r.path).collect();
+        drop(outbox);
+        (paths, before_close, metrics)
+    }
+
+    fn report_on(namespaces: &[&str]) -> Options {
+        Options {
+            incidents: Some(REPORT),
+            ..watching(namespaces, false)
+        }
+    }
+
+    #[test]
+    fn with_the_report_off_nothing_is_asked_about_remediations() {
+        // Incidents on and a webhook (the outbox), the report off; and incidents off.
+        for incidents in [Some(INCIDENTS), None] {
+            let off = Options {
+                incidents,
+                ..watching(&[], false)
+            };
+            let (paths, _, metrics) =
+                lead_with_remediations(&off, 404, false, Duration::from_millis(300));
+            // With incidents on, the sweep's list of Incidents was sent: the server was reached.
+            assert_eq!(!paths.is_empty(), incidents.is_some(), "{paths:?}");
+            assert!(paths.iter().all(|p| !p.starts_with(KURITA)), "{paths:?}");
+            assert!(!metrics.render().contains("remediation"));
+        }
+    }
+
+    /// The watch of Remediations is not a readiness watch and no watch counter counts it.
+    fn assert_untouched(metrics: &Metrics) {
+        assert!(metrics.is_ready());
+        let rendered = metrics.render();
+        for counter in [
+            "kausa_watch_relists_total",
+            "kausa_watch_restarts_total",
+            "kausa_watch_errors_total",
+        ] {
+            for watch in ["pods", "events", "deployments", "remediations"] {
+                assert_eq!(
+                    metrics.counter(counter, &[("watch", watch)]),
+                    0,
+                    "{counter}"
+                );
+            }
+        }
+        assert!(!rendered.contains("watch=\"remediations\""), "{rendered}");
+    }
+
+    #[test]
+    fn a_missing_or_refused_source_leaves_kausa_ready_and_its_counters_untouched() {
+        for code in [404, 403] {
+            for namespaces in [&[][..], &["shop", "pay"][..]] {
+                let (paths, _, metrics) = lead_with_remediations(
+                    &report_on(namespaces),
+                    code,
+                    false,
+                    Duration::from_millis(1500),
+                );
+                let kurita: Vec<&String> = paths.iter().filter(|p| p.starts_with(KURITA)).collect();
+                // Listed, and listed again after the named wait.
+                assert!(kurita.len() >= 2 * namespaces.len().max(1), "{kurita:?}");
+                for path in &kurita {
+                    let scoped = namespaces.iter().any(|n| {
+                        path.starts_with(&format!(
+                            "/apis/kurita.fedeam.com/v1alpha1/namespaces/{n}/remediations?"
+                        ))
+                    });
+                    let cluster =
+                        path.starts_with("/apis/kurita.fedeam.com/v1alpha1/remediations?");
+                    assert!(
+                        if namespaces.is_empty() {
+                            cluster
+                        } else {
+                            scoped
+                        },
+                        "{path}"
+                    );
+                }
+                assert_untouched(&metrics);
+                let rendered = metrics.render();
+                assert!(
+                    rendered.contains("\nkausa_remediation_source_ready 0\n"),
+                    "{rendered}"
+                );
+                let state = metrics.counter(
+                    crate::remediations::IGNORED,
+                    &[("reason", "incident-unknown")],
+                );
+                assert_eq!(state, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_of_the_term_stops_the_watch_of_remediations() {
+        // Open, the source missing is listed again after 1 then 2 seconds.
+        let (paths, _, _) =
+            lead_with_remediations(&report_on(&[]), 404, false, Duration::from_millis(2500));
+        let open = paths.iter().filter(|p| p.starts_with(KURITA)).count();
+        assert!(open >= 2, "{paths:?}");
+        // Closed at the first list, nothing more is asked.
+        let (paths, before_close, _) =
+            lead_with_remediations(&report_on(&[]), 404, true, Duration::from_millis(2500));
+        let closed = paths.iter().filter(|p| p.starts_with(KURITA)).count();
+        assert_eq!(before_close, 1, "{paths:?}");
+        assert_eq!(closed, before_close, "{paths:?}");
+    }
+
+    #[test]
+    fn a_lower_message_waits_for_a_detected_one_and_is_never_taken_with_the_report_off() {
+        use crate::notify::LowEnqueued;
+        use crate::notify::tests::{detected_for, nowhere, outbox, remediation_for};
+        let rt = crate::incidents::tests::runtime();
+        let _guard = rt.enter();
+        let metrics = Metrics::default();
+        let outbox = outbox(nowhere(), &metrics, crate::notify::tests::TTL);
+        let now = tokio::time::Instant::now();
+        assert!(matches!(
+            outbox.enqueue_low(remediation_for("a"), now),
+            Ok(LowEnqueued::Queued)
+        ));
+        outbox.enqueue(detected_for("b")).expect("the log");
+        // Off, only the `detected` message is taken.
+        let first = next_message(&outbox, None, false, now).expect("the log");
+        assert!(matches!(first, Some(Message::Ranked(Outgoing::Message(_)))));
+        assert!(
+            next_message(&outbox, None, false, now)
+                .expect("the log")
+                .is_none()
+        );
+        assert_eq!(outbox.low_queue().len(), 1);
+        // On, the lower message comes once no other waits.
+        outbox.enqueue(detected_for("c")).expect("the log");
+        let order: Vec<&str> = std::iter::from_fn(|| {
+            next_message(&outbox, None, true, now)
+                .expect("the log")
+                .map(|m| match m {
+                    Message::Ranked(_) => "ranked",
+                    Message::Low(_) => "low",
+                })
+        })
+        .collect();
+        assert_eq!(order, ["ranked", "low"]);
     }
 }

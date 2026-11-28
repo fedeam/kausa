@@ -11,6 +11,9 @@ never reads Secrets or ConfigMaps, never changes a workload, and writes nothing 
 with `--incidents` (off by default), its own immutable Incident objects, and,
 with `--leader-lease` (the chart's `replicaCount: 2`), a merge patch of the `spec` of its one Lease. With
 `--notify-url-file` (off by default) it also posts each settled incident and each new explanation to one webhook, with or without a model.
+With `--report-remediations` as well (off by default; in the code as of 2026-11-28, not released),
+it reads kurita's Remediations and posts what kurita proposed for each of its Incidents; it never
+acts on one.
 
 Status as of 2026-11-24: **in development** (pre-alpha). The four implementation weekends of v0.1
 are done: `kausa run` watches Pods and Warning events, groups failures by
@@ -236,4 +239,6 @@ checks](how-to/develop.md).
   [2026-11-20 — Release v0.6.3](journal/2026-11-20-release-v0-6-3.md);
   [2026-11-24 — The fact statement](journal/2026-11-24-the-fact-statement.md): 0027 measured on a
   Raspberry Pi 4, accepted and implemented; 0028 proposed, with kurita's ADR 0008 as its other
-  half, and 0029, how kausa says an incident ended.
+  half, and 0029, how kausa says an incident ended;
+  [2026-11-28 — The remediation report](journal/2026-11-28-the-remediation-report.md): 0028's
+  point 6 in the code, off by default, with its kind cases written and not run.

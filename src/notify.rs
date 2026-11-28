@@ -206,7 +206,6 @@ impl Notifier {
     }
 
     /// The same for a message of a lower class: one attempt of its body in this format.
-    #[cfg(test)]
     pub async fn send_low(&self, item: &Low) -> Result<u16, Failure> {
         let body = match item {
             Low::Remediation(r) => match &self.format {
@@ -446,13 +445,11 @@ impl Cap {
 /// of them waits, has its own cap on the same `--notify-max-per-hour` and its own outcomes, never
 /// owes the `capped` message and is never checked against the `detected` messages sent. The
 /// classes are ranked by their order: a later one is dropped before and taken after an earlier one.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LowClass {
     Remediation,
 }
 
-#[cfg(test)]
 impl LowClass {
     pub const ALL: [LowClass; 1] = [LowClass::Remediation];
 
@@ -472,14 +469,12 @@ impl LowClass {
 }
 
 /// A message of a [`LowClass`].
-#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Low {
     /// kurita's proposal for one of kausa's Incidents.
     Remediation(crate::remediation::Proposal),
 }
 
-#[cfg(test)]
 impl Low {
     pub fn class(&self) -> LowClass {
         match self {
@@ -497,7 +492,6 @@ impl Low {
 
 /// What became of a message of a [`LowClass`]: the outcomes of `kausa_notifications_total`,
 /// counted apart, which the caller adds to its class's own counter.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LowOutcome {
     Sent,
@@ -506,7 +500,6 @@ pub enum LowOutcome {
     Capped,
 }
 
-#[cfg(test)]
 impl LowOutcome {
     pub const ALL: [LowOutcome; 4] = [
         LowOutcome::Sent,
@@ -527,7 +520,6 @@ impl LowOutcome {
 
 /// The messages of the lower classes waiting, oldest first, and what each class keeps apart: its
 /// cap, its outcomes not yet taken, and when its `dropped` and `capped` lines were last logged.
-#[cfg(test)]
 struct Lower {
     queue: VecDeque<Low>,
     caps: [Cap; LowClass::ALL.len()],
@@ -536,7 +528,6 @@ struct Lower {
     capped_line: [Hourly; LowClass::ALL.len()],
 }
 
-#[cfg(test)]
 impl Lower {
     fn new(max_per_hour: usize) -> Self {
         Self {
@@ -555,14 +546,12 @@ impl Lower {
 }
 
 /// A line logged at most once an hour: when it was last due, and how many times it was written.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 struct Hourly {
     last: Option<Instant>,
     written: u64,
 }
 
-#[cfg(test)]
 impl Hourly {
     /// Whether the line may be logged again at `now`, an hour or more after it last was; if it
     /// may, `now` is noted.
@@ -584,7 +573,6 @@ impl Hourly {
 }
 
 /// Whether [`Outbox::enqueue_low`] queued its message or dropped it on arrival.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LowEnqueued {
     Queued,
@@ -599,7 +587,6 @@ pub struct Outbox<'a> {
     sent: RefCell<Sent>,
     cap: RefCell<Cap>,
     /// The messages of the lower classes, which share `QUEUE_LIMIT` with `queue`.
-    #[cfg(test)]
     lower: RefCell<Lower>,
     pub metrics: &'a Metrics,
     /// The lease term: kausa notifies only while it holds (docs/adr/0019-high-availability.md).
@@ -621,7 +608,6 @@ impl<'a> Outbox<'a> {
             queue: RefCell::new(VecDeque::new()),
             sent: RefCell::new(Sent::new(ttl)),
             cap: RefCell::new(Cap::new(max_per_hour)),
-            #[cfg(test)]
             lower: RefCell::new(Lower::new(max_per_hour)),
             metrics,
             term,
@@ -645,7 +631,6 @@ impl<'a> Outbox<'a> {
             return Ok(());
         }
         // A message of a lower class makes room first; with none queued, nothing changes.
-        #[cfg(test)]
         self.evict_low(None, Instant::now())?;
         let dropped = {
             let mut queue = self.queue.borrow_mut();
@@ -684,7 +669,6 @@ impl<'a> Outbox<'a> {
 
     /// Empties the queue when a term ends; returns how many messages it held.
     pub fn clear(&self) -> usize {
-        #[cfg(test)]
         self.clear_low();
         self.queue.borrow_mut().drain(..).count()
     }
@@ -835,9 +819,9 @@ impl<'a> Outbox<'a> {
 
 /// The lower classes ([`LowClass`]): queued, taken, sent and counted apart from the `detected` and
 /// `explained` messages, whose bytes, order and counters they leave as they are.
-#[cfg(test)]
 impl Outbox<'_> {
     /// The messages of the lower classes waiting, oldest first.
+    #[cfg(test)]
     pub fn low_queue(&self) -> Vec<Low> {
         self.lower.borrow().queue.iter().cloned().collect()
     }
@@ -992,7 +976,7 @@ impl Outbox<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::collections::BTreeSet;
@@ -1094,7 +1078,7 @@ mod tests {
     }
 
     /// The `detected` message of the incident with `fingerprint`.
-    fn detected_for(fingerprint: &str) -> Queued {
+    pub(crate) fn detected_for(fingerprint: &str) -> Queued {
         let mut incident = incident();
         incident.fingerprint = fingerprint.into();
         detected(&Fact::new(&incident, fact::statement(&incident, 1).facts))
@@ -1106,13 +1090,17 @@ mod tests {
     }
 
     /// The outbox of `notifier`, at the default cap. Without --leader-lease the term never ends.
-    fn outbox<'a>(notifier: &'a Notifier, metrics: &'a Metrics, ttl: Duration) -> Outbox<'a> {
+    pub(crate) fn outbox<'a>(
+        notifier: &'a Notifier,
+        metrics: &'a Metrics,
+        ttl: Duration,
+    ) -> Outbox<'a> {
         let term = Box::leak(Box::new(Term::unbounded()));
         Outbox::new(notifier, ttl, DEFAULT_MAX_PER_HOUR, metrics, term)
     }
 
     /// A notifier that never reaches anything, for the tests that only queue.
-    fn nowhere() -> &'static Notifier {
+    pub(crate) fn nowhere() -> &'static Notifier {
         let hook = format!("http://127.0.0.1:{}/hook/x", closed_port());
         Box::leak(Box::new(notifier_at(&hook, Format::Json)))
     }
@@ -1130,7 +1118,7 @@ mod tests {
         }
     }
 
-    const TTL: Duration = Duration::from_secs(6 * 3600);
+    pub(crate) const TTL: Duration = Duration::from_secs(6 * 3600);
 
     /// The value of one series in `/metrics`, 0 when it was never incremented.
     fn counter(metrics: &Metrics, series: &str) -> u64 {
@@ -2568,7 +2556,7 @@ mod tests {
 
     /// The `remediation` message, a rollback of a crash loop of `shop/web`, of the incident with
     /// the fingerprint `label` names, built from an entry as every one is.
-    fn remediation_for(label: &str) -> Low {
+    pub(crate) fn remediation_for(label: &str) -> Low {
         let entry = remediation::example_entry(Detection::CrashLoop, &fp(label));
         let at = "2026-11-24T10:00:12Z".parse().expect("a timestamp");
         Low::Remediation(remediation::Proposal::new(&entry, Action::RolloutUndo, at))

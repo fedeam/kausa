@@ -2,8 +2,9 @@
 
 The commands and flags of the `kausa` binary, its exit codes, and the JSON lines it writes.
 
-Status as of 2026-11-25: what v0.6.3 does, and the `Detected` Event, the `detected` messages and
-the Incidents (`--incidents`, `--incident-days`) of the release after it, with the namespaced mode,
+Status as of 2026-11-28: what v0.6.3 does, and the `Detected` Event, the `detected` messages and
+the Incidents (`--incidents`, `--incident-days`) of the release after it, and, in the code and not
+released, the remediation report (`--report-remediations`), with the namespaced mode,
 the explanation history and the notifications of v0.3.0 (`--namespace`, `--history`,
 `--history-days` and the `--notify-*` flags) and the Deployment watch and the standby of v0.4.0
 (`--no-rollouts` and `--leader-lease`). `kausa run` detects and groups failures, logs incidents and
@@ -38,7 +39,9 @@ model's](../adr/0027-fact-statement-for-the-detections.md)). In `main` for the r
 namespace, with or without `--endpoint` ([0028. Publish each incident as an immutable Incident that
 only kausa writes, and report by webhook what kurita proposed for it, both off by
 default](../adr/0028-incident-resource-and-remediation-report.md), `proposed`; [Incident
-resource](incident-resource.md)).
+resource](incident-resource.md)), and `--report-remediations` posts to the webhook what kurita
+proposed for them ([The `remediation`
+message](data-sent-in-notifications.md#the-remediation-message)).
 
 ## Commands
 
@@ -69,12 +72,13 @@ Options of `kausa run`:
 | `--history-days <N>` | Delete Explanations, and drop entries, last written more than `N` days ago, from `1` to `30`; `7` by default. Needs `--history` |
 | `--incidents` | Create one immutable Incident object, named `kausa.<fingerprint>.<first-seen Unix seconds>`, in the incident's namespace for each settled incident, at most once per fingerprint per `--dedup-hours`, after its `Detected` Event and its `detected` message, and delete old ones: needs the CustomResourceDefinition `incidents.kausa.fedeam.com` ([Incident resource](incident-resource.md)). With or without `--endpoint`, `--no-events` or a webhook; not with `--dry-run` |
 | `--incident-days <N>` | Delete Incidents created more than `N` days ago, from `1` to `30`; `1` by default. Needs `--incidents` |
+| `--report-remediations` | List and watch kurita's `remediations.kurita.fedeam.com` (`v1alpha1`) and post one `remediation` message per Incident this process created, for what kurita proposed for it, after kausa's checks ([The `remediation` message](data-sent-in-notifications.md#the-remediation-message)). Needs `--incidents` and `--notify-url-file`; not with `--dry-run`. Without kurita's CustomResourceDefinition kausa keeps running and tries again |
 | `--notify-url-file <PATH>` | Post each settled incident (`detected`), after its `Detected` Event, and each new explanation (`explained`), after its Event, to the webhook whose URL is the content of this file (trimmed), read once at start. The URL is a secret: no flag value or environment variable form, and it is never logged. Needs no `--endpoint`; not with `--dry-run`. What is sent: [Data sent in notifications](data-sent-in-notifications.md) |
 | `--notify-format <FORMAT>` | The body: `json` (the default), `slack` or `telegram` |
 | `--notify-telegram-chat-id <ID>` | With `telegram` only, and required with it: the chat, an integer that is not `0` (a leading `-`, no `+`) or `@` and a channel's username (a letter, then 4 to 31 letters, digits or `_`). Not a secret |
 | `--notify-token-file <PATH>` | With `json` only, optional: a file whose content (trimmed) is sent as `Authorization: Bearer <token>` |
 | `--notify-allow-http` | Allow an `http://` webhook, for one in the cluster or the same private network; separate from `--allow-http` |
-| `--notify-max-per-hour <N>` | `detected` messages started in any 60 minutes, a whole number from `1` to `3600`; `30` by default. Over it a `detected` message is not sent, and one fixed `capped` message, also owed when a queue drops a message, is posted at most once an hour ([Notifications](#notifications)). `explained` messages are bounded by the call budget instead |
+| `--notify-max-per-hour <N>` | `detected` messages started in any 60 minutes, a whole number from `1` to `3600`; `30` by default. Over it a `detected` message is not sent, and one fixed `capped` message, also owed when a queue drops a message, is posted at most once an hour ([Notifications](#notifications)). `explained` messages are bounded by the call budget instead. With `--report-remediations`, `remediation` messages have their own cap of the same value, counted apart from the `detected` ones, and one over it never owes the `capped` message ([The `remediation` message](data-sent-in-notifications.md#the-remediation-message)) |
 | `--max-calls-per-hour <N>` | Model calls allowed in any hour, `30` by default; `0` allows none. Each start allows 3 at once (`N` if fewer), then one every `3600/N` seconds, up to `N` saved; with `--leader-lease`, each takeover also starts with at most 3 ([0021](../adr/0021-refill-the-call-budget.md)). Help: `Model calls allowed in any hour (default 30); each start allows 3 at once, then one every 3600/N seconds` |
 | `--max-calls-per-day <N>` | Model calls allowed in any 24 hours, per process, `200` by default. A restart starts a new process: for the daily cap to hold across restarts, up to the bursts of 3, set `--max-calls-per-hour` to at most a 24th of it |
 | `--max-input-tokens <N>` | Cap on a request's estimated input tokens (a quarter of its bytes), `6000` by default: the context is cut to fit, and an incident that still does not fit is skipped |
@@ -139,6 +143,15 @@ errors of the history and before those of the notifications, in this order:
 | `--incident-days` with a value that is not a whole number from 1 to 30 (`0`, `31`, `abc`, `-1`, `1.5`) | `--incident-days takes a whole number of days from 1 to 30, not '<value>'` |
 | `--incident-days` without `--incidents` | `--incident-days needs --incidents` |
 | `--incidents` with `--dry-run`, with or without `--endpoint` | `--incidents is not used with --dry-run: no Incident is written` |
+
+The usage errors of `--report-remediations`, after those of the Incidents and before those of the
+notifications, in this order:
+
+| Case | Message after `error: ` |
+|---|---|
+| `--report-remediations` with `--dry-run` | `--report-remediations is not used with --dry-run: no message is sent` |
+| `--report-remediations` without `--incidents` | `--report-remediations needs --incidents` |
+| `--report-remediations` without `--notify-url-file` | `--report-remediations needs --notify-url-file` |
 
 The usage errors of the notifications: the first two rows when the flag is read, the others
 after the errors of the history and before those of `--endpoint` and `--model`, in this order. No message carries the content of either file, and no
@@ -419,6 +432,10 @@ order. Messages and notes taken from the cluster are cut at 1024 bytes.
 | `notification retried` | warn | `fingerprint`, `reason`, `retry_in_seconds` (`30`): the first attempt timed out, could not connect, or was answered `429` or a `5xx` status, and is tried once more |
 | `notification failed` | warn | `fingerprint`, `reason`: `the webhook answered <status>` (any status but `2xx`, `3xx`, `429` and `5xx`, or one of those two after the retry), `a redirect is not followed: put the final URL in the file` for a `3xx`, or `the request failed: <reason>` without the URL. Final: the notification is queued again only if the incident comes back |
 | `notification dropped` | warn | `fingerprint`, `reason` (`the queue is full`): the queue of 16 notifications was full, and the oldest was dropped |
+| `remediation ignored` | warn | `reason` (one of the six of `kausa_remediations_ignored_total`), `namespace` and `name` (the Remediation's, each only when it fits its pattern, a DNS label and `kurita.<rest>`; otherwise `null`): a Remediation failed kausa's checks and nothing of it is sent. At most once a minute per reason; the others are counted, not logged ([The `remediation` message](data-sent-in-notifications.md#the-remediation-message)) |
+| `remediation source missing` | warn | `reason`: `the CustomResourceDefinition remediations.kurita.fedeam.com is not installed` (`404`), `kausa may not list or watch remediations.kurita.fedeam.com` (`403`), the code and reason of any other answer of the API server, or `the request to the API server failed`. The list or watch of Remediations could not start; it is tried again after 1 second, doubling up to 30, and kausa stays Ready. At most once an hour |
+| `remediation dropped` | warn | `fingerprint`: a `remediation` message was dropped by the full queue of 16. At most once an hour |
+| `remediation capped` | warn | `fingerprint`, `limit`: a `remediation` message was over its own `--notify-max-per-hour` and is not sent. At most once an hour |
 | `stopped on an error`, `cannot start the runtime` | error | `error` |
 | `standby` | info | `lease`: with `--leader-lease`, this replica waits; after its first successful read of the Lease, and after each step-down |
 | `leading` | info | `lease`: this replica took the Lease and starts its watches |
@@ -548,10 +565,16 @@ within 2 seconds gets none. The counters live in memory and start over when kaus
 | `kausa_incident_write_errors_total` | | With `--incidents` only. Incident objects that could not be created (help text: `Incident objects that could not be created.`) |
 | `kausa_incidents_deleted_total` | `reason` (`age`, `cap`) | With `--incidents` only. Incident objects deleted by the sweep, by reason (help text: `Incident objects deleted by the sweep, by reason (age, cap).`) |
 | `kausa_incident_sweep_errors_total` | | With `--incidents` only. Failed list or delete calls of the incident sweep; a delete answered `404` or `409` is not one (help text: `Failed list or delete calls of the incident sweep.`) |
+| `kausa_remediations_ignored_total` | `reason` (`incident-unknown`, `invalid`, `unknown-action`, `target-mismatch`, `time-out-of-range`, `duplicate`) | With `--report-remediations` only. Remediations checked and not reported, by the first check that failed; a relist checks every record again, so a record already sent counts once more as `duplicate` (help text: `Remediation records not reported, by reason (incident-unknown, invalid, unknown-action, target-mismatch, time-out-of-range, duplicate); a relist evaluates every record again.`) |
+| `kausa_remediation_notifications_total` | `outcome` (`sent`, `failed`, `dropped`, `capped`) | With `--report-remediations` only. `remediation` messages by final outcome, which `kausa_notifications_total` and `kausa_notifications_retried_total` never count (help text: `Notifications of type remediation, by final outcome (sent, failed, dropped, capped); never counted in kausa_notifications_total.`) |
 
 The four counters of the Incidents come after the others, and only with `--incidents`: without it
 the exposition has no line of them, so that with the defaults it is the same, byte for byte, as
-before they existed (`tests/golden/metrics-start.prom`, checked by a test in `src/run.rs`).
+before they existed (`tests/golden/metrics-start.prom`, checked by a test in `src/run.rs`). The
+two counters of the report of Remediations come after them, and only with
+`--report-remediations`, for the same reason. The list and watch of Remediations is not one of
+the watches of `kausa_watch_errors_total`, `kausa_watch_relists_total` and
+`kausa_watch_restarts_total`, and `/readyz` does not wait for it.
 
 The counters whose `0` series show from the start, one per value:
 
@@ -564,6 +587,7 @@ The counters whose `0` series show from the start, one per value:
 | `kausa_events_written_total` | `reason`: `Detected` | Without `--no-events` and `--dry-run` |
 | `kausa_leadership_changes_total` | `to`: `leader`, `standby` | With `--leader-lease` |
 | `kausa_incidents_refused_total`, `kausa_incidents_deleted_total` | `reason`: `table-full`, `schema`, `starting`; `age`, `cap` | With `--incidents`, and `kausa_incident_write_errors_total` and `kausa_incident_sweep_errors_total` as `name 0` |
+| `kausa_remediations_ignored_total`, `kausa_remediation_notifications_total` | `reason`: the six above; `outcome`: `sent`, `failed`, `dropped`, `capped` | With `--report-remediations` |
 
 The gauges, rendered after the counters, in this order, each with `# TYPE <name> gauge`.
 `kausa_leader` is always rendered, and `kausa_endpoint_state`, `kausa_build_info`,
@@ -582,6 +606,7 @@ for them, not a `0`:
 | `kausa_records` | `kind` (`pods`, `events`, `deployments`) | The records kausa holds: every Pod it watches, the Warning events that match a rule and the Deployments that match `D014`; `deployments` only without `--no-rollouts`. `0` at start, set at each tick (every 5 seconds) while this process acts, and `0` on a standby and after a step-down, which drops the term's records (help text: `Records kausa holds, by kind (pods, events, deployments); 0 on a standby.`) |
 | `kausa_owner_cache_entries` | | The owner lookups in the cache (ReplicaSet → Deployment and Job → CronJob, 10 minutes each, failures 30 seconds), expired ones included until a lookup that reads the API server prunes them. `0` at start, set at each tick while this process acts, `0` on a standby and after a step-down (help text: `Owner lookups in the cache, expired ones included until the next lookup that reads the API server; 0 on a standby.`) |
 | `kausa_dedup_cache_entries` | | With `--endpoint` and without `--dry-run` only. The explanations in the deduplication cache, at most 1024, expired ones included until read again or evicted. `0` at start, set at each tick while this process acts, and kept on a step-down, as the cache is (help text: `Explanations in the deduplication cache (at most 1024), expired ones included until read again or evicted.`) |
+| `kausa_remediation_source_ready` | | With `--report-remediations` only. One series, with no label: `1` once every watch of kurita's Remediations in this term (the whole cluster's, or one per namespace with `--namespace`) has listed since its last failure; `0` at start, while the list or the watch of any of them cannot start (the CustomResourceDefinition is not installed, or kausa may not read it in that namespace: see `remediation source missing`), on a standby and after a step-down. It goes to `1` with no restart once the resource can be listed everywhere kausa watches (help text: `1 once every watch of kurita's Remediations has listed in this term since its last failure, 0 while one fails (the resource is not installed or not allowed) and on a standby.`) |
 
 The histogram, rendered after the gauges, once a call has been timed (`# TYPE <name> histogram`,
 then for each `outcome` its cumulative `_bucket` series with `le`, its `_sum` and its `_count`):
@@ -650,7 +675,10 @@ message over the cap, one dropped by the full queue and an incident whose fact w
 hour. A send never delays a fact, an
 explanation or an Event, never stops kausa and never changes its exit code; queued notifications
 are dropped at `SIGTERM` and, with `--leader-lease`, when the leader steps down (counted as
-`dropped`). What is sent: [Data sent in
+`dropped`). With `--report-remediations`, a `remediation` message shares that queue, is dropped
+before any other and sent only when no other waits, has its own cap of `--notify-max-per-hour`
+and its own counter, and never owes the `capped` message ([The `remediation`
+message](data-sent-in-notifications.md#the-remediation-message)). What is sent: [Data sent in
 notifications](data-sent-in-notifications.md).
 
 A `started` line with notifications in the `json` format, with invented values:

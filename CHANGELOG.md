@@ -67,6 +67,21 @@ the request to the model provider; the only change in that request is `D013`'s n
   (`reason`: `age`, `cap`) and `kausa_incident_sweep_errors_total`. Log lines: `incident refused`,
   `incident write failed`, `incident sweep failed` and `incidents swept`. Without `--incidents`
   the exposition is unchanged.
+- **The remediation report, off by default**
+  ([0028](docs/adr/0028-incident-resource-and-remediation-report.md)'s point 6, `proposed`):
+  `--report-remediations` (the chart's `incidents.reportRemediations`, false) lists and watches
+  kurita's Remediations (`remediations.kurita.fedeam.com`, `v1alpha1`) and posts one `remediation`
+  message per Incident kausa created, with the action kurita proposed and when, after the checks of
+  [The `remediation` message](docs/reference/data-sent-in-notifications.md#the-remediation-message).
+  It needs `--incidents` and `--notify-url-file`, and is a usage error with `--dry-run`; the chart
+  refuses the same values. The messages wait behind every `detected` and `explained` one, are
+  dropped first from the queue of 16, and have their own `--notify-max-per-hour`. kausa never writes
+  a Remediation and changes no workload; the chart installs no CustomResourceDefinition of kurita's.
+  Metrics, with the switch only: `kausa_remediations_ignored_total` (`reason`),
+  `kausa_remediation_notifications_total` (`outcome`) and `kausa_remediation_source_ready`. Log
+  lines: `remediation ignored`, `remediation source missing`, `remediation dropped` and `remediation
+  capped`. Off, kausa sends no request about Remediations, and its renders, role and metrics are
+  unchanged.
 
 ### Changed
 

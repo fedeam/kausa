@@ -8,9 +8,10 @@ Status as of 2026-11-25: in `main` for the release after v0.6.3, not released; o
 (`--incidents`, the chart's `incidents.enabled`). The decision, [0028. Publish each incident as an
 immutable Incident that only kausa writes, and report by webhook what kurita proposed for it, both
 off by default](../adr/0028-incident-resource-and-remediation-report.md), is `proposed`; this page
-describes its points 1 to 5 as the code implements them, and nothing of its remediation report
-(point 6), which is not implemented: kausa reads no `remediations` and has no flag or chart value
-for them. The kind test (`tests/e2e/run.sh`) has cases that install the resource with
+describes its points 1 to 5 as the code implements them. Its remediation report (point 6), off by
+default (`--report-remediations`, the chart's `incidents.reportRemediations`), is in the code as
+of 2026-11-28 and described in [Kurita's remediations](#kuritas-remediations). The kind test
+(`tests/e2e/run.sh`) has cases that install the resource with
 `incidents.enabled=true` in both `rbac.scope`s and read the Incidents back; they passed in both
 scopes in CI on 2026-11-25.
 
@@ -204,11 +205,24 @@ back to ask for the next page.
 The four exist only with `--incidents`, and then every series shows 0 from the start; without it
 the exposition has no line of them ([Command line and log format](command-line.md#metrics)).
 
+## Kurita's remediations
+
+With `--report-remediations`, kausa lists and watches kurita's `remediations.kurita.fedeam.com`
+and posts one `remediation` message per Incident for what kurita proposed. It finds the Incident a
+Remediation names in the table above, by namespace, name and the UID kept from the create, and
+never reads an Incident back. So the table's bounds are the report's too: at most 500 Incidents,
+each kept at least 6 hours, and none of a previous process. A Remediation of an Incident the table
+does not hold is counted as `incident-unknown` and not sent. Once a message is queued for an
+Incident, the table marks its entry, and a second Remediation for it is a `duplicate`. The checks,
+the message and its bounds: [The `remediation`
+message](data-sent-in-notifications.md#the-remediation-message).
+
 ## Who can read it
 
 kausa itself has `create`, `list` and `delete` on `incidents`, only with incidents on, and never
 `get`, `watch`, `patch`, `update`, `deletecollection` or `incidents/status`
-([Permissions](permissions.md)).
+([Permissions](permissions.md)). With the report on it also has `list` and `watch` on kurita's
+`remediations`, and nothing else on them.
 
 With `incidents.installCRD` and `incidents.readers.aggregate` (both true by default), the chart
 also installs a ClusterRole `<full name>-incident-reader` with `get`, `list` and `watch` on

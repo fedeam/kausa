@@ -132,7 +132,10 @@ notifications](docs/reference/data-sent-in-notifications.md)).
   writes is Events and, with `--history`, its own Explanations, with `--incidents` (the chart's
   `incidents.enabled`), its own Incidents, and, with `--leader-lease` (the
   chart's `replicaCount: 2`), a merge patch of the `spec` of its one Lease
-  ([Permissions](docs/reference/permissions.md)).
+  ([Permissions](docs/reference/permissions.md)). With `--report-remediations` (the chart's
+  `incidents.reportRemediations`), it also reads kurita's Remediations, to report what kurita
+  proposed for an Incident. It still changes no workload, executes nothing, and never acts on a
+  model's answer or on a Remediation: it only reports one.
 - **Deterministic before the model.** Detection, grouping, fingerprints and redaction are rules,
   tested like code. One incident is one request.
 - **Cluster text is untrusted.** Logs and event messages are data inside the prompt. The model

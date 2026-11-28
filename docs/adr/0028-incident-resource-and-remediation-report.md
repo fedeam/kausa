@@ -512,7 +512,7 @@ across an `await`, so the slot and `on_pod` share it. So:
   Incidents written by someone other than kausa, or left by earlier processes, can push it to delete
   ones younger than 6 hours, since one process holds at most 500 of those; and so can a kausa clock
   ahead of the API server's by more than the day less 6 hours, since the age rule compares kausa's
-  wall clock with the server's `creationTimestamp` (`src/incidents.rs:277`). kausa's own table is
+  wall clock with the server's `creationTimestamp` (`src/incidents.rs:296`). kausa's own table is
   per process and is the bound on creates: whoever makes kausa create 500 Incidents in 6 hours, a
   tenant whose workloads fail that often or a writer of Events (trust statement), stops new
   Incidents in every namespace until the oldest entry passes 6 hours, and for as long as it goes on:
@@ -619,11 +619,11 @@ With `incidents.reportRemediations` (off by default; it needs incidents and noti
   `src/notify.rs:37`), when the queue is full, the oldest queued `remediation` is dropped first;
   with none queued, a new `remediation` is dropped itself; only then does the existing rule apply
   (the oldest `detected`, else a new `detected`, else the oldest `explained`,
-  `src/notify.rs:478-494`). So a `remediation` never evicts a `detected` or an `explained`
+  `src/notify.rs:635-650`). So a `remediation` never evicts a `detected` or an `explained`
   message, and either one evicts a queued `remediation`. A dropped `remediation` is counted and
   logged as `remediation dropped` at most once an hour.
 - **Last in the queue, on the way out.** Today `take_next` takes messages in arrival order
-  (`pop_front`, `src/notify.rs:524-559`), after the owed `capped` message when it is due. With the
+  (`pop_front`, `src/notify.rs:682-717`), after the owed `capped` message when it is due. With the
   report it takes, after that `capped` message, the oldest queued message that is not a
   `remediation`, and the oldest `remediation` only when no `detected` and no `explained` message is
   queued. So a `detected` or an `explained` message waits for a `remediation` only when one is
@@ -636,11 +636,11 @@ With `incidents.reportRemediations` (off by default; it needs incidents and noti
   or are dropped by the rule above. What kurita proposed stays in its Remediation and in kurita's
   own Event either way.
 - **Neither a dropped nor a capped `remediation` owes the `capped` message:** its fixed text speaks
-  of incidents not posted and of kausa's log having every one (`src/notification.rs:170-175`), and
+  of incidents not posted and of kausa's log having every one (`src/notification.rs:224-229`), and
   a `remediation` is a notice about kurita, not an incident, so it would mislead; the code's queue
   does not force it, since only its own drops call `owe()`.
 - **The `sent` check of `detected` messages does not apply to them.** `enqueue` and `take_next`
-  drop a message with no `explanation` whose fingerprint `sent.holds` (`src/notify.rs:474`, `:539`),
+  drop a message with no `explanation` whose fingerprint `sent.holds` (`src/notify.rs:629`, `:697`),
   and an incident's `detected` message has nearly always been sent by the time kurita proposes,
   so a `remediation` queued as such an item would be dropped silently. A `remediation` message is
   its own kind of item, and only point 6's `duplicate` check applies to it. A test shows it: a
@@ -974,14 +974,14 @@ bar 2, 3 or 6 measures it.
   else are not bounded by this ADR or by kurita's.
 - **The memory of the `remediations` watch:** it starts from kausa's `watcher_config()`, as every
   watch of kausa's does, so its initial list and each relist ask for pages of 50
-  (`LIST_PAGE_SIZE`, `src/run.rs:94`, used at `src/run.rs:395`), and kube decodes a whole page at
+  (`LIST_PAGE_SIZE`, `src/run.rs:104`, used at `src/run.rs:409`), and kube decodes a whole page at
   once. The schema bounds the `spec`, not `metadata`: annotations reach 256 KiB, and an object the
   API server's limit, about 1.5 MiB in etcd. One object near that limit took about 12 MiB once
   parsed (0014's `Update 2026-10-28`), so the worst transient page, computed, is 50 × 12 MiB =
-  600 MiB, past the chart's limit of 192Mi (`charts/kausa/values.yaml:155`): a writer of
+  600 MiB, past the chart's limit of 192Mi (`charts/kausa/values.yaml:179`): a writer of
   Remediations, within the trust statement, could make kausa restart at each relist. The Events
   watch has the same exposure today, to anyone who can create Events, and so do the Pod and
-  Deployment watches to their writers (`src/run.rs:638-647`; [List pages](../research/2026-11-02-list-pages.md),
+  Deployment watches to their writers (`src/run.rs:713-722`; [List pages](../research/2026-11-02-list-pages.md),
   its "Limits"); this watch adds writers of Remediations to them. The page stays 50. Pages of 2,
   as 0014's sweep reads, would bound this watch's page to 2 × 12 MiB = 24 MiB at about 500 / 2 =
   250 list requests per relist of 500 records, but would remove nothing: whoever can write
