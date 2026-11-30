@@ -1267,8 +1267,13 @@ mod tests {
             "/spec/incident/name",
             json!(format!("kausa.{next}")),
         );
-        for r in [other_namespace, other_uid, other_name] {
-            assert_eq!(reason(&r, &table()), Reason::IncidentUnknown, "{r}");
+        // The message names the case, not the record: CodeQL takes a logged uid for a secret.
+        for (case, r) in [
+            ("namespace", other_namespace),
+            ("incident", other_uid),
+            ("name", other_name),
+        ] {
+            assert_eq!(reason(&r, &table()), Reason::IncidentUnknown, "{case}");
         }
         assert_eq!(
             reason(&record(), &Table::default()),
