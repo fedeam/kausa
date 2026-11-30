@@ -27,30 +27,75 @@ One more, added on 2026-11-02 for the measurement of the list pages
   The Deployment controller copies the annotation to each Deployment's ReplicaSet, so 500 of
   them take about 256 MB of etcd; kausa lists Deployments, never ReplicaSets.
 
-Usage: python3 thousands-of-pods.py [--probes] [--unschedulable]
+Four more, added on 2026-11-28 for the measurements of ADR 0028
+(docs/how-to/measure-incidents.md):
+
+- --prefix P puts every namespace under P: P-scale-NN, P-unsched-NN, P-parked-NN, P-failing-NN
+  and P-forged-00, so that a measurement can find and delete all of them.
+- --parked writes, in namespaces named parked-NN, Deployments whose Pods ask for a scheduler that
+  does not exist (schedulerName bench-parked): they stay Pending with no PodScheduled condition,
+  so no rule of kausa's fires on them, no node or kubelet is needed, and they can be deleted with
+  their namespaces. No fake node is written.
+- --failing N writes only N Deployments fail-NNNN of one replica, 128 to a namespace failing-NN,
+  whose Pods ask for a node label no node has: each Pod becomes Unschedulable, so each Deployment
+  is one D005 incident with its own fingerprint once it has settled. They can be deleted.
+- --padded M, with --failing, gives the first M of them the 256,000-byte annotation of --forged,
+  which the Deployment controller copies to each one's ReplicaSet: the owner lookup's metadata
+  get of such a ReplicaSet returns it.
+
+Usage: python3 thousands-of-pods.py [--prefix P] [--probes] [--unschedulable | --parked]
        [namespaces] [deployments per namespace] [replicas]
-       python3 thousands-of-pods.py --forged N
+       python3 thousands-of-pods.py [--prefix P] --forged N
+       python3 thousands-of-pods.py [--prefix P] --failing N [--padded M]
 """
 import sys
 
 argv = sys.argv[1:]
-forged = None
-if "--forged" in argv:
-    at = argv.index("--forged")
-    if at + 1 >= len(argv) or not argv[at + 1].isdigit():
-        sys.exit("--forged needs a count")
-    forged = int(argv[at + 1])
+if argv in (["-h"], ["--help"]):
+    print(__doc__)
+    sys.exit(0)
+
+
+def option(name, digits=True):
+    """Removes option `name` and its value from argv and returns the value, or None."""
+    if name not in argv:
+        return None
+    at = argv.index(name)
+    if at + 1 >= len(argv) or (digits and not argv[at + 1].isdigit()):
+        sys.exit(f"{name} needs a {'count' if digits else 'value'}")
+    value = argv[at + 1]
     del argv[at : at + 2]
+    return int(value) if digits else value
+
+
+forged = option("--forged")
+failing = option("--failing")
+padded = option("--padded")
+ns_prefix = option("--prefix", digits=False)
+if ns_prefix is not None and not ns_prefix.replace("-", "").isalnum():
+    sys.exit("--prefix takes letters, digits and dashes")
 flags = {a for a in argv if a.startswith("--")}
-unknown = flags - {"--probes", "--unschedulable"}
+unknown = flags - {"--probes", "--unschedulable", "--parked"}
 if unknown:
     sys.exit(f"unknown option: {sorted(unknown)[0]}")
 positional = [a for a in argv if not a.startswith("--")]
-if forged is not None and (flags or positional):
+if forged is not None and (flags or positional or failing is not None):
     sys.exit("--forged takes no other option or argument")
+if failing is not None and (flags or positional):
+    sys.exit("--failing takes no other option or argument but --padded and --prefix")
+if padded is not None and failing is None:
+    sys.exit("--padded needs --failing")
+if {"--unschedulable", "--parked"} <= flags:
+    sys.exit("--unschedulable and --parked exclude each other")
 args = positional + ["20", "50", "3"][len(positional) :]
 namespaces, deployments, replicas = (int(a) for a in args)
 probes, unschedulable = "--probes" in flags, "--unschedulable" in flags
+parked = "--parked" in flags
+
+
+def namespace(kind):
+    """A namespace's name prefix, under --prefix when given."""
+    return kind if ns_prefix is None else f"{ns_prefix}-{kind}"
 
 
 def key(kind, index):
@@ -107,7 +152,7 @@ def scheduling():
 PADDING_BYTES = 256_000
 
 if forged is not None:
-    print("apiVersion: v1\nkind: Namespace\nmetadata: {name: forged-00}")
+    print(f"apiVersion: v1\nkind: Namespace\nmetadata: {{name: {namespace('forged')}-00}}")
     padding = "x" * PADDING_BYTES
     for d in range(forged):
         print(f"""---
@@ -115,7 +160,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: forged-{d:03d}
-  namespace: forged-00
+  namespace: {namespace('forged')}-00
   annotations: {{bench.example.com/padding: "{padding}"}}
 spec:
   replicas: 0
@@ -126,10 +171,41 @@ spec:
       containers: [{{name: app, image: registry.k8s.io/pause:3.10}}]""")
     sys.exit(0)
 
+# Deployments in one namespace of --failing.
+FAILING_PER_NAMESPACE = 128
+
+if failing is not None:
+    for d in range(failing):
+        if d % FAILING_PER_NAMESPACE == 0:
+            n = d // FAILING_PER_NAMESPACE
+            ns = f"{namespace('failing')}-{n:02d}"
+            print(f"---\napiVersion: v1\nkind: Namespace\nmetadata: {{name: {ns}}}")
+        annotations = ""
+        if padded is not None and d < padded:
+            annotations = f'\n  annotations: {{bench.example.com/padding: "{"x" * PADDING_BYTES}"}}'
+        print(f"""---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fail-{d:04d}
+  namespace: {ns}{annotations}
+spec:
+  replicas: 1
+  selector: {{matchLabels: {{app: fail-{d:04d}}}}}
+  template:
+    metadata: {{labels: {{app: fail-{d:04d}}}}}
+    spec:
+      nodeSelector: {{bench.example.com/no-such-node: "true"}}
+      containers: [{container()}]""")
+    sys.exit(0)
+
 if unschedulable:
-    placement, prefix = scheduling(), "unsched"
+    placement, prefix = scheduling(), namespace("unsched")
+elif parked:
+    placement, prefix = "      schedulerName: bench-parked", namespace("parked")
 else:
-    placement, prefix = "      nodeName: fake-1\n      tolerations: [{operator: Exists}]", "scale"
+    placement = "      nodeName: fake-1\n      tolerations: [{operator: Exists}]"
+    prefix = namespace("scale")
     print("""apiVersion: v1
 kind: Node
 metadata:

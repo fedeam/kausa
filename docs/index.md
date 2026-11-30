@@ -7,9 +7,13 @@ without a model. With a model endpoint it also sends a redacted context to one O
 endpoint within a call and token budget and writes the explanation as another Event, marked as the
 model's and not verified; neither Event waits for the other, so either can be written first. It
 never reads Secrets or ConfigMaps, never changes a workload, and writes nothing but its own Events
-(none with `--no-events`) and, with `--history` (off by default), its own Explanation objects and,
+(none with `--no-events`) and, with `--history` (off by default), its own Explanation objects,
+with `--incidents` (off by default), its own immutable Incident objects, and,
 with `--leader-lease` (the chart's `replicaCount: 2`), a merge patch of the `spec` of its one Lease. With
 `--notify-url-file` (off by default) it also posts each settled incident and each new explanation to one webhook, with or without a model.
+With `--report-remediations` as well (off by default; in the code as of 2026-11-28, not released),
+it reads kurita's Remediations and posts what kurita proposed for each of its Incidents; it never
+acts on one.
 
 Status as of 2026-11-24: **in development** (pre-alpha). The four implementation weekends of v0.1
 are done: `kausa run` watches Pods and Warning events, groups failures by
@@ -152,6 +156,8 @@ checks](how-to/develop.md).
   webhook](how-to/send-notifications.md).
 - [Explanation resource](reference/explanation-resource.md): what the history keeps, for how
   long, and what it never stores.
+- [Incident resource](reference/incident-resource.md): the Incident object of each settled
+  incident, off by default: what it holds, who may read it, and when kausa deletes it.
 - [Try kausa against a cluster with a local model](how-to/try-with-a-local-model.md): a
   read-only run with Ollama.
 - [Add a detection or redaction rule](how-to/add-a-rule.md): the files, tests and docs to change.
@@ -160,6 +166,10 @@ checks](how-to/develop.md).
 - [Run the soak](how-to/run-the-soak.md): seven days of the pinned release on a test cluster,
   sampled every 30 seconds, and the rule, fixed before any measurement, that decides the chart's
   memory limit.
+- [Measure the Incident resource and the remediation
+  report](how-to/measure-incidents.md): the scripts for 0028's conditions of acceptance and the
+  API server probes of its "Not verified" section, what each creates and removes, and what each
+  figure means against its bar.
 - [Install kausa with Helm](how-to/install-with-helm.md) and the [Helm
   chart](reference/helm-chart.md) values; [0010. Ship a static binary on distroless, with a Helm
   chart, built in CI and not published yet](adr/0010-packaging.md); [0011. Scan the code with
@@ -233,4 +243,8 @@ checks](how-to/develop.md).
   [2026-11-20 — Release v0.6.3](journal/2026-11-20-release-v0-6-3.md);
   [2026-11-24 — The fact statement](journal/2026-11-24-the-fact-statement.md): 0027 measured on a
   Raspberry Pi 4, accepted and implemented; 0028 proposed, with kurita's ADR 0008 as its other
-  half, and 0029, how kausa says an incident ended.
+  half, and 0029, how kausa says an incident ended;
+  [2026-11-28 — The remediation report and the incident
+  measurements](journal/2026-11-28-the-remediation-report.md): 0028's point 6 in the code, off by
+  default, with its kind cases written and not run, and the scripts for 0028's bars and probes,
+  written and not yet run.

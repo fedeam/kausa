@@ -90,6 +90,51 @@ false (another release or a cluster administrator installs it). */}}
 {{- end }}
 
 {{/*
+The incidents map is read nil-safe, like the history map
+(docs/adr/0028-incident-resource-and-remediation-report.md): a release made before it (helm
+upgrade --reuse-values) or --set incidents=null has none.
+*/}}
+
+{{/* kausa creates Incidents with incidents.enabled outside dry-run, with or without an endpoint;
+dryRun turns them off, as it turns off the history. */}}
+{{- define "kausa.writesIncidents" -}}
+{{- $i := .Values.incidents | default dict }}
+{{- if and $i.enabled (not .Values.dryRun) }}true{{ end }}
+{{- end }}
+
+{{/* kausa reports kurita's Remediations with incidents.reportRemediations, which kausa.validate
+allows only with the Incidents and the notifications on
+(docs/adr/0028-incident-resource-and-remediation-report.md, point 7). */}}
+{{- define "kausa.reportsRemediations" -}}
+{{- $i := .Values.incidents | default dict }}
+{{- if and (eq (toString $i.reportRemediations) "true") (include "kausa.writesIncidents" .) (include "kausa.notifies" .) }}true{{ end }}
+{{- end }}
+
+{{/* incidents.days as a string, 1 when missing; kausa.validate checks it. */}}
+{{- define "kausa.incidentDays" -}}
+{{- $i := .Values.incidents | default dict }}
+{{- if hasKey $i "days" }}{{ toString $i.days }}{{ else }}1{{ end }}
+{{- end }}
+
+{{/* budget.dedupHours as a string: a whole number that YAML read as a float (2000000 is 2e+06) is
+written out whole, anything else as it is; kausa.validate checks it while the chart passes
+--dedup-hours. Read nil-safe. */}}
+{{- define "kausa.dedupHours" -}}
+{{- $b := .Values.budget | default dict }}
+{{- $v := $b.dedupHours }}
+{{- if and (kindIs "float64" $v) (eq $v (float64 (int64 $v))) }}{{ int64 $v }}{{ else }}{{ toString $v }}{{ end }}
+{{- end }}
+
+{{/* The chart installs the Incident CRD while kausa creates Incidents, unless
+incidents.installCRD is false (another release or a cluster administrator installs it). */}}
+{{- define "kausa.installsIncidentCRD" -}}
+{{- $i := .Values.incidents | default dict }}
+{{- $install := true }}
+{{- if hasKey $i "installCRD" }}{{ $install = $i.installCRD }}{{ end }}
+{{- if and (include "kausa.writesIncidents" .) $install }}true{{ end }}
+{{- end }}
+
+{{/*
 The notifications map and networkPolicy.notifications are read nil-safe, like the history map: a
 release made before them (helm upgrade --reuse-values) or --set notifications=null has none.
 */}}
@@ -209,15 +254,26 @@ only here, so that both scopes grant the same.
   resources: ["explanations"]
   verbs: ["list", "create", "patch", "delete"]
 {{- end }}
+{{- if include "kausa.writesIncidents" . }}
+- apiGroups: ["kausa.fedeam.com"]
+  resources: ["incidents"]
+  verbs: ["create", "list", "delete"]
+{{- end }}
+{{- if include "kausa.reportsRemediations" . }}
+- apiGroups: ["kurita.fedeam.com"]
+  resources: ["remediations"]
+  verbs: ["list", "watch"]
+{{- end }}
 {{- end }}
 
 {{/*
 Refuses to render with a reason. The rbac checks come first, in this order: the scope, the list
 against the scope, every name, the first repeat, and the count. rbac is read nil-safe: a v0.1
 release's stored values and --set rbac=null have no rbac map, and must reach the "not set"
-message, not a nil-pointer error. history.days, replicaCount, model.timeoutSeconds, endpointCheck
-(a map or null) and endpointCheck.enabled come next, with or without an endpoint, and the
-notification checks last, only with notifications.enabled.
+message, not a nil-pointer error. history.days, incidents.days, replicaCount,
+model.timeoutSeconds, endpointCheck (a map or null) and endpointCheck.enabled come next, with or
+without an endpoint, then incidents.reportRemediations, and the notification checks last, only
+with notifications.enabled.
 */}}
 {{- define "kausa.validate" -}}
 {{- $rbac := .Values.rbac | default dict }}
@@ -269,6 +325,16 @@ notification checks last, only with notifications.enabled.
 {{- if not (regexMatch "^([1-9]|[12][0-9]|30)$" $days) }}
 {{- fail (printf "history.days must be a whole number of days from 1 to 30, not '%s'" $days) }}
 {{- end }}
+{{- $incidentDays := include "kausa.incidentDays" . }}
+{{- if not (regexMatch "^([1-9]|[12][0-9]|30)$" $incidentDays) }}
+{{- fail (printf "incidents.days must be a whole number of days from 1 to 30, not '%s'" $incidentDays) }}
+{{- end }}
+{{- if or .Values.model.endpoint .Values.dryRun (include "kausa.writesIncidents" .) }}
+{{- $dedupHours := include "kausa.dedupHours" . }}
+{{- if not (regexMatch "^(0|[1-9][0-9]{0,5}|1000000)$" $dedupHours) }}
+{{- fail (printf "budget.dedupHours must be a whole number of hours from 0 to 1000000, not '%s'" $dedupHours) }}
+{{- end }}
+{{- end }}
 {{- $replicas := include "kausa.replicas" . }}
 {{- if not (has $replicas (list "1" "2")) }}
 {{- fail (printf "replicaCount must be 1 or 2, not '%s': a second replica is a standby that takes over through a Lease (docs/adr/0019-high-availability.md)" $replicas) }}
@@ -284,6 +350,21 @@ notification checks last, only with notifications.enabled.
 {{- $check := include "kausa.endpointCheckEnabled" . }}
 {{- if not (has $check (list "true" "false")) }}
 {{- fail (printf "endpointCheck.enabled must be true or false, not '%s'" $check) }}
+{{- end }}
+{{- $report := (.Values.incidents | default dict).reportRemediations }}
+{{- if not (or (kindIs "invalid" $report) (kindIs "bool" $report)) }}
+{{- fail (printf "incidents.reportRemediations must be true or false, not '%s'" (toString $report)) }}
+{{- end }}
+{{- if $report }}
+{{- if .Values.dryRun }}
+{{- fail "incidents.reportRemediations is not used with dryRun: kausa writes no Incident and sends no message" }}
+{{- end }}
+{{- if not (include "kausa.writesIncidents" .) }}
+{{- fail "incidents.reportRemediations needs incidents.enabled: a remediation is reported only for an Incident kausa created" }}
+{{- end }}
+{{- if not (include "kausa.notifies" .) }}
+{{- fail "incidents.reportRemediations needs notifications.enabled: a remediation is reported only to the webhook" }}
+{{- end }}
 {{- end }}
 {{- if include "kausa.notifies" . }}
 {{- $n := .Values.notifications | default dict }}
