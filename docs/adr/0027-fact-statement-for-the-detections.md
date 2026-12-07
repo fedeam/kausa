@@ -531,3 +531,6 @@ webhook. In the same release the owner lookup refuses a name that is not a DNS-1
 a namespace that is not a DNS-1123 label, with every switch off (0028's point 3): it sends no
 `get` for it, and an incident whose owner has such a name names the `ownerReference` or the
 Event's object as given.
+
+Update 2026-12-07: [0028](0028-incident-resource-and-remediation-report.md) was accepted on
+2026-12-07; its update of 2026-11-24 above takes effect.

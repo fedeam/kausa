@@ -1,8 +1,8 @@
 # 0028. Publish each incident as an immutable Incident that only kausa writes, and report by webhook what kurita proposed for it, both off by default
 
-- Status: proposed. Acceptance needs the bars of "Conditions of acceptance" measured, and
-  kurita's ADR 0008, "Contract with kausa", the other half of this contract, accepted. Until then
-  kausa writes no Incident and reads no Remediation, and the ADRs this one amends hold as written.
+- Status: accepted on 2026-12-07, with the bars of "Conditions of acceptance" measured, together
+  with kurita's ADR 0008, "Contract with kausa", the other half of this contract. Until then kausa
+  wrote no Incident and read no Remediation, and the ADRs this one amends held as written.
 - Date: 2026-11-24
 - Builds on: [0014. Keep each incident's full explanations in a namespaced Explanation resource,
   off by default](0014-explanation-history.md) (a resource of kausa's own, its sweep, its cap and
@@ -1280,3 +1280,31 @@ every `detected` and `explained` message; the end messages have a bound and a co
 "Not verified" no longer needs the two `/status` tests before an outcome check. This takes effect
 only when 0029 is accepted, which needs its bars measured and 0028 accepted; until then the text
 above holds.
+
+Update 2026-12-07: accepted on 2026-12-07. The text above is the proposal's of 2026-11-24 with its
+corrections, and condition 1 as amended on 2026-12-07; "Amends, when accepted", the Context's
+status and "Nothing below is implemented" are from before. The bars were measured on three
+Raspberry Pi 4 Model B with k3s ([The Incident resource on Raspberry
+Pi](../research/2026-11-30-incident-resource-on-raspberry-pi.md)) and in kind with 10,000 Pods
+([The Incident resource in kind](../research/2026-12-07-incident-resource-in-kind.md)):
+
+- **Bar 1:** its memory half was not held as first written, in kind; as amended, it held on the
+  probe's three rounds of macOS's host process, and the Pis' Linux process was not split this way.
+  Its `can-i` matrix, on the Pis, differs from v0.6.3's by 0027's rule only.
+- **Bars 2 and 3:** accepted on their unit tests, the bar [Measure the Incident resource and the
+  remediation report](../how-to/measure-incidents.md) names: 1.65 MiB against 2 MiB, and 392,000
+  B against 0.5 MiB. Neither was shown by RSS, on the Pis or in kind.
+- **Bar 4:** kausa's half held on the Pis, with its `get`s not counted, and in kind, with them
+  counted. kurita's half was read on the Pis and in kurita's research, "Measurement of v0.1 in
+  kind and on three Raspberry Pi 4", for kurita's ADR 0008, "Contract with kausa".
+- **Bar 5:** held on the Pis, in three runs, and in kind.
+- **Bar 6:** observational: the sizes served on the Pis and stored on k3s v1.32.0 were under the
+  estimates of 2.5 KB and 7 KB.
+- **Bar 7:** held on k3s v1.32.0, the oldest the chart allows, in the Pi part, and on kind's
+  Kubernetes v1.36.4.
+- **Bar 8:** held in kind, through the hourly sweep of the process restart 1 started, before
+  restart 2.
+
+0001, 0009, 0015 and 0027 take their `Update 2026-11-24` paragraphs into effect with an `Update
+2026-12-07` line each, and invariants 2, 5, 11 and 12 of [ARCHITECTURE.md](../../ARCHITECTURE.md)
+no longer mark this ADR as proposed. 0029 stays proposed.

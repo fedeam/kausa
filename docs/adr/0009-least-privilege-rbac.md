@@ -114,3 +114,6 @@ gains `get`, `watch`, `patch`, `update` and `deletecollection` on `incidents`,
 CustomResourceDefinitions. Secrets and ConfigMaps stay out in every verb. This takes effect only
 when 0028 is accepted, which needs its bars measured and kurita's ADR 0008 accepted; until then the
 text above holds.
+
+Update 2026-12-07: [0028](0028-incident-resource-and-remediation-report.md) was accepted on
+2026-12-07; its update of 2026-11-24 above takes effect.

@@ -138,7 +138,7 @@ accepted ADR, and most should never change.
    preconditions) and, with `--leader-lease`, a merge patch of the `spec` of its one Lease with a
    `resourceVersion` precondition. kausa never changes a workload and never acts on the model's
    answer. Amended by [0014](docs/adr/0014-explanation-history.md),
-   [0019](docs/adr/0019-high-availability.md) and, `proposed`,
+   [0019](docs/adr/0019-high-availability.md) and
    [0028](docs/adr/0028-incident-resource-and-remediation-report.md) (point 8).
 3. **Nothing reaches the model without passing `context.rs` and `redact.rs`**: only the fields of
    [Data sent to the provider](docs/reference/data-sent-to-the-provider.md), every name replaced
@@ -170,7 +170,7 @@ accepted ADR, and most should never change.
    `metadata.uid` of the answer to kausa's own create of an Incident is the one exception: it is
    parsed as a UID and kept, as 16 bytes, only in the table of created Incidents, never logged, sent
    or reused otherwise; the rest of that answer is read under a cap of 64 KiB and dropped
-   ([0028](docs/adr/0028-incident-resource-and-remediation-report.md), point 8, `proposed`).
+   ([0028](docs/adr/0028-incident-resource-and-remediation-report.md), point 8).
 6. **One call per incident per process, within the budget, and one explanation at a time;
    nothing the cluster, the endpoint or the webhook does may stop the watches without
    `--leader-lease`, a notification never delays an explanation or an Event, and a fact never
@@ -213,7 +213,7 @@ accepted ADR, and most should never change.
     fingerprint), and a Remediation's action id, which must be in
     `ALLOWED` for that detection, and `proposedAt`, cut to the second; never a Remediation's
     reason, parameters, preconditions, decider or any name in it
-    ([0028](docs/adr/0028-incident-resource-and-remediation-report.md), points 6 and 8, `proposed`).
+    ([0028](docs/adr/0028-incident-resource-and-remediation-report.md), points 6 and 8).
 12. **A fact statement holds only what kausa read or fixed in its binary**: a detection's name and
     id, a container name that is a DNS label (checked by kausa), a reason that is in the compiled
     list, integers (exit code, two counts, a revision), and fixed words; its bytes are letters,
@@ -222,8 +222,7 @@ accepted ADR, and most should never change.
     wrote. Changing what it may hold needs an ADR
     ([0027](docs/adr/0027-fact-statement-for-the-detections.md)). An Incident holds only what a
     fact statement may hold and the typed values of 0028's schema; changing what it may hold needs
-    an ADR ([0028](docs/adr/0028-incident-resource-and-remediation-report.md), point 8,
-    `proposed`).
+    an ADR ([0028](docs/adr/0028-incident-resource-and-remediation-report.md), point 8).
 
 ## How each kind of change goes
 
