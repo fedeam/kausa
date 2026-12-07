@@ -351,10 +351,6 @@ impl Table {
     }
 
     /// A table that keeps, beside each entry, what 0029 needs of it: `--report-end`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "--report-end comes with 0029's flags")
-    )]
     pub(crate) fn with_ends() -> Table {
         Table {
             ends: vec![End::default(); CAPACITY],
@@ -365,10 +361,6 @@ impl Table {
     /// Starts a lease term: the entries created from now on carry its number, and only they can
     /// be closed in it. A process makes at most one term a lease period, so the count does not
     /// wrap in practice.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "--report-end comes with 0029's flags")
-    )]
     pub(crate) fn begin_term(&mut self) {
         self.term = self.term.wrapping_add(1);
     }

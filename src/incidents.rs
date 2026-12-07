@@ -36,13 +36,16 @@ use crate::report::Fact;
 
 /// What `--incidents` sets: the window of the gate, `--dedup-hours`, the days after which the
 /// sweep deletes an Incident by its `creationTimestamp`, `--incident-days` (1 to 30, default 1),
-/// and whether kurita's Remediations of those Incidents are reported, `--report-remediations`
-/// (docs/adr/0028-incident-resource-and-remediation-report.md, point 6).
+/// whether kurita's Remediations of those Incidents are reported, `--report-remediations`
+/// (docs/adr/0028-incident-resource-and-remediation-report.md, point 6), and whether the end of
+/// each Incident is reported (docs/adr/0029-incident-end-report.md): an internal option that no
+/// flag sets yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub window: Duration,
     pub days: u32,
     pub report_remediations: bool,
+    pub report_end: bool,
 }
 
 /// The counters of `metrics::INCIDENT_COUNTERS`, in its order.
@@ -104,6 +107,8 @@ pub struct Incidents<'a> {
     table: RefCell<Table>,
     limiter: RefCell<Limiter>,
     remediations: Option<remediations::State>,
+    /// Whether the end of each Incident is reported (docs/adr/0029-incident-end-report.md).
+    report_end: bool,
     /// Set from a create's request until its entry is in the table, or until it failed. One flag
     /// is enough: creates run only in the fact slot, the run loop's one `reporting` future, so at
     /// most one is in flight.
@@ -133,11 +138,17 @@ impl<'a> Incidents<'a> {
             resource: resource(),
             window: settings.window,
             days: settings.days,
-            table: RefCell::new(Table::default()),
+            // Only the end report keeps the table's marks of each entry (0029, Costs).
+            table: RefCell::new(if settings.report_end {
+                Table::with_ends()
+            } else {
+                Table::default()
+            }),
             limiter: RefCell::new(Limiter::default()),
             remediations: settings
                 .report_remediations
                 .then(remediations::State::default),
+            report_end: settings.report_end,
             creating: Cell::new(false),
             waiting: Cell::new(None),
             metrics,
@@ -166,6 +177,11 @@ impl<'a> Incidents<'a> {
 
     pub(crate) fn metrics(&self) -> &Metrics {
         self.metrics
+    }
+
+    /// Whether the end of each Incident is reported (docs/adr/0029-incident-end-report.md).
+    pub(crate) fn reports_end(&self) -> bool {
+        self.report_end
     }
 
     /// The Incident of `fact`, after its `Detected` Event and its `detected` message, in this
@@ -652,6 +668,7 @@ pub(crate) mod tests {
         window: Duration::from_secs(24 * 3600),
         days: 1,
         report_remediations: false,
+        report_end: false,
     };
 
     /// Metrics of their own for one test's Incidents, which live as long as the test process.
@@ -798,6 +815,29 @@ pub(crate) mod tests {
         tokio::time::timeout(STEP, remediations::next(watches, incidents))
             .await
             .expect("taken once the create ended")
+    }
+
+    #[test]
+    fn only_the_end_report_keeps_the_marks_of_each_entry() {
+        let rt = runtime();
+        let bytes = |report_end| {
+            rt.block_on(async {
+                let settings = Settings {
+                    report_end,
+                    ..SETTINGS
+                };
+                let incidents = Incidents::new(client("http://192.0.2.1"), settings, metrics());
+                assert_eq!(incidents.reports_end(), report_end);
+                incidents.table().bytes()
+            })
+        };
+        // Off, the table is 0028's, with no byte of 0029's (docs/adr/0029, Costs).
+        assert_eq!(bytes(false), Table::default().bytes());
+        assert_eq!(
+            bytes(true) - bytes(false),
+            crate::incident_resource::table::CAPACITY
+                * size_of::<crate::incident_resource::table::End>()
+        );
     }
 
     #[test]

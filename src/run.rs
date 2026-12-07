@@ -1094,6 +1094,13 @@ async fn lead<C: Cluster>(
     // readiness waits for and no watch counter counts
     // (docs/adr/0028-incident-resource-and-remediation-report.md, point 7).
     let remediation_report = reports_remediations(reporter, outbox);
+    // With the end report, each term numbers the Incidents it creates, and only those can be
+    // closed in it (docs/adr/0029-incident-end-report.md, point 1).
+    if let Some(incidents) = reporter.and_then(|r| r.incidents)
+        && incidents.reports_end()
+    {
+        incidents.table_mut().begin_term();
+    }
     let mut remediation_watch = remediation_report
         .then(|| reporter.and_then(|r| r.incidents))
         .flatten()
@@ -2374,6 +2381,7 @@ mod tests {
         window: Duration::from_secs(24 * 3600),
         days: 1,
         report_remediations: false,
+        report_end: false,
     };
 
     /// Every Pod in these tests has no owner, so no lookup is made; a lookup is an error.

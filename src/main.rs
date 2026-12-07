@@ -759,6 +759,8 @@ fn incident_settings(
         window: limits.dedup_ttl(),
         days: days.unwrap_or(DEFAULT_INCIDENT_DAYS),
         report_remediations,
+        // No flag sets it yet (docs/adr/0029-incident-end-report.md, point 7).
+        report_end: false,
     })
 }
 
@@ -1041,6 +1043,7 @@ mod tests {
                 window: six_hours,
                 days: 1,
                 report_remediations: false,
+                report_end: false,
             })
         );
         let twelve = Limits {
@@ -1053,6 +1056,7 @@ mod tests {
                 window: std::time::Duration::from_secs(12 * 3600),
                 days: 30,
                 report_remediations: true,
+                report_end: false,
             })
         );
     }
