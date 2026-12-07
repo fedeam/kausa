@@ -164,9 +164,10 @@ KAUSA_BENCH_CONTEXT=<context> tests/bench/measure-cel-cost.sh --not-kind <remedi
 ```
 
 It renders the Incident CustomResourceDefinition from the chart and takes the Remediation
-CustomResourceDefinition from the file you give: kurita's, at the version the ADR pins, which
-the repository does not hold and the script never downloads or copies (it prints the file's path
-and SHA-256). For each, it prints a server-side dry run's answer and the create's, with their
+CustomResourceDefinition from the file you give: kurita's, such as
+`tests/e2e/fixtures/kurita-remediation-crd.yaml`, rendered from kurita's chart at its commit
+`55d9957`, the merge of its chart; the script never downloads or copies it (it prints the file's
+path and SHA-256). For each, it prints a server-side dry run's answer and the create's, with their
 exit codes, the conditions the API server set, and a verdict: `ACCEPTED and Established`,
 `REFUSED, and the answer names the cost budget`, or `REFUSED, for a reason other than the cost
 budget`. The bar asks for the oldest k3s kausa supports, whose version is yours to choose and
@@ -257,8 +258,8 @@ Deployment controller's source is the other half of that item, and no script doe
   of one replica whose container exits with an error only after ten minutes, created when the run
   starts), then read its Incident's `spec.sample.controller.revision`, which must be present.
 - **"The memory of a relist of the `remediations` watch with objects near the size limit".** It
-  needs kurita's CustomResourceDefinition, which the repository does not hold, and objects at
-  its largest size; not automated.
+  needs kurita's CustomResourceDefinition (`tests/e2e/fixtures/kurita-remediation-crd.yaml`,
+  from kurita's chart at `55d9957`) and objects at its largest size; not automated.
 - **The Raspberry Pi half of bars 1 to 4**, on the measurement cluster: `measure-start.sh` and
   `measure-incidents.sh bar5` take `--not-kind`; the others read memory and the audit log through
   the kind node and do not run there.
