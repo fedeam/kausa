@@ -2162,8 +2162,10 @@ print(json.dumps([item["metadata"], item["spec"], item.get("status") or {}], sor
       [ "$(k auth can-i --as="$as" "$verb" "$INCIDENTS" -n "$TARGET" 2>/dev/null)" = yes ] ||
         fail "$as cannot $verb $INCIDENTS in $TARGET"
     done
-    k --as="$as" -n "$TARGET" get "$INCIDENTS" -o name |
-      grep -qxF -- "incident.kausa.fedeam.com/$crasher_incident" ||
+    # Read whole before grep: grep -q stops at its match, and under pipefail the SIGPIPE of a
+    # kubectl still writing would fail the row while the name is listed.
+    listed=$(k --as="$as" -n "$TARGET" get "$INCIDENTS" -o name)
+    printf '%s\n' "$listed" | grep -qxF -- "incident.kausa.fedeam.com/$crasher_incident" ||
       fail "$as does not list $crasher_incident"
     for check in "create $INCIDENTS" "update $INCIDENTS" "patch $INCIDENTS" "delete $INCIDENTS" \
       "deletecollection $INCIDENTS" "get $INCIDENTS --subresource=status" \
