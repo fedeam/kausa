@@ -7,6 +7,11 @@
 //! the UID the server gave the create, so a create the server refused, `409 AlreadyExists`
 //! included, never marks a fingerprint. An entry younger than `KEEP` is never dropped; an older
 //! one is dropped, oldest first, only to make room.
+//!
+//! With `--report-end` the table also keeps, beside each slot, what 0029 needs of its entry
+//! (docs/adr/0029-incident-end-report.md, points 1, 2 and 7): the term that created it, the first
+//! accepted Remediation, apart from `reported`, and whether its closing and its outcome were
+//! taken. Without it the table holds none of this, and is 0028's to the byte.
 
 use std::time::{Duration, Instant};
 
@@ -14,7 +19,9 @@ use k8s_openapi::jiff::Timestamp;
 
 use super::{Spec, Uid, is_fingerprint};
 use crate::detect::Detection;
+use crate::incident::Closing;
 use crate::owner::is_dns_label;
+use crate::remediation::Action;
 
 /// The most entries the table holds.
 pub(crate) const CAPACITY: usize = 500;
@@ -219,6 +226,10 @@ pub(crate) struct Full;
 pub(crate) struct Table {
     slots: Vec<Option<Entry>>,
     started: bool,
+    /// What 0029 keeps of each slot's entry, with `--report-end`; empty without it.
+    ends: Vec<End>,
+    /// The number of the current lease term, which each entry created in it keeps.
+    term: u32,
 }
 
 impl Default for Table {
@@ -226,8 +237,39 @@ impl Default for Table {
         Table {
             slots: vec![None; CAPACITY],
             started: false,
+            ends: Vec::new(),
+            term: 0,
         }
     }
+}
+
+/// A Remediation that passed every check of 0028's point 6, `none` included, whether its message
+/// was then sent, capped or dropped (docs/adr/0029-incident-end-report.md, point 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Accepted {
+    pub(crate) action: Action,
+    /// `proposedAt`, in Unix seconds: only reported.
+    pub(crate) proposed_at: i64,
+}
+
+/// The closing of the entry was taken (docs/adr/0029-incident-end-report.md, point 1).
+const CLOSING_TAKEN: u8 = 1;
+/// The outcome of the entry was taken (point 2).
+const OUTCOME_TAKEN: u8 = 1 << 1;
+/// `container` holds the keyed hash of the container the fact statement names.
+const CONTAINER: u8 = 1 << 2;
+
+/// What 0029 keeps of one entry: 24 bytes on a 64-bit target, pinned by a test. The pending
+/// outcome check, the other 8 bytes of the entry's share in 0029's Costs, is kept beside the table
+/// by its caller, in a pointer per slot, so that this module needs nothing of the outcome check.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct End {
+    term: u32,
+    /// The first accepted record: `None` until one is, which is the flag "a record accepted".
+    action: Option<Action>,
+    flags: u8,
+    proposed_at: i64,
+    container: u64,
 }
 
 impl Table {
@@ -276,6 +318,13 @@ impl Table {
     /// `KEEP`, which is dropped and returned. `Full` when every entry is younger than `KEEP`.
     pub(crate) fn insert(&mut self, entry: Entry, now: Instant) -> Result<Option<Entry>, Full> {
         let slot = self.room(now).ok_or(Full)?;
+        let term = self.term;
+        if let Some(end) = self.ends.get_mut(slot) {
+            *end = End {
+                term,
+                ..End::default()
+            };
+        }
         Ok(self.slots[slot].replace(entry))
     }
 
@@ -295,6 +344,139 @@ impl Table {
         match self.slots.get_mut(slot.0).and_then(Option::as_mut) {
             Some(entry) if entry.uid == uid && !entry.reported => {
                 entry.reported = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A table that keeps, beside each entry, what 0029 needs of it: `--report-end`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "--report-end comes with 0029's flags")
+    )]
+    pub(crate) fn with_ends() -> Table {
+        Table {
+            ends: vec![End::default(); CAPACITY],
+            ..Table::default()
+        }
+    }
+
+    /// Starts a lease term: the entries created from now on carry its number, and only they can
+    /// be closed in it. A process makes at most one term a lease period, so the count does not
+    /// wrap in practice.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "--report-end comes with 0029's flags")
+    )]
+    pub(crate) fn begin_term(&mut self) {
+        self.term = self.term.wrapping_add(1);
+    }
+
+    /// The marks of the entry at `slot`, if the slot still holds the Incident of `uid` and the
+    /// table keeps them.
+    fn end_mut(&mut self, slot: Slot, uid: Uid) -> Option<&mut End> {
+        match self.slots.get(slot.0).and_then(Option::as_ref) {
+            Some(entry) if entry.uid == uid => self.ends.get_mut(slot.0),
+            _ => None,
+        }
+    }
+
+    /// Records `accepted` as the Remediation accepted for the entry at `slot`, if the slot still
+    /// holds the Incident of `uid`, the table keeps marks and no record was accepted for it
+    /// before; whether it recorded it. It leaves `reported` as it is.
+    pub(crate) fn accept(&mut self, slot: Slot, uid: Uid, accepted: Accepted) -> bool {
+        match self.end_mut(slot, uid) {
+            Some(end) if end.action.is_none() => {
+                end.action = Some(accepted.action);
+                end.proposed_at = accepted.proposed_at;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The record accepted for the entry at `slot`, if the slot still holds the Incident of `uid`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "--report-end comes with 0029's flags")
+    )]
+    pub(crate) fn accepted(&self, slot: Slot, uid: Uid) -> Option<Accepted> {
+        let entry = self.slots.get(slot.0)?.as_ref()?;
+        let end = self.ends.get(slot.0)?;
+        (entry.uid == uid).then_some(())?;
+        Some(Accepted {
+            action: end.action?,
+            proposed_at: end.proposed_at,
+        })
+    }
+
+    /// Keeps `hash`, the keyed hash of the container the fact statement names, for the entry at
+    /// `slot`, if the slot still holds the Incident of `uid`; whether it kept it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "--report-end comes with 0029's flags")
+    )]
+    pub(crate) fn keep_container(&mut self, slot: Slot, uid: Uid, hash: u64) -> bool {
+        self.end_mut(slot, uid).is_some_and(|end| {
+            end.container = hash;
+            end.flags |= CONTAINER;
+            true
+        })
+    }
+
+    /// The keyed hash of the container of the entry at `slot`, if the slot still holds the
+    /// Incident of `uid` and its fact statement named one.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "--report-end comes with 0029's flags")
+    )]
+    pub(crate) fn container(&self, slot: Slot, uid: Uid) -> Option<u64> {
+        let entry = self.slots.get(slot.0)?.as_ref()?;
+        let end = self.ends.get(slot.0)?;
+        (entry.uid == uid && end.flags & CONTAINER != 0).then_some(end.container)
+    }
+
+    /// Takes the Incident that `closing` ends: the entry created in the current term with the
+    /// closing key's namespace, owner kind, owner name and detection and the second of its
+    /// `first_seen` as its `firstSeenUnix`, whose closing was not taken, the oldest when two
+    /// qualify; its closing is then taken. `None` is a closing that matches no Incident, counted
+    /// `no-incident`, and so is every closing of a table that keeps no marks.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "--report-end comes with 0029's flags")
+    )]
+    pub(crate) fn take_closing(&mut self, closing: &Closing) -> Option<(Slot, &Entry)> {
+        let key = &closing.key;
+        let term = self.term;
+        let slot = self
+            .entries()
+            .filter(|(slot, entry)| {
+                self.ends
+                    .get(*slot)
+                    .is_some_and(|end| end.term == term && end.flags & CLOSING_TAKEN == 0)
+                    && *entry.namespace == *key.namespace
+                    && *entry.target.kind == *key.owner_kind
+                    && *entry.target.name == *key.owner_name
+                    && entry.detection == key.detection
+                    && entry.first_seen.as_second() == closing.first_seen.as_second()
+            })
+            .min_by_key(|(_, entry)| entry.created)
+            .map(|(slot, _)| slot)?;
+        self.ends[slot].flags |= CLOSING_TAKEN;
+        self.slots[slot].as_ref().map(|entry| (Slot(slot), entry))
+    }
+
+    /// Takes the outcome of the entry at `slot`, if the slot still holds the Incident of `uid`, a
+    /// record was accepted for it and its outcome was not taken before; whether it took it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "--report-end comes with 0029's flags")
+    )]
+    pub(crate) fn take_outcome(&mut self, slot: Slot, uid: Uid) -> bool {
+        match self.end_mut(slot, uid) {
+            Some(end) if end.action.is_some() && end.flags & OUTCOME_TAKEN == 0 => {
+                end.flags |= OUTCOME_TAKEN;
                 true
             }
             _ => false,
@@ -326,11 +508,12 @@ impl Table {
             .map(|(slot, _)| slot)
     }
 
-    /// The bytes the table holds: its slots and its entries' names.
+    /// The bytes the table holds: its slots, its entries' names and, with ends, 0029's marks.
     #[cfg(test)]
-    fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         self.slots.capacity() * size_of::<Option<Entry>>()
             + self.entries().map(|(_, e)| e.heap_bytes()).sum::<usize>()
+            + self.ends.capacity() * size_of::<End>()
     }
 }
 
@@ -354,8 +537,9 @@ impl Limiter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::incident::IncidentKey;
     use crate::incident_resource::tests::pod_spec;
     use crate::owner::{MAX_NAME_LEN, MAX_NAMESPACE_LEN};
 
@@ -686,7 +870,7 @@ mod tests {
 
     /// The `i`th entry with every name at its longest: a namespace of 63 bytes, an apiVersion of
     /// 253, a kind of 63 and a name of 253.
-    fn longest(i: usize, created: Instant) -> Entry {
+    pub(crate) fn longest(i: usize, created: Instant) -> Entry {
         let mut spec = spec(i);
         spec.object.api_version = format!("{}/{}", "g".repeat(189), "v".repeat(63));
         spec.object.kind = "K".repeat(63);
@@ -718,5 +902,229 @@ mod tests {
         );
         // 0028's bar 3: at most 0.5 MiB at 500 entries.
         assert!(table.bytes() <= 524_288);
+    }
+
+    /// A started table that keeps 0029's marks.
+    fn with_ends() -> Table {
+        let mut table = Table::with_ends();
+        table.start_sweep_ended();
+        table
+    }
+
+    /// The closing of the `i`th Incident: its key, and its `firstSeen` at a later nanosecond of
+    /// the same second.
+    fn closing(i: usize) -> Closing {
+        let spec = spec(i);
+        let first_seen = Timestamp::new(spec.first_seen.as_second(), 999_999_999).expect("a time");
+        Closing {
+            key: IncidentKey {
+                namespace: "shop".into(),
+                owner_kind: spec.object.kind.clone(),
+                owner_name: spec.object.name.clone(),
+                detection: spec.detection,
+            },
+            first_seen,
+            last_signal_at: first_seen,
+        }
+    }
+
+    fn accepted(action: Action, proposed_at: i64) -> Accepted {
+        Accepted {
+            action,
+            proposed_at,
+        }
+    }
+
+    /// A table of 500 entries at the longest values, with or without 0029's marks.
+    pub(crate) fn full_of_longest(ends: bool) -> Table {
+        let t0 = Instant::now();
+        let mut table = if ends { with_ends() } else { started() };
+        for i in 0..CAPACITY {
+            table.insert(longest(i, t0), t0).expect("room");
+        }
+        table
+    }
+
+    #[test]
+    fn a_closing_and_an_outcome_are_taken_once() {
+        let t0 = Instant::now();
+        let mut table = with_ends();
+        table.begin_term();
+        table.insert(entry(1, t0), t0).expect("room");
+        let (slot, taken) = table.take_closing(&closing(1)).expect("the Incident");
+        assert_eq!(taken.uid(), uid(1));
+        assert_eq!(table.take_closing(&closing(1)), None, "closed once");
+        // No outcome before a record is accepted, and one after, once.
+        assert!(!table.take_outcome(slot, uid(1)));
+        assert!(table.accept(slot, uid(1), accepted(Action::RolloutUndo, 7)));
+        assert!(table.take_outcome(slot, uid(1)));
+        assert!(!table.take_outcome(slot, uid(1)), "taken once");
+        assert!(!table.take_outcome(slot, uid(2)), "another Incident");
+        assert!(!table.take_outcome(Slot(CAPACITY), uid(1)), "no such slot");
+    }
+
+    #[test]
+    fn a_closing_of_another_term_matches_no_incident() {
+        let t0 = Instant::now();
+        let mut table = with_ends();
+        table.begin_term();
+        table.insert(entry(1, t0), t0).expect("room");
+        table.begin_term();
+        table.insert(entry(2, t0), t0).expect("room");
+        assert_eq!(
+            table.take_closing(&closing(1)),
+            None,
+            "created in the term before"
+        );
+        assert_eq!(
+            table.take_closing(&closing(2)).map(|(_, e)| e.uid()),
+            Some(uid(2))
+        );
+    }
+
+    #[test]
+    fn a_closing_takes_the_oldest_unclaimed_entry_of_its_key_and_second() {
+        let t0 = Instant::now();
+        let mut table = with_ends();
+        // Two Incidents of one key and one second: a delete and a new create of the fixed name.
+        let newer = Entry::new("shop", &spec(1), uid(11), t0 + HOUR).expect("an entry");
+        let older = Entry::new("shop", &spec(1), uid(10), t0).expect("an entry");
+        table.insert(newer, t0 + HOUR).expect("room");
+        table.insert(older, t0 + HOUR).expect("room");
+        let take = |table: &mut Table| table.take_closing(&closing(1)).map(|(_, e)| e.uid());
+        assert_eq!(take(&mut table), Some(uid(10)));
+        assert_eq!(take(&mut table), Some(uid(11)));
+        assert_eq!(take(&mut table), None);
+    }
+
+    #[test]
+    fn a_closing_needs_its_key_and_its_second() {
+        let t0 = Instant::now();
+        let mut table = with_ends();
+        table.insert(entry(1, t0), t0).expect("room");
+        let changes: [fn(&mut Closing); 5] = [
+            |c| c.key.namespace = "other".into(),
+            |c| c.key.owner_kind = "StatefulSet".into(),
+            |c| c.key.owner_name = "api".into(),
+            |c| c.key.detection = Detection::ImagePull,
+            |c| {
+                c.first_seen = Timestamp::new(c.first_seen.as_second() + 1, 0).expect("a time");
+            },
+        ];
+        for change in changes {
+            let mut other = closing(1);
+            change(&mut other);
+            assert_eq!(table.take_closing(&other), None, "{other:?}");
+        }
+        assert!(table.take_closing(&closing(1)).is_some());
+    }
+
+    #[test]
+    fn the_first_acceptance_is_kept_none_included_apart_from_reported() {
+        let t0 = Instant::now();
+        let mut table = with_ends();
+        table.insert(entry(1, t0), t0).expect("room");
+        let (slot, _) = table
+            .find("shop", &spec(1).name(), uid(1))
+            .expect("the entry");
+        assert_eq!(table.accepted(slot, uid(1)), None);
+        assert!(table.accept(slot, uid(1), accepted(Action::None, 5)));
+        assert!(!table.accept(slot, uid(1), accepted(Action::RolloutUndo, 6)));
+        assert!(!table.accept(slot, uid(2), accepted(Action::RolloutUndo, 6)));
+        assert_eq!(
+            table.accepted(slot, uid(1)),
+            Some(accepted(Action::None, 5))
+        );
+        let entry = table.find("shop", &spec(1).name(), uid(1)).expect("kept").1;
+        assert!(!entry.reported(), "an acceptance is not a report");
+        // A report marks the entry and leaves the acceptance as it is.
+        assert!(table.mark_reported(slot, uid(1)));
+        assert_eq!(
+            table.accepted(slot, uid(1)),
+            Some(accepted(Action::None, 5))
+        );
+    }
+
+    #[test]
+    fn a_container_is_kept_by_its_hash_for_its_incident() {
+        let t0 = Instant::now();
+        let mut table = with_ends();
+        table.insert(entry(1, t0), t0).expect("room");
+        let (slot, _) = table
+            .find("shop", &spec(1).name(), uid(1))
+            .expect("the entry");
+        assert_eq!(table.container(slot, uid(1)), None, "no container named");
+        assert!(table.keep_container(slot, uid(1), 0));
+        assert_eq!(
+            table.container(slot, uid(1)),
+            Some(0),
+            "a hash of 0 is a hash"
+        );
+        assert!(!table.keep_container(slot, uid(2), 9));
+        assert_eq!(table.container(slot, uid(2)), None);
+    }
+
+    #[test]
+    fn a_reused_slot_starts_with_no_marks_in_the_current_term() {
+        let t0 = Instant::now();
+        let mut table = with_ends();
+        for i in 0..CAPACITY {
+            table.insert(entry(i, t0), t0).expect("room");
+        }
+        let (slot, _) = table
+            .find("shop", &spec(1).name(), uid(1))
+            .expect("the entry");
+        assert!(table.accept(slot, uid(1), accepted(Action::RolloutUndo, 7)));
+        assert!(table.keep_container(slot, uid(1), 3));
+        assert!(table.take_closing(&closing(1)).is_some());
+        assert!(table.take_outcome(slot, uid(1)));
+        table.begin_term();
+        let later = t0 + KEEP + Duration::from_secs(10);
+        for i in CAPACITY..2 * CAPACITY {
+            table.insert(entry(i, later), later).expect("room");
+        }
+        let (i, entry) = table
+            .entries()
+            .find(|(i, _)| *i == slot.0)
+            .expect("an entry in the slot");
+        assert_ne!(entry.uid(), uid(1));
+        assert_eq!(
+            table.ends[i],
+            End {
+                term: 1,
+                ..End::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_table_without_ends_keeps_no_marks_and_closes_nothing() {
+        let t0 = Instant::now();
+        let mut table = started();
+        table.begin_term();
+        table.insert(entry(1, t0), t0).expect("room");
+        let (slot, _) = table
+            .find("shop", &spec(1).name(), uid(1))
+            .expect("the entry");
+        assert!(!table.accept(slot, uid(1), accepted(Action::RolloutUndo, 7)));
+        assert_eq!(table.accepted(slot, uid(1)), None);
+        assert!(!table.keep_container(slot, uid(1), 3));
+        assert_eq!(table.take_closing(&closing(1)), None, "no-incident");
+        assert!(!table.take_outcome(slot, uid(1)));
+        assert!(table.ends.is_empty());
+    }
+
+    #[test]
+    fn the_marks_add_24_bytes_an_entry() {
+        // The figures, pinned on a 64-bit target: 0029's Costs count a term number, an action,
+        // the flags and padding, 8; `proposedAt`, 8; the container's hash, 8.
+        assert_eq!(size_of::<End>(), 24);
+        assert_eq!(
+            (
+                full_of_longest(false).bytes(),
+                full_of_longest(true).bytes()
+            ),
+            (392_000, 392_000 + 500 * 24)
+        );
     }
 }

@@ -50,7 +50,7 @@ use crate::incidents::Incidents;
 use crate::log;
 use crate::notify::{Low, LowEnqueued, Outbox};
 use crate::owner::MAX_NAME_LEN;
-use crate::remediation::{Limiter, Outcome, Reason, check};
+use crate::remediation::{Limiter, Outcome, Reason, checked};
 use crate::run::{WatchKey, Watches, watcher_config, watches_with};
 
 /// The counters and the gauge of `metrics::REMEDIATION_COUNTERS` and
@@ -441,18 +441,27 @@ pub(crate) fn handle(
     }
 }
 
-/// One record, in this order: the checks against the table and the clock; on a report, the
-/// queue; the mark, only when the message was queued; on an ignored record, its counter and, when
-/// the limiter gives one, a `remediation ignored` line with only its checked namespace and name.
+/// One record, in this order: the checks against the table and the clock; on a record that passed
+/// them, its acceptance, kept apart from `reported` by a table that keeps 0029's marks and by no
+/// other; on a report, the queue; the mark, only when the message was queued; on an ignored
+/// record, its counter and, when the limiter gives one, a `remediation ignored` line with only its
+/// checked namespace and name.
 fn report(object: &Value, incidents: &Incidents, state: &State, outbox: &Outbox) -> io::Result<()> {
-    let outcome = {
+    let (outcome, acceptance) = {
         let table = incidents.table();
-        match check(object, &table, Timestamp::now()) {
+        let (outcome, acceptance) = checked(object, &table, Timestamp::now());
+        let outcome = match outcome {
             Outcome::Report(report) => Ok(Some((report.key(), report.proposal()))),
             Outcome::Nothing => Ok(None),
             Outcome::Ignored(reason) => Err(reason),
-        }
+        };
+        (outcome, acceptance)
     };
+    if let Some(acceptance) = acceptance {
+        incidents
+            .table_mut()
+            .accept(acceptance.slot, acceptance.uid, acceptance.accepted);
+    }
     match outcome {
         Ok(None) => Ok(()),
         Ok(Some(((slot, uid), proposal))) => {
@@ -514,13 +523,14 @@ fn missing(error: &kube::Error, incidents: &Incidents, state: &State) -> io::Res
 mod tests {
     use super::*;
     use crate::detect::Detection;
+    use crate::incident_resource::table::{Accepted, Table};
     use crate::incidents::Settings;
     use crate::incidents::tests::{SETTINGS, client, metrics, runtime};
     use crate::leader::Term;
     use crate::metrics::Metrics;
     use crate::notify::tests::{TTL, detected_for, nowhere};
     use crate::notify::{DEFAULT_MAX_PER_HOUR, QUEUE_LIMIT};
-    use crate::remediation::example_entry;
+    use crate::remediation::{Action, check, example_entry};
     use kube::core::Status;
 
     const FP: &str = "5d0c2b7e9a1f4c38";
@@ -706,6 +716,75 @@ mod tests {
         assert_eq!(outbox.low_queue().len(), 1);
         assert!(reported(&incidents, FP));
         assert_eq!(ignored_count(&incidents, Reason::Duplicate), 0);
+    }
+
+    /// The record accepted for the Incident of `fp`, if any.
+    fn accepted(incidents: &Incidents, fp: &str) -> Option<Accepted> {
+        let name = format!("kausa.{}", rest(fp));
+        let uid = crate::incident_resource::Uid::parse(INCIDENT_UID).expect("a UID");
+        let table = incidents.table();
+        let (slot, _) = table.find("shop", &name, uid).expect("the entry");
+        table.accepted(slot, uid)
+    }
+
+    #[test]
+    fn with_ends_a_dropped_message_and_none_still_record_the_acceptance() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let proposed = PROPOSED_AT
+            .parse::<Timestamp>()
+            .expect("a timestamp")
+            .as_second();
+        let with_ends = |fp: &str| {
+            let incidents = Incidents::new(client("http://127.0.0.1:9"), ON, metrics());
+            *incidents.table_mut() = Table::with_ends();
+            incidents
+                .table_mut()
+                .insert(example_entry(Detection::CrashLoop, fp), Instant::now())
+                .expect("room in the table");
+            incidents
+        };
+        // A message dropped on arrival marks nothing, and its record is accepted.
+        let incidents = with_ends(FP);
+        let (metrics, term) = (Metrics::default(), Term::unbounded());
+        let outbox = outbox_with(&metrics, &term);
+        for i in 0..QUEUE_LIMIT {
+            outbox
+                .enqueue(detected_for(&format!("fp-{i}")))
+                .expect("the log");
+        }
+        let valid = record(FP, "rollout-undo");
+        handle(&None, apply(&valid), &incidents, &outbox).expect("the log");
+        assert!(outbox.low_queue().is_empty());
+        assert!(!reported(&incidents, FP));
+        let rollback = Accepted {
+            action: Action::RolloutUndo,
+            proposed_at: proposed,
+        };
+        assert_eq!(accepted(&incidents, FP), Some(rollback));
+        // Its report on a relist leaves the first acceptance as it is.
+        outbox.clear();
+        handle(&None, apply(&valid), &incidents, &outbox).expect("the log");
+        assert_eq!(outbox.low_queue().len(), 1);
+        assert!(reported(&incidents, FP));
+        assert_eq!(accepted(&incidents, FP), Some(rollback));
+        // `none` is accepted, and nothing else changes.
+        let incidents = with_ends(FP);
+        let outbox = outbox_with(&metrics, &term);
+        handle(&None, apply(&record(FP, "none")), &incidents, &outbox).expect("the log");
+        assert!(outbox.low_queue().is_empty());
+        assert!(!reported(&incidents, FP));
+        assert_eq!(
+            accepted(&incidents, FP),
+            Some(Accepted {
+                action: Action::None,
+                proposed_at: proposed,
+            })
+        );
+        // Without ends, 0028's table: nothing is accepted.
+        let incidents = incidents_of(&[FP]);
+        handle(&None, apply(&record(FP, "none")), &incidents, &outbox).expect("the log");
+        assert_eq!(accepted(&incidents, FP), None);
     }
 
     #[test]
