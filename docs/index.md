@@ -126,8 +126,8 @@ checks](how-to/develop.md).
 - [0001. Build a small, read-only explainer that writes one redacted explanation per
   incident](adr/0001-scope-and-positioning.md): why kausa exists, what is in and out of scope,
   and the roadmap.
-- [Competitive landscape](research/2026-10-23-competitive-landscape.md): k8sgpt, HolmesGPT,
-  kagent and the others, and the gap that is left; [Tokens per incident compared with
+- [Competitive landscape](research/2026-10-23-competitive-landscape.md): k8sgpt, HolmesGPT, kagent
+  and the others, and the gap that is left; [Tokens per incident compared with
   k8sgpt](research/2026-10-26-tokens-compared-with-k8sgpt.md): the same five failures, the same
   model, calls and tokens counted; [Memory and CPU on a Raspberry Pi
   4](research/2026-10-26-resource-use-on-a-raspberry-pi.md); [Memory and CPU with
@@ -139,12 +139,14 @@ checks](how-to/develop.md).
   watches](research/2026-10-29-96-watches.md); [Richer context,
   measured](research/2026-10-29-richer-context-measured.md); [Standby and
   failover](research/2026-10-29-standby-and-failover.md); [List
-  pages](research/2026-11-02-list-pages.md); [Explanation quality of six local models against
-  known causes](research/2026-11-03-explanation-quality-more-models.md); [The system message by
-  detection, measured](research/2026-11-04-system-message-by-detection-measured.md); [Destructive
-  commands withheld, measured](research/2026-11-05-destructive-commands-measured.md); [The fact
-  statement prototype, measured](research/2026-11-20-fact-statement-prototype.md); [Slack and
-  Telegram for notifications](research/2026-10-28-slack-and-telegram-for-notifications.md).
+  pages](research/2026-11-02-list-pages.md); [Explanation quality of six local models against known
+  causes](research/2026-11-03-explanation-quality-more-models.md); [The system message by detection,
+  measured](research/2026-11-04-system-message-by-detection-measured.md); [Destructive commands
+  withheld, measured](research/2026-11-05-destructive-commands-measured.md); [The fact statement
+  prototype, measured](research/2026-11-20-fact-statement-prototype.md); [The Incident resource on
+  Raspberry Pi](research/2026-11-30-incident-resource-on-raspberry-pi.md): 0028's bars on three
+  Raspberry Pi 4 and the oldest k3s; [Slack and Telegram for
+  notifications](research/2026-10-28-slack-and-telegram-for-notifications.md).
 - [ARCHITECTURE.md](../ARCHITECTURE.md): the map of the code, its invariants and the path of each
   kind of change.
 - [Architecture](explanation/architecture.md): the planned pipeline, the model call, cost
