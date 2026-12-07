@@ -97,6 +97,10 @@ the request to the model provider; the only change in that request is `D013`'s n
   of `kube-client` 4.2.0 also trusted OpenSSL's default CA store. kausa builds `kube` with
   `rustls-tls` and without `openssl-tls`, so its connections were not affected; the only source
   change between the two releases is in that connector.
+- `serde_json` 1.0.157, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650: a `RawValue` deserialized
+  from a `Map` skipped validation, and a crafted `"$serde_json::private::RawValue"` key let a
+  `Value` bypass the nesting limit of 128. Both go through `RawValue`; kausa builds `serde_json`
+  without its `raw_value` feature. `pin-project-lite` 0.2.19, because 0.2.17 was yanked.
 
 ## [0.6.3] - 2026-11-20
 
