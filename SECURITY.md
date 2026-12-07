@@ -110,22 +110,22 @@ webhook what kurita proposed for it, both off by
 default](docs/adr/0028-incident-resource-and-remediation-report.md), accepted on 2026-12-07;
 [Incident resource](docs/reference/incident-resource.md)); its kind cases passed in both scopes in
 CI on 2026-11-25. With `--report-remediations` as well (off by default; the chart's
-`incidents.reportRemediations`; in the code as of 2026-11-28, not released, its kind cases not yet
-run), it lists and watches kurita's Remediations and posts the action kurita proposed for an
-Incident, and when, to the webhook (0028's point 6). With `--notify-url-file` (off by default; the
-chart's `notifications.enabled`; since v0.3.0), it also posts each settled incident (`detected`,
-since the release after v0.6.3, with or without `--endpoint`) and each new explanation to one
-webhook, with the real names of the namespace and the top-level owner ([0015. Post each new
-explanation to one optional webhook, as JSON, Slack or Telegram](docs/adr/0015-notifications.md)).
-Each of these is implemented: the redaction, the prompt's validation, the budget, the Event writes
-and the metrics responder have unit tests, and the permissions are checked by the kind test
-(`kubectl auth can-i`, what is allowed and what must be refused) in both `rbac.scope`s: every
-namespace with `cluster`, or the listed namespaces only with `namespaced` ([0013. Offer a namespaced
-install mode: one watch pair and one Role per listed namespace, and nothing
-cluster-wide](docs/adr/0013-namespaced-install-mode.md)). Since v0.4.0, kausa also watches
-Deployments, unless `--no-rollouts` (the chart's `rollouts: false`), to explain a rollout past its
-progress deadline (`D014`) ([0018. Explain a Deployment past its progress deadline (`D014`) from a
-Deployment watch that is on by default, and add nothing for StatefulSets or
+`incidents.reportRemediations`; in the code as of 2026-11-28, not released, its kind cases
+passed in both scopes on 2026-12-07), it lists and watches kurita's Remediations and posts
+the action kurita proposed for an Incident, and when, to the webhook (0028's point 6). With
+`--notify-url-file` (off by default; the chart's `notifications.enabled`; since v0.3.0), it also
+posts each settled incident (`detected`, since the release after v0.6.3, with or without
+`--endpoint`) and each new explanation to one webhook, with the real names of the namespace and the
+top-level owner ([0015. Post each new explanation to one optional webhook, as JSON, Slack or
+Telegram](docs/adr/0015-notifications.md)). Each of these is implemented: the redaction, the
+prompt's validation, the budget, the Event writes and the metrics responder have unit tests, and the
+permissions are checked by the kind test (`kubectl auth can-i`, what is allowed and what must be
+refused) in both `rbac.scope`s: every namespace with `cluster`, or the listed namespaces only with
+`namespaced` ([0013. Offer a namespaced install mode: one watch pair and one Role per listed
+namespace, and nothing cluster-wide](docs/adr/0013-namespaced-install-mode.md)). Since v0.4.0, kausa
+also watches Deployments, unless `--no-rollouts` (the chart's `rollouts: false`), to explain a
+rollout past its progress deadline (`D014`) ([0018. Explain a Deployment past its progress deadline
+(`D014`) from a Deployment watch that is on by default, and add nothing for StatefulSets or
 DaemonSets](docs/adr/0018-stuck-rollouts.md)). Also since v0.4.0, the chart's `replicaCount: 2` (off
 by default) runs a second replica as a standby: both run `kausa run --leader-lease <release
 namespace>/<full name>-leader`, and only the one that holds that Lease watches, explains and writes;

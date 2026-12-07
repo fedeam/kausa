@@ -6,7 +6,10 @@ proposed for it, both off by default](../adr/0028-incident-resource-and-remediat
 and the probes of the API server answers its "Not verified" section relies on, and read each
 script's output against the bar it answers.
 
-None of these scripts has been run against a cluster yet.
+Status as of 2026-12-07: all but `probe-api.sh` have run, on three Raspberry Pi 4 ([The Incident
+resource on Raspberry Pi](../research/2026-11-30-incident-resource-on-raspberry-pi.md)) and in kind
+([The Incident resource in kind](../research/2026-12-07-incident-resource-in-kind.md));
+`probe-api.sh` has not run.
 
 ## What every script shares
 

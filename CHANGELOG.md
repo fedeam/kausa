@@ -84,11 +84,14 @@ the request to the model provider; the only change in that request is `D013`'s n
   lines: `remediation ignored`, `remediation source missing`, `remediation dropped` and `remediation
   capped`. Off, kausa sends no request about Remediations, and its renders, role and metrics are
   unchanged.
-- Scripts in `tests/bench/` for the measurements 0028 asked before it was accepted, not yet run:
+- Scripts in `tests/bench/` for the measurements 0028 asked before it was accepted:
   `measure-incidents.sh` (bars 4, 5 and 8, with an audit policy for kind), `measure-cel-cost.sh`
   (bar 7), `probe-api.sh` (the API server's answers its "Not verified" section relies on), and
-  `measure-start.sh --configs` (idle memory with incidents and the report on); [Measure the
-  Incident resource and the remediation report](docs/how-to/measure-incidents.md).
+  `measure-start.sh --configs` (idle memory with incidents and the report on); [Measure the Incident
+  resource and the remediation report](docs/how-to/measure-incidents.md). All but `probe-api.sh`
+  ran, on three Raspberry Pi 4 and in kind ([The Incident resource on Raspberry
+  Pi](docs/research/2026-11-30-incident-resource-on-raspberry-pi.md), [The Incident resource in
+  kind](docs/research/2026-12-07-incident-resource-in-kind.md)); `probe-api.sh` has not run.
 
 ### Changed
 

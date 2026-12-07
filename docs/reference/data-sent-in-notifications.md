@@ -6,8 +6,8 @@ Incidents, in each of its three formats, and what a notification never contains.
 
 Status as of 2026-11-28: **released in v0.3.0, off by default; schema `v2` since the release after
 v0.6.3; the `remediation` message not released, off by default, and its kind cases not run**
-(`src/notification.rs` renders the bodies, `src/notify.rs` sends them). Why it works this
-way: [0015. Post each new explanation to one optional webhook, as JSON, Slack or
+(`src/notification.rs` renders the bodies, `src/notify.rs` sends them). Why it works this way:
+[0015. Post each new explanation to one optional webhook, as JSON, Slack or
 Telegram](../adr/0015-notifications.md) and [0027. Report each settled incident as a fact statement
 in its own `Detected` Event and webhook message, with or without a model, and mark the model's text
 as a model's](../adr/0027-fact-statement-for-the-detections.md). The `json` body is checked by unit
@@ -18,8 +18,8 @@ real webhook. The `remediation` message comes from [0028. Publish each incident 
 Incident that only kausa writes, and report by webhook what kurita proposed for it, both off by
 default](../adr/0028-incident-resource-and-remediation-report.md), point 6, accepted on 2026-12-07
 (`src/remediation.rs` checks a Remediation, `src/remediations.rs` watches them); its bodies are
-checked by unit tests, and the kind cases that post one are written but have not run. How to turn
-it on: [Send notifications to Slack, Telegram or a webhook](../how-to/send-notifications.md).
+checked by unit tests, and the kind cases that post one passed in both scopes on 2026-12-07. How to
+turn it on: [Send notifications to Slack, Telegram or a webhook](../how-to/send-notifications.md).
 
 ## Where it goes
 

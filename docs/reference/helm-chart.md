@@ -44,9 +44,9 @@ an immutable Incident that only kausa writes, and report by webhook what kurita 
 both off by default](../adr/0028-incident-resource-and-remediation-report.md), accepted on
 2026-12-07), checked by the renders; the kind test's cases for them passed in both scopes in CI on
 2026-11-25. With the defaults the chart renders byte for byte what it rendered before them, in each
-scope ([The Incidents](#the-incidents)). In the code as of 2026-11-28, not released and not yet run
-in kind, the value `incidents.reportRemediations` (0028's point 6), checked by the renders; with it
-`false` or missing the chart renders byte for byte what it rendered before it.
+scope ([The Incidents](#the-incidents)). In the code as of 2026-11-28, not released, and run in kind
+in both scopes on 2026-12-07, the value `incidents.reportRemediations` (0028's point 6), checked by
+the renders; with it `false` or missing the chart renders byte for byte what it rendered before it.
 
 ## Objects
 
