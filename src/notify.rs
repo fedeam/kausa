@@ -518,10 +518,6 @@ pub enum Low {
     /// kurita's proposal for one of kausa's Incidents.
     Remediation(crate::remediation::Proposal),
     /// That kausa stopped counting the signal of one of its Incidents.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "queued with 0029's flags, not yet in the binary")
-    )]
     Closed(Box<crate::end::Closed>),
     /// Whether the change of an action kurita proposed for one of them was seen.
     #[cfg_attr(

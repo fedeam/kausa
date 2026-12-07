@@ -1031,10 +1031,12 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
                     cleared as u64,
                 );
             }
-            // The `remediation` messages dropped with the queue, and the source shown not ready
-            // while a standby, with `--report-remediations` only.
-            if reports_remediations(self.reporter, Some(outbox)) {
+            // The messages of the lower classes dropped with the queue.
+            if reports_low(self.reporter, Some(outbox)) {
                 count_low(outbox, self.metrics);
+            }
+            // The source shown not ready while a standby, with `--report-remediations` only.
+            if reports_remediations(self.reporter, Some(outbox)) {
                 self.metrics.set_gauge(remediations::SOURCE_READY, &[], 0);
             }
         }
@@ -1104,6 +1106,8 @@ async fn lead<C: Cluster>(
     // readiness waits for and no watch counter counts
     // (docs/adr/0028-incident-resource-and-remediation-report.md, point 7).
     let remediation_report = reports_remediations(reporter, outbox);
+    // The lower classes are sent with it or with the end report.
+    let low_report = reports_low(reporter, outbox);
     // With the end report, each term numbers the Incidents it creates, and only those can be
     // closed in it (docs/adr/0029-incident-end-report.md, point 1).
     if let Some(incidents) = reporter.and_then(|r| r.incidents)
@@ -1226,7 +1230,7 @@ async fn lead<C: Cluster>(
                 next_message(
                     outbox,
                     dedup.as_deref(),
-                    remediation_report,
+                    low_report,
                     tokio::time::Instant::now(),
                 )?
             };
@@ -1238,7 +1242,7 @@ async fn lead<C: Cluster>(
                 None => None,
             };
         }
-        if remediation_report && let Some(outbox) = outbox {
+        if low_report && let Some(outbox) = outbox {
             count_low(outbox, metrics);
         }
         tokio::select! {
@@ -1402,7 +1406,7 @@ async fn lead<C: Cluster>(
                 }
                 // Without the end report, the closings are dropped here.
                 if let Some(incidents) = end_report {
-                    close(&state, &closings, incidents, metrics, now)?;
+                    close(&state, &closings, incidents, outbox, now)?;
                 }
                 let records = [state.pods.len(), state.events.len(), state.deployments.len()];
                 show_held(metrics, options.rollouts, records, lookup.cached());
@@ -1554,18 +1558,18 @@ enum Message {
 }
 
 /// The next message to send: the dequeue rule's first, and only when it gives none and
-/// `remediation_report` holds, the next message of a lower class
+/// `low_report` holds, the next message of a lower class
 /// (docs/adr/0028-incident-resource-and-remediation-report.md, point 6).
 fn next_message(
     outbox: &Outbox<'_>,
     dedup: Option<&Dedup>,
-    remediation_report: bool,
+    low_report: bool,
     now: tokio::time::Instant,
 ) -> io::Result<Option<Message>> {
     if let Some(item) = outbox.take_next(dedup, now)? {
         return Ok(Some(Message::Ranked(item)));
     }
-    if !remediation_report {
+    if !low_report {
         return Ok(None);
     }
     Ok(outbox.take_low(now)?.map(Message::Low))
@@ -1580,10 +1584,21 @@ fn reports_remediations(reporter: Option<&Reporter<'_>>, outbox: Option<&Outbox<
             .is_some_and(|i| i.remediations().is_some())
 }
 
+/// Whether messages of a lower class are sent: `remediation` ones with `--report-remediations`,
+/// `closed` and `outcome` ones with the end report of docs/adr/0029-incident-end-report.md, which
+/// no flag sets yet. Either needs incidents and a webhook.
+fn reports_low(reporter: Option<&Reporter<'_>>, outbox: Option<&Outbox<'_>>) -> bool {
+    reports_remediations(reporter, outbox)
+        || (outbox.is_some()
+            && reporter
+                .and_then(|r| r.incidents)
+                .is_some_and(|i| i.reports_end()))
+}
+
 /// Adds the outcomes of the lower classes since the last call to each type's counter: the
 /// `remediation` messages exist only with `--report-remediations`, and the `closed` and `outcome`
-/// messages of docs/adr/0029-incident-end-report.md only with its flag, not yet in the binary, so
-/// with neither nothing is counted.
+/// messages of docs/adr/0029-incident-end-report.md only with the end report, so with neither
+/// nothing is counted.
 fn count_low(outbox: &Outbox<'_>, metrics: &Metrics) {
     for (kind, outcome, count) in outbox.take_low_outcomes() {
         match kind {
@@ -1663,7 +1678,8 @@ fn owner_lookup_failed_fields(
 
 /// The closings of one tick, with the end report (docs/adr/0029-incident-end-report.md, points 1,
 /// 3 and 6). One that takes an Incident of the term is logged as `incident closed`, with the
-/// fields of its `closed` message, and counted by how it closed: `source-lost` when a watch that
+/// fields of its `closed` message, queued as that message with a webhook, and counted by how it
+/// closed: `source-lost` when a watch that
 /// covers the Incident's namespace and counts for its detection dropped its records on a `403`
 /// after the last signal, `stopped-observing` otherwise. One that takes none is counted
 /// `no-incident`, and nothing else.
@@ -1671,9 +1687,10 @@ fn close(
     state: &State,
     closings: &[Closing],
     incidents: &Incidents<'_>,
-    metrics: &Metrics,
+    outbox: Option<&Outbox<'_>>,
     now: Timestamp,
 ) -> io::Result<()> {
+    let metrics = incidents.metrics();
     let at = Instant::now();
     for closing in closings {
         let taken = {
@@ -1725,6 +1742,10 @@ fn close(
             "incident closed",
             crate::notification::closed_json_body(&closed, env!("CARGO_PKG_VERSION")),
         )?;
+        // Its message waits in the `End` class, behind every other.
+        if let Some(outbox) = outbox {
+            outbox.enqueue_low(Low::Closed(Box::new(closed)), tokio::time::Instant::now())?;
+        }
     }
     Ok(())
 }
@@ -2943,6 +2964,17 @@ mod tests {
         }
     }
 
+    /// A webhook that is never reached: its messages are only queued.
+    fn webhook_never_reached() -> Notifier {
+        Notifier::new(
+            "http://192.0.2.1/hook".parse().expect("a URL"),
+            crate::notify::Format::Json,
+            None,
+            true,
+        )
+        .expect("a notifier")
+    }
+
     fn at(text: &str) -> Timestamp {
         text.parse().expect("a timestamp")
     }
@@ -2965,24 +2997,30 @@ mod tests {
             drops: drops_of(&["shop", "pay"]),
             ..State::default()
         };
+        let (notified, term) = (Metrics::default(), Term::unbounded());
+        let notifier = webhook_never_reached();
+        let outbox = Outbox::new(&notifier, Duration::ZERO, 30, &notified, &term);
         close(
             &state,
             std::slice::from_ref(&closing),
             &incidents,
-            metrics,
+            Some(&outbox),
             now,
         )
         .expect("the log");
+        // Its `closed` message waits in the `End` class.
+        assert!(matches!(outbox.low_queue()[..], [Low::Closed(_)]));
         assert_eq!(closed(metrics, "stopped-observing"), 1);
         // The same closing again matches no Incident: counted, and nothing else.
         close(
             &state,
             std::slice::from_ref(&closing),
             &incidents,
-            metrics,
+            Some(&outbox),
             now,
         )
         .expect("the log");
+        assert_eq!(outbox.low_queue().len(), 1);
         assert_eq!(closed(metrics, end::NO_INCIDENT), 1);
         assert_eq!(closed(metrics, "stopped-observing"), 1);
         // A drop before the last signal, or of another namespace, or of a watch that does not
@@ -2999,7 +3037,7 @@ mod tests {
             &state,
             std::slice::from_ref(&closing),
             &incidents,
-            metrics,
+            None,
             now,
         )
         .expect("the log");
@@ -3013,7 +3051,7 @@ mod tests {
             &state,
             std::slice::from_ref(&closing),
             &incidents,
-            metrics,
+            None,
             now,
         )
         .expect("the log");
@@ -3075,13 +3113,7 @@ mod tests {
         assert_eq!(recorded(&on, Some(accepted)), yes);
         // Once it has listed: no record, or the one accepted.
         let (metrics, term) = (Metrics::default(), Term::unbounded());
-        let notifier = crate::notify::Notifier::new(
-            "http://192.0.2.1/hook".parse().expect("a URL"),
-            crate::notify::Format::Json,
-            None,
-            true,
-        )
-        .expect("a notifier");
+        let notifier = webhook_never_reached();
         let outbox = Outbox::new(&notifier, Duration::ZERO, 30, &metrics, &term);
         remediations::handle(&CLUSTER, Ok(watcher::Event::InitDone), &on, &outbox)
             .expect("the log");
@@ -8681,5 +8713,50 @@ mod tests {
         })
         .collect();
         assert_eq!(order, ["ranked", "low"]);
+    }
+
+    #[test]
+    fn the_lower_classes_are_sent_with_either_report_and_a_webhook() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (metrics, term) = (Metrics::default(), Term::unbounded());
+        let notifier = webhook_never_reached();
+        let outbox = Outbox::new(&notifier, Duration::ZERO, 30, &metrics, &term);
+        for (remediations, end, webhook, low) in [
+            (false, false, true, false),
+            (true, false, true, true),
+            (false, true, true, true),
+            (true, true, true, true),
+            (false, true, false, false),
+            (true, false, false, false),
+        ] {
+            let incidents = Incidents::new(
+                crate::incidents::tests::client("http://127.0.0.1:9"),
+                crate::incidents::Settings {
+                    report_remediations: remediations,
+                    report_end: end,
+                    ..INCIDENTS
+                },
+                &metrics,
+            );
+            let outbox = webhook.then_some(&outbox);
+            let reporter = Reporter {
+                writer: None,
+                outbox,
+                incidents: Some(&incidents),
+                metrics: &metrics,
+                term: &term,
+            };
+            assert_eq!(
+                reports_low(Some(&reporter), outbox),
+                low,
+                "{remediations} {end} {webhook}"
+            );
+            // The source gauge stays with the remediation report alone.
+            assert_eq!(
+                reports_remediations(Some(&reporter), outbox),
+                remediations && webhook
+            );
+        }
     }
 }
