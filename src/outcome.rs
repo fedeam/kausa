@@ -591,8 +591,9 @@ pub(crate) struct Need<'a> {
 /// check: the name in flight first, then one name per check, or up to `MAX_REPLICASETS` of a check
 /// that awaits its baseline, the checks in the order of the table's slots from where the slot
 /// stopped. `last` is the slot of the check whose read ended last: the list starts at it if it
-/// awaits its baseline, at the one after it otherwise. A name the owner lookup refuses, or already
-/// in flight, is never listed.
+/// awaits its baseline, at the one after it otherwise. A name the owner lookup refuses is never
+/// listed, and a name already listed, in flight or for another check, is not listed again, so
+/// each is read once per round.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the read slot is not yet in the run loop")
@@ -612,12 +613,19 @@ pub(crate) fn list<'a>(
     order.sort_by_key(|n| (n.slot < start, n.slot));
     for need in order {
         let take = if need.awaiting { MAX_REPLICASETS } else { 1 };
-        let names = need
+        // A name already listed, in flight or for another check, is read once for all.
+        let names: Vec<&'a str> = need
             .names
             .iter()
             .filter(|name| !refused(need.namespace, name))
-            .filter(|name| in_flight != Some((need.slot, need.namespace, name)))
-            .take(take);
+            .filter(|name| {
+                !listed
+                    .iter()
+                    .any(|(_, namespace, listed)| *namespace == need.namespace && listed == *name)
+            })
+            .take(take)
+            .copied()
+            .collect();
         for name in names {
             if listed.len() == MAX_NAMES {
                 return listed;
@@ -1347,9 +1355,11 @@ mod tests {
             let all: &[&'static str] = &["rs-a", "rs-b", "rs-c", "rs-d", "rs-e"];
             all.iter().copied().skip(i).take(n).collect()
         };
-        let need = |slot, awaiting, names| Need {
+        // Each check in a namespace of its own, so that no two share a name.
+        let spaces: Vec<String> = (0..20).map(|slot| format!("ns-{slot}")).collect();
+        let need = |slot: usize, awaiting, names| Need {
             slot,
-            namespace: NS,
+            namespace: &spaces[slot],
             awaiting,
             names,
         };
@@ -1392,7 +1402,7 @@ mod tests {
             ])
         );
         // The name in flight is first, counted, and not listed again; a refused name never is.
-        let flying = list(&needs, Some(2), Some((5, NS, "rs-a")));
+        let flying = list(&needs, Some(2), Some((5, &spaces[5], "rs-a")));
         assert_eq!(
             slots(&flying),
             pairs(&[
@@ -1412,6 +1422,23 @@ mod tests {
         let listed = list(&many, Some(9), None);
         assert_eq!(listed.len(), MAX_NAMES);
         assert_eq!((listed[0].0, listed[15].0), (10, 5));
+        // Two checks that need the same ReplicaSet: it is listed once, for the first in the
+        // order, and the other takes its next name; in flight, neither lists it again.
+        let shared = |slot| Need {
+            slot,
+            namespace: NS,
+            awaiting: false,
+            names: vec!["rs-a", "rs-b"],
+        };
+        let two = [shared(1), shared(3)];
+        assert_eq!(
+            slots(&list(&two, None, None)),
+            pairs(&[(1, "rs-a"), (3, "rs-b")])
+        );
+        assert_eq!(
+            slots(&list(&two, Some(1), Some((1, NS, "rs-a")))),
+            pairs(&[(1, "rs-a"), (3, "rs-b")])
+        );
     }
 
     #[test]
