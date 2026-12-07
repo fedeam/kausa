@@ -363,6 +363,26 @@ bar8() {
   job_phase job2
   phase_report job2 | tee -a "$RUN/summary.txt"
   save_log "$pod" "$RUN/kausa-2.log"
+  # The process of restart 1 sweeps again an hour after its start. When that sweep comes
+  # before restart 2, it is the one that brings 1,000 Incidents back to 500, and restart 2's
+  # finds none to delete: its last 'incidents swept' line, with its seconds from the start.
+  python3 -c '
+import json, sys
+last = None
+for line in open(sys.argv[1]):
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        continue
+    if isinstance(entry, dict) and entry.get("msg") == "incidents swept":
+        last = entry
+if last:
+    print(last.get("ts", ""), last.get("deleted_by_cap", ""), last.get("deleted_by_age", ""))
+' "$RUN/kausa-2.log" | while read -r ts cap age; do
+    echo "restart 1 process, its last sweep before restart 2: deleted_by_cap=$cap" \
+      "deleted_by_age=$age" \
+      "s_from_started=$(seconds_between "$(log_time "$RUN/kausa-2.log" started)" "$ts")"
+  done | tee -a "$RUN/summary.txt"
   restart_kausa
   wait_swept 120 "$pod" "$RUN/kausa-3.log" || true
   sweep_report "$RUN/kausa-3.log" "restart 2 sweep" | tee -a "$RUN/summary.txt"
