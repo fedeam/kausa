@@ -7,7 +7,8 @@ Raspberry Pi 4 Model B (8 GB) with k3s v1.36.5, and bar 7 on a local k3s v1.32.0
 5 and 7 held as worded and bar 4 held for its burst, with its `get`s not counted; bar 1's memory
 held only under a reading of "run-to-run spread", and its `can-i` matrix differed from the
 previous release's by 0027's rule; bars 2 and 3 were **not shown**. This is the Pi half only:
-the kind half with 10,000 Pods, and bar 8, were not run.
+the kind half with 10,000 Pods, and bar 8, were not run here; [The Incident resource in
+kind](2026-12-07-incident-resource-in-kind.md) records them.
 
 ## What was run
 

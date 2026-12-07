@@ -145,7 +145,9 @@ checks](how-to/develop.md).
   withheld, measured](research/2026-11-05-destructive-commands-measured.md); [The fact statement
   prototype, measured](research/2026-11-20-fact-statement-prototype.md); [The Incident resource on
   Raspberry Pi](research/2026-11-30-incident-resource-on-raspberry-pi.md): 0028's bars on three
-  Raspberry Pi 4 and the oldest k3s; [Slack and Telegram for
+  Raspberry Pi 4 and the oldest k3s; [The Incident resource in
+  kind](research/2026-12-07-incident-resource-in-kind.md): 0028's bars in kind, with 10,000 Pods
+  and the table at 500; [Slack and Telegram for
   notifications](research/2026-10-28-slack-and-telegram-for-notifications.md).
 - [ARCHITECTURE.md](../ARCHITECTURE.md): the map of the code, its invariants and the path of each
   kind of change.
