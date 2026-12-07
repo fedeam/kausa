@@ -739,44 +739,115 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn the_watch_of_remediations_takes_nothing_while_a_create_waits_for_its_answer() {
-        // The server says when the create arrived, and holds its answer until the test releases
-        // it; it keeps a request only once it answered.
+    /// How long a test of the create's mark waits for a step before it fails.
+    const STEP: Duration = Duration::from_secs(10);
+
+    /// A fake API server that says when a request arrived and holds its answer, `answer()`, until
+    /// the test releases it (or drops the release); it keeps a request only once it answered.
+    fn holding_server(
+        answer: fn() -> Answer,
+    ) -> (
+        String,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
         let (arrived, request) = std::sync::mpsc::channel::<()>();
         let (release, held) = std::sync::mpsc::channel::<()>();
         let held = Mutex::new(held);
         let (url, _) = api_server(move |_| {
             let _ = arrived.send(());
             let _ = held.lock().expect("the hold").recv();
-            created()
+            answer()
         });
+        (url, request, release)
+    }
+
+    /// Until the server has the create, within `STEP`.
+    async fn arrival(request: &std::sync::mpsc::Receiver<()>) {
+        let waiting = async {
+            while request.try_recv().is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(STEP, waiting)
+            .await
+            .expect("the create reached the server");
+    }
+
+    /// The watch's next item while the create waits: none within 200 ms.
+    async fn none_yet<S: futures::Stream<Item = &'static str> + Unpin>(
+        watches: &mut S,
+        incidents: &Incidents<'_>,
+    ) {
+        let early = tokio::time::timeout(
+            Duration::from_millis(200),
+            remediations::next(watches, incidents),
+        )
+        .await;
+        assert!(early.is_err(), "taken while the create waits: {early:?}");
+    }
+
+    /// The watch's next item once the create ended, within `STEP`.
+    async fn taken<S: futures::Stream<Item = &'static str> + Unpin>(
+        watches: &mut S,
+        incidents: &Incidents<'_>,
+    ) -> Option<&'static str> {
+        tokio::time::timeout(STEP, remediations::next(watches, incidents))
+            .await
+            .expect("taken once the create ended")
+    }
+
+    #[test]
+    fn the_watch_of_remediations_takes_nothing_while_a_create_waits_for_its_answer() {
+        // A create answered, and one that failed: either way the record waits, then is taken.
+        for (answer, entries) in [(created as fn() -> Answer, 1), (|| failure(500), 0)] {
+            let (url, request, release) = holding_server(answer);
+            let lookup = Revisions::of(UID_RS, 7);
+            let rt = runtime();
+            let incidents = rt.block_on(async { started(&url) });
+            let (fact, term) = (sample_fact(), Term::unbounded());
+            // A watch with one record ready from the start.
+            let mut watches = futures::stream::iter(["a record"]);
+            rt.block_on(async {
+                let creating = incidents.create(&fact, &lookup, &term);
+                let reading = async {
+                    arrival(&request).await;
+                    none_yet(&mut watches, &incidents).await;
+                    release.send(()).expect("the server");
+                    assert_eq!(taken(&mut watches, &incidents).await, Some("a record"));
+                    assert_eq!(
+                        incidents.table().len(),
+                        entries,
+                        "the entry, before the record"
+                    );
+                };
+                let (created, ()) = futures::join!(creating, reading);
+                created.expect("a log");
+            });
+            assert!(!incidents.creating.get());
+        }
+    }
+
+    #[test]
+    fn a_create_dropped_while_it_waits_lets_the_watch_of_remediations_go_on() {
+        let (url, request, _release) = holding_server(created);
         let lookup = Revisions::of(UID_RS, 7);
         let rt = runtime();
         let incidents = rt.block_on(async { started(&url) });
         let (fact, term) = (sample_fact(), Term::unbounded());
-        // A watch with one record ready from the start.
         let mut watches = futures::stream::iter(["a record"]);
         rt.block_on(async {
-            let creating = incidents.create(&fact, &lookup, &term);
-            let reading = async {
-                while request.try_recv().is_err() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                let early = tokio::time::timeout(
-                    Duration::from_millis(200),
-                    remediations::next(&mut watches, &incidents),
-                )
-                .await;
-                assert!(early.is_err(), "taken while the create waits: {early:?}");
-                release.send(()).expect("the server");
-                let item = remediations::next(&mut watches, &incidents).await;
-                assert_eq!(item, Some("a record"));
-                assert_eq!(incidents.table().len(), 1, "the entry, before the record");
-            };
-            let (created, ()) = futures::join!(creating, reading);
-            created.expect("a log");
+            let mut creating = Box::pin(incidents.create(&fact, &lookup, &term));
+            tokio::select! {
+                _ = &mut creating => panic!("the create was answered"),
+                () = arrival(&request) => {}
+            }
+            none_yet(&mut watches, &incidents).await;
+            drop(creating);
+            assert_eq!(taken(&mut watches, &incidents).await, Some("a record"));
         });
+        assert!(!incidents.creating.get());
+        assert_eq!(incidents.table().len(), 0);
     }
 
     #[test]
