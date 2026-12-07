@@ -285,3 +285,7 @@ accepted; until then the text above holds.
 
 Update 2026-12-07: [0028](0028-incident-resource-and-remediation-report.md) was accepted on
 2026-12-07; its update of 2026-11-24 above takes effect.
+
+Update 2026-12-07: 0029, still proposed, now has end messages leave after `remediation` messages
+by class rank (`take_low`, `src/notify.rs:886-917`), not in arrival order with them; the sentence
+above about arrival order no longer describes 0029.
