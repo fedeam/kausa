@@ -3057,13 +3057,16 @@ mod tests {
         )
     }
 
+    /// Items, each with the time of the check that returned it.
+    type Timed<T> = Vec<(i64, T)>;
+
     /// Runs a check every 5 seconds from `from` to `to`, both included, with what `seen` gives at
     /// each time, and returns the incidents and the closings, each with the time of its check.
     fn ticks(
         tracker: &mut Tracker,
         (from, to): (i64, i64),
         seen: impl Fn(i64) -> Seen,
-    ) -> (Vec<(i64, Incident)>, Vec<(i64, Closing)>) {
+    ) -> (Timed<Incident>, Timed<Closing>) {
         let (mut incidents, mut closings) = (Vec::new(), Vec::new());
         for at in (from..=to).step_by(5) {
             let seen = seen(at);
