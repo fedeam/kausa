@@ -1116,6 +1116,9 @@ async fn lead<C: Cluster>(
     // the explanation slot, so a fact waits for it no longer than for a write (invariant 6).
     let mut incident_sweeping: Option<Notifying<'_>> = None;
     let mut last_incident_sweep: Option<Instant> = None;
+    // The forced reads of the outcome checks, only with the end report
+    // (docs/adr/0029-incident-end-report.md, point 2): nothing is listed otherwise.
+    let mut read_slot = ReadSlot::new();
     // kurita's Remediations, only with `--report-remediations`: a watch of this term that no
     // readiness waits for and no watch counter counts
     // (docs/adr/0028-incident-resource-and-remediation-report.md, point 7).
@@ -1259,6 +1262,9 @@ async fn lead<C: Cluster>(
         if low_report && let Some(outbox) = outbox {
             count_low(outbox, metrics);
         }
+        // The read slot, beside the fact slot: the run loop never waits for a revision
+        // (docs/adr/0029-incident-end-report.md, point 2).
+        read_slot.start(&lookup, tokio::time::Instant::now());
         tokio::select! {
             result = async { running.as_mut().expect("guarded by the condition").await },
                 if running.is_some() => {
@@ -1289,6 +1295,7 @@ async fn lead<C: Cluster>(
                 // A failed call is only logged and counted; the error is kausa's own log.
                 result?;
             }
+            () = read_slot.wait(), if read_slot.waits() => {}
             item = pods.next() => match item {
                 Some((watch, Some(Ok(event)))) => {
                     let listed = matches!(event, watcher::Event::InitDone);
@@ -1427,15 +1434,24 @@ async fn lead<C: Cluster>(
                 // Without the end report, the closings are dropped here.
                 if let Some(incidents) = end_report {
                     close(&state, &closings, incidents, outbox, now)?;
-                    // The checks look after the tick's closings, at what the tick left.
+                    // The checks look after the tick's closings, at what the tick left, and then
+                    // list what the read slot reads next.
                     if incidents.checking() {
+                        let by_owner = state.by_owner();
                         let ended = incidents.tick_checks(
-                            &state.by_owner(),
+                            &by_owner,
                             &CacheReads(&lookup),
                             |namespace| state.drops.covering(Kind::Pods, namespace),
                             Instant::now(),
                         );
                         report_outcomes(incidents, ended, outbox, now)?;
+                        let listed = incidents.listed(
+                            &by_owner,
+                            &CacheReads(&lookup),
+                            read_slot.last(),
+                            read_slot.in_flight(),
+                        );
+                        read_slot.list(listed);
                     }
                 }
                 let records = [state.pods.len(), state.events.len(), state.deployments.len()];
@@ -2388,6 +2404,106 @@ type Explaining<'a> = Pin<Box<dyn Future<Output = io::Result<Next>> + 'a>>;
 /// What holds the notification slot: the delivery of one notification, with its retry and the
 /// least interval before the next.
 type Notifying<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + 'a>>;
+
+/// The least time between the starts of two `get`s of the read slot: 5 / 16 seconds, so at most 16
+/// in any half-open 5 seconds (docs/adr/0029-incident-end-report.md, point 2).
+const READ_SPACING: Duration = Duration::from_micros(312_500);
+
+/// A name of the read slot: the table slot of its check, the namespace and the ReplicaSet's name.
+type Listed = (usize, String, String);
+
+/// The read slot of docs/adr/0029-incident-end-report.md, point 2: the forced reads of the
+/// ReplicaSets that the pending `rollout-undo` checks need, one `get` in flight at a time, in a
+/// future polled as one more branch of the run loop's `select!`, so that the run loop, and the
+/// fact slot beside it, never wait for one. It holds the tick's list, the read in flight, the
+/// start of the last `get`, and the table slot of the check whose read ended last, where the next
+/// list starts.
+///
+/// What bounds the memory of its reads: one `get` in flight, of a ReplicaSet's metadata only
+/// (`get_metadata`), within `OWNER_LOOKUP_TIMEOUT`. `run.rs` spawns no task, so this slot, the fact
+/// slot's read and `on_pod`'s lookup are served by one task, each with at most one `get` in flight,
+/// and an answer is decoded and consumed with no `await` in between, so at most one parse is alive
+/// at a time beside the bodies in transit. What that peak is with a ReplicaSet of about 1.5 MiB of
+/// metadata read by the three at once is measured, not claimed here.
+struct ReadSlot<'a> {
+    /// The names the last tick listed, the one in flight excluded, at most `outcome::MAX_NAMES`.
+    listed: VecDeque<Listed>,
+    in_flight: Option<Listed>,
+    reading: Option<Pin<Box<dyn Future<Output = ()> + 'a>>>,
+    /// When the last `get` started.
+    started: Option<tokio::time::Instant>,
+    /// The table slot of the check whose read ended last, answered, failed or timed out.
+    last: Option<usize>,
+}
+
+impl<'a> ReadSlot<'a> {
+    fn new() -> Self {
+        Self {
+            listed: VecDeque::new(),
+            in_flight: None,
+            reading: None,
+            started: None,
+            last: None,
+        }
+    }
+
+    /// The tick's list, which replaces the last one.
+    fn list(&mut self, listed: Vec<Listed>) {
+        self.listed = listed.into();
+    }
+
+    fn last(&self) -> Option<usize> {
+        self.last
+    }
+
+    fn in_flight(&self) -> Option<(usize, &str, &str)> {
+        self.in_flight
+            .as_ref()
+            .map(|(slot, namespace, name)| (*slot, namespace.as_str(), name.as_str()))
+    }
+
+    /// Starts the forced read of the next listed name, if none is in flight and the last started
+    /// `READ_SPACING` or more before `now`.
+    fn start<L: OwnerLookup>(&mut self, lookup: &'a L, now: tokio::time::Instant) {
+        if self.reading.is_some()
+            || self
+                .started
+                .is_some_and(|started| now < started + READ_SPACING)
+        {
+            return;
+        }
+        let Some((slot, namespace, name)) = self.listed.pop_front() else {
+            return;
+        };
+        self.started = Some(now);
+        self.in_flight = Some((slot, namespace.clone(), name.clone()));
+        self.reading = Some(Box::pin(async move {
+            lookup.force_replica_set(&namespace, &name).await;
+        }));
+    }
+
+    /// Whether the run loop has something to wait for here: a read in flight, or a name listed.
+    fn waits(&self) -> bool {
+        self.reading.is_some() || !self.listed.is_empty()
+    }
+
+    /// The end of the read in flight, or, with none, the time the next may start. Cancel-safe:
+    /// the read lives in the slot, and its end is taken in the same poll that sees it.
+    async fn wait(&mut self) {
+        match self.reading.as_mut() {
+            Some(reading) => {
+                reading.await;
+                self.reading = None;
+                self.last = self.in_flight.take().map(|(slot, _, _)| slot);
+            }
+            None => {
+                if let Some(started) = self.started {
+                    tokio::time::sleep_until(started + READ_SPACING).await;
+                }
+            }
+        }
+    }
+}
 
 /// What takes the free explanation slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8992,6 +9108,290 @@ mod tests {
                 reports_remediations(Some(&reporter), outbox),
                 remediations && webhook
             );
+        }
+    }
+
+    /// A lookup whose forced reads each hold for the next of `holds` (`None`: no answer ever;
+    /// none left: no wait), and then fill the entry of their name with the ReplicaSet of
+    /// `incidents::tests::web_pod` and revision 1, fresh from then on.
+    #[derive(Default)]
+    struct HeldReads {
+        holds: RefCell<VecDeque<Option<Duration>>>,
+        starts: RefCell<Vec<tokio::time::Instant>>,
+        ends: RefCell<Vec<tokio::time::Instant>>,
+        filled: RefCell<HashMap<(String, String), Instant>>,
+    }
+
+    impl HeldReads {
+        fn holding(holds: &[Option<Duration>]) -> Self {
+            Self {
+                holds: RefCell::new(holds.iter().copied().collect()),
+                ..Self::default()
+            }
+        }
+    }
+
+    impl OwnerLookup for HeldReads {
+        async fn controller_of(
+            &self,
+            _hop: Hop,
+            namespace: &str,
+            name: &str,
+        ) -> Result<Option<OwnerRef>, String> {
+            Err(format!("unexpected owner lookup of {namespace}/{name}"))
+        }
+
+        fn read(&self, namespace: &str, name: &str) -> Option<crate::outcome::Read> {
+            let filled = self.filled.borrow();
+            let at = filled.get(&(namespace.to_owned(), name.to_owned()))?;
+            let uid = Uid::parse("00000000-0000-4000-8000-000000000004").expect("a UID");
+            Some(crate::outcome::Read {
+                filled_at: *at,
+                fresh: true,
+                answer: Ok(Some((uid, 1))),
+            })
+        }
+
+        async fn force_replica_set(&self, namespace: &str, name: &str) {
+            self.starts.borrow_mut().push(tokio::time::Instant::now());
+            let hold = self.holds.borrow_mut().pop_front();
+            match hold {
+                Some(Some(hold)) => tokio::time::sleep(hold).await,
+                Some(None) => std::future::pending::<()>().await,
+                None => {}
+            }
+            let now = tokio::time::Instant::now();
+            self.ends.borrow_mut().push(now);
+            self.filled
+                .borrow_mut()
+                .insert((namespace.to_owned(), name.to_owned()), now.into_std());
+        }
+    }
+
+    /// What `serve_reads` saw: the facts written, and each check's verdict with when it came.
+    struct ServedReads {
+        facts: usize,
+        verdicts: Vec<(table::Slot, Verdict, Duration)>,
+    }
+
+    /// Runs `slot` for `run_for` as `lead` runs its read slot: started before each `select!`,
+    /// polled as one of its branches, beside a fact slot whose writes take 100 ms each and a tick
+    /// of 1 second at which, with `incidents`, the checks tick and then list the slot's names.
+    /// The checks read the paused clock.
+    async fn serve_reads<'a, L: OwnerLookup>(
+        slot: &mut ReadSlot<'a>,
+        lookup: &'a L,
+        incidents: Option<&Incidents<'_>>,
+        pods: &ByOwner<'_>,
+        run_for: Duration,
+    ) -> ServedReads {
+        let start = tokio::time::Instant::now();
+        let end = tokio::time::sleep(run_for);
+        let mut end = pin!(end);
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        let mut writing: Option<Pin<Box<tokio::time::Sleep>>> = None;
+        let mut served = ServedReads {
+            facts: 0,
+            verdicts: Vec::new(),
+        };
+        loop {
+            if writing.is_none() {
+                writing = Some(Box::pin(tokio::time::sleep(Duration::from_millis(100))));
+            }
+            slot.start(lookup, tokio::time::Instant::now());
+            tokio::select! {
+                () = &mut end => return served,
+                () = async { writing.as_mut().expect("armed").await } => {
+                    writing = None;
+                    served.facts += 1;
+                }
+                () = slot.wait(), if slot.waits() => {}
+                _ = ticker.tick() => {
+                    if let Some(incidents) = incidents
+                        && incidents.checking()
+                    {
+                        let now = tokio::time::Instant::now();
+                        let ended = incidents.tick_checks(
+                            pods,
+                            &CacheReads(lookup),
+                            |_| None,
+                            now.into_std(),
+                        );
+                        served
+                            .verdicts
+                            .extend(ended.into_iter().map(|(s, v)| (s, v, now - start)));
+                        let listed = incidents.listed(
+                            pods,
+                            &CacheReads(lookup),
+                            slot.last(),
+                            slot.in_flight(),
+                        );
+                        slot.list(listed);
+                    }
+                }
+            }
+        }
+    }
+
+    fn paused() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("a runtime")
+    }
+
+    fn names(slots: std::ops::Range<usize>) -> Vec<Listed> {
+        slots
+            .map(|slot| (slot, "shop".to_owned(), format!("web-{slot}")))
+            .collect()
+    }
+
+    /// Asserts that each start is `READ_SPACING` or more after the one before it.
+    fn assert_spaced(starts: &[tokio::time::Instant]) {
+        for pair in starts.windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!(gap >= READ_SPACING, "{gap:?}");
+        }
+    }
+
+    #[test]
+    fn the_read_slot_starts_its_gets_at_least_312_5_ms_apart_also_after_the_loop_was_held() {
+        paused().block_on(async {
+            let lookup = HeldReads::default();
+            let mut slot = ReadSlot::new();
+            // With nothing listed, as without the end report, it waits for nothing and starts
+            // nothing.
+            slot.start(&lookup, tokio::time::Instant::now());
+            assert!(!slot.waits());
+            assert!(lookup.starts.borrow().is_empty());
+            slot.list(names(0..5));
+            let pods = ByOwner::default();
+            // Answers come at once: each start waits for the spacing, and no longer.
+            serve_reads(&mut slot, &lookup, None, &pods, Duration::from_secs(3)).await;
+            let starts = lookup.starts.borrow().clone();
+            assert_eq!(starts.len(), 5);
+            assert_spaced(&starts);
+            for pair in starts.windows(2) {
+                assert!(pair[1] - pair[0] < READ_SPACING + Duration::from_millis(2));
+            }
+            assert_eq!(slot.last(), Some(4));
+            // Within the spacing, the next start is refused, even with the slot free.
+            slot.list(names(5..8));
+            let now = tokio::time::Instant::now();
+            slot.start(&lookup, now);
+            slot.wait().await;
+            assert_eq!(lookup.starts.borrow().len(), 6);
+            slot.start(&lookup, now + READ_SPACING - Duration::from_millis(1));
+            assert_eq!(slot.in_flight(), None);
+            // The run loop held for 3 seconds, polling nothing: the next start comes when it is
+            // polled again, and the one after it the spacing later, not in a burst.
+            tokio::time::advance(Duration::from_secs(3)).await;
+            let held_until = tokio::time::Instant::now();
+            serve_reads(&mut slot, &lookup, None, &pods, Duration::from_secs(2)).await;
+            let starts = lookup.starts.borrow().clone();
+            assert_eq!(starts.len(), 8);
+            assert_spaced(&starts);
+            assert!(starts[6] - held_until < Duration::from_millis(2));
+            assert_eq!(slot.last(), Some(7));
+            assert!(!slot.waits());
+        });
+    }
+
+    #[test]
+    fn answers_held_2_3_and_4_seconds_hold_the_read_slot_and_never_the_fact_slot() {
+        paused().block_on(async {
+            let second = Duration::from_secs(1);
+            let lookup =
+                HeldReads::holding(&[Some(2 * second), Some(3 * second), Some(4 * second)]);
+            let mut slot = ReadSlot::new();
+            slot.list(names(0..3));
+            let pods = ByOwner::default();
+            let start = tokio::time::Instant::now();
+            let served = serve_reads(&mut slot, &lookup, None, &pods, 12 * second).await;
+            let at = |instants: &[tokio::time::Instant]| -> Vec<Duration> {
+                instants.iter().map(|i| *i - start).collect()
+            };
+            // One `get` at a time: each starts when the one before ends, past the spacing.
+            assert_eq!(at(&lookup.starts.borrow()), [0, 2, 5].map(|s| s * second));
+            assert_eq!(at(&lookup.ends.borrow()), [2, 5, 9].map(|s| s * second));
+            assert_eq!(slot.last(), Some(2));
+            // The fact slot wrote one fact every 100 ms all along (invariant 6).
+            assert!(served.facts >= 119, "{}", served.facts);
+        });
+    }
+
+    #[test]
+    fn a_get_unanswered_past_5_seconds_ends_failed_at_the_lookup_timeout() {
+        use crate::incidents::tests::{Answer, api_server, client};
+        let (url, _requests) = api_server(|_| Answer::Hang);
+        paused().block_on(async {
+            let options = Options {
+                incidents: Some(INCIDENTS),
+                ..watching(&[], false)
+            };
+            let lookup = KubeCluster::new(client(&url), &options).lookup();
+            let mut slot = ReadSlot::new();
+            slot.list(vec![(3, "shop".to_owned(), "web-7d4b9c6f5".to_owned())]);
+            let pods = ByOwner::default();
+            let before = OWNER_LOOKUP_TIMEOUT - Duration::from_millis(100);
+            let served = serve_reads(&mut slot, &lookup, None, &pods, before).await;
+            assert_eq!(slot.in_flight(), Some((3, "shop", "web-7d4b9c6f5")));
+            assert!(served.facts >= 48, "{}", served.facts);
+            serve_reads(&mut slot, &lookup, None, &pods, Duration::from_millis(200)).await;
+            // Ended at the timeout, a failure, which fills the entry the check reads.
+            assert_eq!((slot.in_flight(), slot.last()), (None, Some(3)));
+            let read = lookup.read("shop", "web-7d4b9c6f5").expect("an entry");
+            assert_eq!(read.answer, Err(()));
+        });
+    }
+
+    #[test]
+    fn a_baseline_not_taken_900_seconds_after_acceptance_ends_not_checkable() {
+        use crate::detect::Detection::CrashLoop;
+        use crate::incidents::tests::{accepted, client, metrics, web_pod};
+        use crate::remediation::Action::RolloutUndo;
+        let checking = crate::incidents::Settings {
+            report_remediations: true,
+            report_end: true,
+            ..INCIDENTS
+        };
+        let (pod, top) = web_pod();
+        let pods = ByOwner::new([(&pod, &top)]);
+        // A `get` that never answers: read once, never again, and `not-checkable` at 900 s.
+        // One answered in 2 seconds: the baseline completes, and nothing ends at 900 s.
+        for (hold, verdict) in [
+            (None, Some(Verdict::NotCheckable)),
+            (Some(Duration::from_secs(2)), None),
+        ] {
+            paused().block_on(async {
+                let incidents = Incidents::new(client("http://192.0.2.1"), checking, metrics());
+                incidents.table_mut().begin_term();
+                let (undo, _) = accepted(&incidents, 0, CrashLoop, RolloutUndo);
+                let t0 = tokio::time::Instant::now();
+                assert_eq!(incidents.start_checks(&pods, t0.into_std()), []);
+                let lookup = HeldReads::holding(&[hold]);
+                let mut slot = ReadSlot::new();
+                let run_for = crate::outcome::BASELINE_DEADLINE + Duration::from_secs(5);
+                let served =
+                    serve_reads(&mut slot, &lookup, Some(&incidents), &pods, run_for).await;
+                assert_eq!(lookup.starts.borrow().len(), 1);
+                match verdict {
+                    Some(verdict) => {
+                        let [(slot, ended, at)] = served.verdicts[..] else {
+                            panic!("{:?}", served.verdicts);
+                        };
+                        assert_eq!((slot, ended), (undo, verdict));
+                        let deadline = crate::outcome::BASELINE_DEADLINE;
+                        assert!(at >= deadline && at < deadline + Duration::from_secs(1));
+                        assert!(!incidents.checking());
+                    }
+                    None => {
+                        assert!(served.verdicts.is_empty(), "{:?}", served.verdicts);
+                        assert!(incidents.checking());
+                    }
+                }
+            });
         }
     }
 }

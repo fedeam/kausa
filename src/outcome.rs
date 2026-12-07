@@ -46,10 +46,6 @@ pub(crate) const DECIDED_WITHIN: Duration = Duration::from_secs(600);
 /// The most ReplicaSets, and so revisions, a `rollout-undo` baseline holds.
 pub(crate) const MAX_REPLICASETS: usize = 4;
 /// The most ReplicaSet names a tick lists for the read slot, the one in flight included.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the read slot is not yet in the run loop")
-)]
 pub(crate) const MAX_NAMES: usize = 16;
 
 /// The window `W` of `minutes`, if `minutes` is within `WINDOW_MINUTES`.
@@ -350,10 +346,6 @@ impl Check {
     /// awaiting its baseline, each of its names whose entry was not filled after its acceptance;
     /// for another, each whose entry is not fresh. `None` when it needs no read, and for the other
     /// actions, which read nothing.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the read slot is not yet in the run loop")
-    )]
     pub(crate) fn need<'a>(
         &self,
         slot: usize,
@@ -576,10 +568,6 @@ fn every(
 /// baseline needs each of its names not yet filled after its acceptance; another, each whose entry
 /// is not fresh.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the read slot is not yet in the run loop")
-)]
 pub(crate) struct Need<'a> {
     pub(crate) slot: usize,
     pub(crate) namespace: &'a str,
@@ -594,10 +582,6 @@ pub(crate) struct Need<'a> {
 /// awaits its baseline, at the one after it otherwise. A name the owner lookup refuses is never
 /// listed, and a name already listed, in flight or for another check, is not listed again, so
 /// each is read once per round.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the read slot is not yet in the run loop")
-)]
 pub(crate) fn list<'a>(
     needs: &[Need<'a>],
     last: Option<usize>,

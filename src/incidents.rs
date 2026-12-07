@@ -358,7 +358,6 @@ impl<'a> Incidents<'a> {
     /// The names the read slot reads next, each with the table slot of its check, as
     /// `outcome::list` gives them for the pending checks: `last` is the slot of the check whose
     /// read ended last, and `in_flight` the read not ended, which is not listed again.
-    #[expect(dead_code, reason = "the read slot is not yet in the run loop")]
     pub(crate) fn listed(
         &self,
         pods: &ByOwner<'_>,
@@ -1193,7 +1192,7 @@ pub(crate) mod tests {
 
     /// A running Pod of the example entry's Deployment, of the ReplicaSet `web-7d4b9c6f5`, with
     /// its top-level owner.
-    fn web_pod() -> (crate::record::PodRecord, OwnerRef) {
+    pub(crate) fn web_pod() -> (crate::record::PodRecord, OwnerRef) {
         let owner = |kind: &str, name: &str, uid: &str| OwnerRef {
             api_version: "apps/v1".into(),
             kind: kind.into(),
@@ -1216,7 +1215,7 @@ pub(crate) mod tests {
 
     /// Puts the example entry of `detection` in the table, at `index`, with a record accepted for
     /// `action`: its slot and its UID.
-    fn accepted(
+    pub(crate) fn accepted(
         incidents: &Incidents,
         index: usize,
         detection: crate::detect::Detection,

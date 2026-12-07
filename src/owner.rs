@@ -109,7 +109,6 @@ pub(crate) trait OwnerLookup {
     /// The read slot's forced read of the ReplicaSet `name` in `namespace`: the same `get` as
     /// `replica_set`, refused by the same rule, made even when the entry is fresh, whose answer,
     /// a failure included, fills the entry. A lookup that keeps no revision makes none.
-    #[expect(dead_code, reason = "the read slot is not yet in the run loop")]
     fn force_replica_set(&self, _namespace: &str, _name: &str) -> impl Future<Output = ()> {
         std::future::ready(())
     }
