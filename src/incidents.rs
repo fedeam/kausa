@@ -7,8 +7,9 @@
 //! Only with `--incidents`, which sets `Options.incidents`; its counts are the
 //! `kausa_incident*` counters of `metrics.rs`, which only then have a series.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use futures::AsyncReadExt;
@@ -93,8 +94,8 @@ fn resource() -> ApiResource {
 
 /// The Incidents of one process: its client, the table of the Incidents it created, the hour
 /// marks of the `incident refused` line, what the watch of Remediations keeps with
-/// `--report-remediations` and the metrics it counts in. None of it is ever borrowed across an
-/// `await`.
+/// `--report-remediations`, whether a create waits for its answer and the metrics it counts in.
+/// None of it is ever borrowed across an `await`.
 pub struct Incidents<'a> {
     client: Client,
     resource: ApiResource,
@@ -103,7 +104,24 @@ pub struct Incidents<'a> {
     table: RefCell<Table>,
     limiter: RefCell<Limiter>,
     remediations: Option<remediations::State>,
+    /// Set from a create's request until its entry is in the table, or until it failed.
+    creating: Cell<bool>,
+    /// The watch of Remediations, waiting for that create to end.
+    waiting: Cell<Option<Waker>>,
     metrics: &'a Metrics,
+}
+
+/// The mark of a create that waits for its answer: dropped on every way out of the create, its
+/// cancellation included, it clears the mark and wakes the watch of Remediations.
+struct Creating<'b, 'a>(&'b Incidents<'a>);
+
+impl Drop for Creating<'_, '_> {
+    fn drop(&mut self) {
+        self.0.creating.set(false);
+        if let Some(waker) = self.0.waiting.take() {
+            waker.wake();
+        }
+    }
 }
 
 impl<'a> Incidents<'a> {
@@ -118,8 +136,20 @@ impl<'a> Incidents<'a> {
             remediations: settings
                 .report_remediations
                 .then(remediations::State::default),
+            creating: Cell::new(false),
+            waiting: Cell::new(None),
             metrics,
         }
+    }
+
+    /// Ready while no create waits for its answer; otherwise pending, and woken once that create
+    /// has inserted its entry or failed.
+    pub(crate) fn poll_no_create(&self, cx: &mut Context<'_>) -> Poll<()> {
+        if self.creating.get() {
+            self.waiting.set(Some(cx.waker().clone()));
+            return Poll::Pending;
+        }
+        Poll::Ready(())
     }
 
     /// The client of the Incidents, which the watch of Remediations shares.
@@ -187,6 +217,11 @@ impl<'a> Incidents<'a> {
         if !term.holds() {
             return self.write_failed(fact, "the term ended before the create".to_owned());
         }
+        // From the request until the entry is in the table, the watch of Remediations takes
+        // nothing: kurita may propose as soon as the server stored the Incident, before its answer
+        // reaches kausa, and that record must find the entry.
+        self.creating.set(true);
+        let _creating = Creating(self);
         let uid = match self.send(namespace, &checked.name, checked.spec).await {
             Ok(uid) => uid,
             Err(error) => return self.write_failed(fact, error),
@@ -702,6 +737,46 @@ pub(crate) mod tests {
             "regarding" => event_fact(),
             _ => rollout_fact(),
         }
+    }
+
+    #[test]
+    fn the_watch_of_remediations_takes_nothing_while_a_create_waits_for_its_answer() {
+        // The server says when the create arrived, and holds its answer until the test releases
+        // it; it keeps a request only once it answered.
+        let (arrived, request) = std::sync::mpsc::channel::<()>();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let (url, _) = api_server(move |_| {
+            let _ = arrived.send(());
+            let _ = held.lock().expect("the hold").recv();
+            created()
+        });
+        let lookup = Revisions::of(UID_RS, 7);
+        let rt = runtime();
+        let incidents = rt.block_on(async { started(&url) });
+        let (fact, term) = (sample_fact(), Term::unbounded());
+        // A watch with one record ready from the start.
+        let mut watches = futures::stream::iter(["a record"]);
+        rt.block_on(async {
+            let creating = incidents.create(&fact, &lookup, &term);
+            let reading = async {
+                while request.try_recv().is_err() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let early = tokio::time::timeout(
+                    Duration::from_millis(200),
+                    remediations::next(&mut watches, &incidents),
+                )
+                .await;
+                assert!(early.is_err(), "taken while the create waits: {early:?}");
+                release.send(()).expect("the server");
+                let item = remediations::next(&mut watches, &incidents).await;
+                assert_eq!(item, Some("a record"));
+                assert_eq!(incidents.table().len(), 1, "the entry, before the record");
+            };
+            let (created, ()) = futures::join!(creating, reading);
+            created.expect("a log");
+        });
     }
 
     #[test]

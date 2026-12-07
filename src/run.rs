@@ -1331,8 +1331,11 @@ async fn lead<C: Cluster>(
                 Some((watch, None)) => return Err(ended(Kind::Deployments, &watch)),
                 None => return Err(ended(Kind::Deployments, &None)),
             },
-            item = async { remediation_watch.as_mut().expect("guarded by the condition").next().await },
-                if remediation_watch.is_some() => match item {
+            item = async {
+                let watches = remediation_watch.as_mut().expect("guarded by the condition");
+                let incidents = reporter.and_then(|r| r.incidents).expect("the watch's Incidents");
+                remediations::next(watches, incidents).await
+            }, if remediation_watch.is_some() => match item {
                 Some((watch, Some(item))) => {
                     if let (Some(incidents), Some(outbox)) =
                         (reporter.and_then(|r| r.incidents), outbox)

@@ -23,6 +23,7 @@ use std::fmt;
 use std::io;
 use std::time::{Duration, Instant};
 
+use futures::{Stream, StreamExt};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::{
@@ -375,6 +376,21 @@ impl State {
     pub(crate) fn missing_lines(&self) -> u64 {
         self.missing_lines.get()
     }
+}
+
+/// The next item of `watches`, taken only while no create of `incidents` waits for its answer
+/// (`Incidents::poll_no_create`): the server stores an Incident before its answer reaches kausa,
+/// and kurita may propose for it in between; read then, its Remediation would find no entry and
+/// be ignored as `incident-unknown`. A create waits at most `WRITE_BOUND`, and the watch as long.
+/// Cancel-safe, as `StreamExt::next` is: an item is taken only when it is returned.
+pub(crate) fn next<S: Stream + Unpin>(
+    watches: &mut S,
+    incidents: &Incidents,
+) -> impl Future<Output = Option<S::Item>> {
+    futures::future::poll_fn(move |cx| {
+        std::task::ready!(incidents.poll_no_create(cx));
+        watches.poll_next_unpin(cx)
+    })
 }
 
 /// Handles one item of `watch`: a record listed or changed is checked, then queued, then marked;
