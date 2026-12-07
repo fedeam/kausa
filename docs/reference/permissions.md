@@ -21,10 +21,10 @@ Deployment past its progress deadline (`D014`) from a Deployment watch that is o
 add nothing for StatefulSets or DaemonSets](../adr/0018-stuck-rollouts.md); why a second replica
 needs a Lease: [0019. Offer an optional standby replica that takes over through a chart-created
 Lease, elected by kausa's own code](../adr/0019-high-availability.md); why kausa may create and
-delete its own Incidents, a decision still `proposed`: [0028. Publish each incident as an immutable
-Incident that only kausa writes, and report by webhook what kurita proposed for it, both off by
-default](../adr/0028-incident-resource-and-remediation-report.md), point 5, which also lets kausa
-`list` and `watch` kurita's Remediations with the report on. The kind test
+delete its own Incidents, a decision accepted on 2026-12-07: [0028. Publish each incident as an
+immutable Incident that only kausa writes, and report by webhook what kurita proposed for it, both
+off by default](../adr/0028-incident-resource-and-remediation-report.md), point 5, which also lets
+kausa `list` and `watch` kurita's Remediations with the report on. The kind test
 (`tests/e2e/run.sh`) checks the installed role against this table with `kubectl auth can-i`, both
 what it allows and a list of what it must refuse, in each scope; both scopes passed on 2026-10-28 on
 the maintainer's machine. Its cases for the `incidents` row, with incidents on and off, passed in

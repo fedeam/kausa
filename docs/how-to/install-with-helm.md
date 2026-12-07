@@ -356,9 +356,9 @@ namespace for each settled incident, with its facts and redacted samples, and de
 `incidents.days` days (1 by default, 1 to 30) ([Incident
 resource](../reference/incident-resource.md); [0028. Publish each incident as an immutable Incident
 that only kausa writes, and report by webhook what kurita proposed for it, both off by
-default](../adr/0028-incident-resource-and-remediation-report.md), `proposed`). Status as of
-2026-11-25: in `main` for the release after v0.6.3, not released, and its kind cases passed in both
-scopes in CI. To also post what kurita proposes for each Incident to your webhook, see [Report
+default](../adr/0028-incident-resource-and-remediation-report.md), accepted on 2026-12-07). Status
+as of 2026-11-25: in `main` for the release after v0.6.3, not released, and its kind cases passed in
+both scopes in CI. To also post what kurita proposes for each Incident to your webhook, see [Report
 kurita's remediations](send-notifications.md#report-kuritas-remediations).
 
 1. **Turn it on**, with or without an endpoint, and without `dryRun` (with `dryRun`, the chart

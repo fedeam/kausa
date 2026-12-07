@@ -16,7 +16,7 @@ bodies are checked by unit tests only. **Nothing has been posted to a real Slack
 Telegram chat with the `v2` texts yet**: a receiver is supported only once it has been tested with a
 real webhook. The `remediation` message comes from [0028. Publish each incident as an immutable
 Incident that only kausa writes, and report by webhook what kurita proposed for it, both off by
-default](../adr/0028-incident-resource-and-remediation-report.md), point 6, which is `proposed`
+default](../adr/0028-incident-resource-and-remediation-report.md), point 6, accepted on 2026-12-07
 (`src/remediation.rs` checks a Remediation, `src/remediations.rs` watches them); its bodies are
 checked by unit tests, and the kind cases that post one are written but have not run. How to turn
 it on: [Send notifications to Slack, Telegram or a webhook](../how-to/send-notifications.md).

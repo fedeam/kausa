@@ -216,7 +216,8 @@ checks](how-to/develop.md).
   release after v0.6.3 as the stage 1 of 0026: [0027. Report each settled incident as a fact
   statement in its own `Detected` Event and webhook message, with or without a model, and mark the
   model's text as a model's](adr/0027-fact-statement-for-the-detections.md).
-  Proposed on 2026-11-24, not accepted, with kurita's ADR 0008 as its other half: [0028. Publish
+  Proposed on 2026-11-24 and accepted on 2026-12-07, with kurita's ADR 0008 as its other half:
+  [0028. Publish
   each incident as an immutable Incident that only kausa writes, and report by webhook what kurita
   proposed for it, both off by default](adr/0028-incident-resource-and-remediation-report.md).
   Proposed on 2026-11-24, not accepted, after 0028: [0029. Report when kausa stopped seeing an

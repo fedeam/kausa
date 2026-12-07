@@ -41,11 +41,11 @@ fails](../adr/0020-check-the-endpoint.md)), checked by the renders; the kind tes
 test` in CI. In `main` for the release after v0.6.3 (status as of 2026-11-25), the `incidents`
 values, the Incident CustomResourceDefinition and its reader role ([0028. Publish each incident as
 an immutable Incident that only kausa writes, and report by webhook what kurita proposed for it,
-both off by default](../adr/0028-incident-resource-and-remediation-report.md), `proposed`), checked
-by the renders; the kind test's cases for them passed in both scopes in CI on 2026-11-25. With the
-defaults the chart renders byte for byte what it rendered before them, in each scope ([The
-Incidents](#the-incidents)). In the code as of 2026-11-28, not released and not yet run in kind,
-the value `incidents.reportRemediations` (0028's point 6), checked by the renders; with it
+both off by default](../adr/0028-incident-resource-and-remediation-report.md), accepted on
+2026-12-07), checked by the renders; the kind test's cases for them passed in both scopes in CI on
+2026-11-25. With the defaults the chart renders byte for byte what it rendered before them, in each
+scope ([The Incidents](#the-incidents)). In the code as of 2026-11-28, not released and not yet run
+in kind, the value `incidents.reportRemediations` (0028's point 6), checked by the renders; with it
 `false` or missing the chart renders byte for byte what it rendered before it.
 
 ## Objects

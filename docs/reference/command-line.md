@@ -38,7 +38,7 @@ model's](../adr/0027-fact-statement-for-the-detections.md)). In `main` for the r
 `--incidents` also keeps each settled incident's facts in an immutable Incident object in its
 namespace, with or without `--endpoint` ([0028. Publish each incident as an immutable Incident that
 only kausa writes, and report by webhook what kurita proposed for it, both off by
-default](../adr/0028-incident-resource-and-remediation-report.md), `proposed`; [Incident
+default](../adr/0028-incident-resource-and-remediation-report.md), accepted on 2026-12-07; [Incident
 resource](incident-resource.md)), and `--report-remediations` posts to the webhook what kurita
 proposed for them ([The `remediation`
 message](data-sent-in-notifications.md#the-remediation-message)).

@@ -414,7 +414,7 @@ and without any model:
   keeping the name, UID, version and creation time ([Incident
   resource](../reference/incident-resource.md), [0028. Publish each incident as an immutable
   Incident that only kausa writes, and report by webhook what kurita proposed for it, both off by
-  default](../adr/0028-incident-resource-and-remediation-report.md), `proposed`).
+  default](../adr/0028-incident-resource-and-remediation-report.md), accepted on 2026-12-07).
 
 ## Configuration and modes
 

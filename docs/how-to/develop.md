@@ -171,7 +171,7 @@ cargo install --locked cargo-deny@0.20.2 cargo-audit@0.22.2
    the repository](maintain.md), "Cut a release"); until it merges, the `upgrade` jobs warn that
    a newer release exists.
 
-   The measurements ADR 0028 asks before it is accepted use scripts in `tests/bench/` that are
+   The measurements ADR 0028 asked before it was accepted use scripts in `tests/bench/` that are
    not part of CI: [Measure the Incident resource and the remediation
    report](measure-incidents.md).
 
