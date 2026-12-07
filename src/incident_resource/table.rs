@@ -217,6 +217,14 @@ impl Entry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Slot(usize);
 
+impl Slot {
+    /// The slot's place in the table, from 0 to `CAPACITY` − 1: where its caller keeps what it
+    /// holds beside the entry.
+    pub(crate) fn index(self) -> usize {
+        self.0
+    }
+}
+
 /// The table was full: `CAPACITY` entries younger than `KEEP`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Full;
@@ -401,10 +409,6 @@ impl Table {
 
     /// Keeps `hash`, the keyed hash of the container the fact statement names, for the entry at
     /// `slot`, if the slot still holds the Incident of `uid`; whether it kept it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "--report-end comes with 0029's flags")
-    )]
     pub(crate) fn keep_container(&mut self, slot: Slot, uid: Uid, hash: u64) -> bool {
         self.end_mut(slot, uid).is_some_and(|end| {
             end.container = hash;
@@ -415,10 +419,6 @@ impl Table {
 
     /// The keyed hash of the container of the entry at `slot`, if the slot still holds the
     /// Incident of `uid` and its fact statement named one.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "--report-end comes with 0029's flags")
-    )]
     pub(crate) fn container(&self, slot: Slot, uid: Uid) -> Option<u64> {
         let entry = self.slots.get(slot.0)?.as_ref()?;
         let end = self.ends.get(slot.0)?;
@@ -453,10 +453,6 @@ impl Table {
 
     /// Takes the outcome of the entry at `slot`, if the slot still holds the Incident of `uid`, a
     /// record was accepted for it and its outcome was not taken before; whether it took it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "--report-end comes with 0029's flags")
-    )]
     pub(crate) fn take_outcome(&mut self, slot: Slot, uid: Uid) -> bool {
         match self.end_mut(slot, uid) {
             Some(end) if end.action.is_some() && end.flags & OUTCOME_TAKEN == 0 => {
@@ -470,9 +466,15 @@ impl Table {
     /// Ends the current term: says how many of its entries had their closing not yet taken, the
     /// closings lost (docs/adr/0029-incident-end-report.md, point 7), and starts another term, so
     /// that none of them is counted again or closed. A `D008` entry is not counted: the tracker
-    /// never closes it. 0 for a table that keeps no marks.
+    /// never closes it. The outcome of every accepted record is taken, so that no check of it
+    /// starts in a later term: a check lives in its term. 0 for a table that keeps no marks.
     pub(crate) fn end_term(&mut self) -> usize {
         let term = self.term;
+        for end in &mut self.ends {
+            if end.action.is_some() {
+                end.flags |= OUTCOME_TAKEN;
+            }
+        }
         let untaken = self
             .entries()
             .filter(|(slot, entry)| {
@@ -485,6 +487,28 @@ impl Table {
             .count();
         self.begin_term();
         untaken
+    }
+
+    /// The entries whose record was accepted and whose outcome was not taken, with what was
+    /// accepted: those whose check, if they have one, has not ended.
+    pub(crate) fn accepted_open(&self) -> impl Iterator<Item = (Slot, &Entry, Accepted)> {
+        self.entries().filter_map(|(slot, entry)| {
+            let end = self.ends.get(slot)?;
+            if end.flags & OUTCOME_TAKEN != 0 {
+                return None;
+            }
+            let accepted = Accepted {
+                action: end.action?,
+                proposed_at: end.proposed_at,
+            };
+            Some((Slot(slot), entry, accepted))
+        })
+    }
+
+    /// The entry at `index`, if the table holds one there.
+    pub(crate) fn at(&self, index: usize) -> Option<(Slot, &Entry)> {
+        let entry = self.slots.get(index)?.as_ref()?;
+        Some((Slot(index), entry))
     }
 
     /// How many entries the table holds.

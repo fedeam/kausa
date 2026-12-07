@@ -520,10 +520,6 @@ pub enum Low {
     /// That kausa stopped counting the signal of one of its Incidents.
     Closed(Box<crate::end::Closed>),
     /// Whether the change of an action kurita proposed for one of them was seen.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "queued with 0029's flags, not yet in the binary")
-    )]
     Outcome(Box<crate::end::Ended>),
 }
 

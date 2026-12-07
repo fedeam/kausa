@@ -13,13 +13,6 @@ mod budget;
 mod check;
 mod context;
 mod detect;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the end messages are built with 0029's flags, not yet in the binary"
-    )
-)]
 mod end;
 mod events;
 mod explain;
@@ -35,13 +28,6 @@ mod metrics;
 mod model;
 mod notification;
 mod notify;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the outcome check runs with 0029's flags, not yet in the binary"
-    )
-)]
 mod outcome;
 mod owner;
 mod prompt;
@@ -761,6 +747,7 @@ fn incident_settings(
         report_remediations,
         // No flag sets it yet (docs/adr/0029-incident-end-report.md, point 7).
         report_end: false,
+        outcome_window: crate::outcome::DEFAULT_WINDOW,
     })
 }
 
@@ -1044,6 +1031,7 @@ mod tests {
                 days: 1,
                 report_remediations: false,
                 report_end: false,
+                outcome_window: crate::outcome::DEFAULT_WINDOW,
             })
         );
         let twelve = Limits {
@@ -1057,6 +1045,7 @@ mod tests {
                 days: 30,
                 report_remediations: true,
                 report_end: false,
+                outcome_window: crate::outcome::DEFAULT_WINDOW,
             })
         );
     }

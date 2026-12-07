@@ -62,15 +62,16 @@ use crate::history::{self, History};
 use crate::incident::{
     Closing, EventView, Incident, PodView, Tracker, collect_signals, rollout_signals,
 };
-use crate::incident_resource::table::{Accepted, Refusal};
+use crate::incident_resource::table::{self, Accepted, Refusal};
 use crate::incidents::{self, Incidents};
 use crate::leader::pure::{TIMINGS, Timings};
 use crate::leader::{self, KubeLease, LEASE_ERROR_PERIOD, LeaseApi, LeaseErrors, Lost, Term};
 use crate::log;
 use crate::metrics::{self, Metrics};
 use crate::notify::{Low, LowOutcome, LowType, Notifier, Outbox, Outgoing};
+use crate::outcome::{ByOwner, Verdict};
 use crate::owner::{
-    Hop, OwnerLookup, REFUSED, bounded_name, is_dns_label, is_dns_subdomain, top_owner,
+    CacheReads, Hop, OwnerLookup, REFUSED, bounded_name, is_dns_label, is_dns_subdomain, top_owner,
 };
 use crate::prompt;
 use crate::record::{
@@ -1381,6 +1382,12 @@ async fn lead<C: Cluster>(
                     {
                         remediations::handle(&watch, item, incidents, outbox)?;
                     }
+                    // A check starts at its record's acceptance, from the Pods held then
+                    // (docs/adr/0029-incident-end-report.md, point 2).
+                    if let Some(incidents) = end_report {
+                        let ended = incidents.start_checks(&state.by_owner(), Instant::now());
+                        report_outcomes(incidents, ended, outbox, Timestamp::now())?;
+                    }
                 }
                 Some((_, None)) | None => {
                     return Err(RunError::Failure("the remediation watch ended".to_owned()));
@@ -1420,6 +1427,16 @@ async fn lead<C: Cluster>(
                 // Without the end report, the closings are dropped here.
                 if let Some(incidents) = end_report {
                     close(&state, &closings, incidents, outbox, now)?;
+                    // The checks look after the tick's closings, at what the tick left.
+                    if incidents.checking() {
+                        let ended = incidents.tick_checks(
+                            &state.by_owner(),
+                            &CacheReads(&lookup),
+                            |namespace| state.drops.covering(Kind::Pods, namespace),
+                            Instant::now(),
+                        );
+                        report_outcomes(incidents, ended, outbox, now)?;
+                    }
                 }
                 let records = [state.pods.len(), state.events.len(), state.deployments.len()];
                 show_held(metrics, options.rollouts, records, lookup.cached());
@@ -1758,6 +1775,37 @@ fn close(
         // Its message waits in the `End` class, behind every other.
         if let Some(outbox) = outbox {
             outbox.enqueue_low(Low::Closed(Box::new(closed)), tokio::time::Instant::now())?;
+        }
+    }
+    Ok(())
+}
+
+/// The checks that ended, with the end report and the remediation report
+/// (docs/adr/0029-incident-end-report.md, points 2, 3 and 6): each counted by its result, logged
+/// as `incident outcome` with the fields of its `outcome` message, and queued as that message with
+/// a webhook.
+fn report_outcomes(
+    incidents: &Incidents<'_>,
+    ended: Vec<(table::Slot, Verdict)>,
+    outbox: Option<&Outbox<'_>>,
+    now: Timestamp,
+) -> io::Result<()> {
+    for (slot, verdict) in ended {
+        // `None` only for a slot no longer holding its entry, which a check never outlives.
+        let Some(outcome) = incidents.ended(slot, verdict, now) else {
+            continue;
+        };
+        incidents.metrics().inc(
+            end::ENDS,
+            &[("kind", "outcome"), ("result", verdict.as_str())],
+        );
+        log::info(
+            "incident outcome",
+            crate::notification::outcome_json_body(&outcome, env!("CARGO_PKG_VERSION")),
+        )?;
+        // Its message waits in the `End` class, behind every other.
+        if let Some(outbox) = outbox {
+            outbox.enqueue_low(Low::Outcome(Box::new(outcome)), tokio::time::Instant::now())?;
         }
     }
     Ok(())
@@ -2319,6 +2367,11 @@ impl State {
         self.pods_in(namespace, &owner.uid)
     }
 
+    /// The Pods kausa holds, by top-level owner, for the outcome checks.
+    fn by_owner(&self) -> ByOwner<'_> {
+        ByOwner::new(self.pods.values().map(|(pod, top, _)| (pod, top)))
+    }
+
     /// The Pods kausa holds in `namespace` whose top-level owner has the UID `uid`.
     fn pods_in(&self, namespace: &str, uid: &str) -> usize {
         self.pods
@@ -2503,6 +2556,76 @@ impl OwnerLookup for KubeLookup {
         namespace: &str,
         name: &str,
     ) -> Result<Option<OwnerRef>, String> {
+        self.get(hop, namespace, name, false).await
+    }
+
+    async fn replica_set(&self, namespace: &str, name: &str) -> Result<(Uid, u64), ()> {
+        // Off, nothing is kept to answer from: no request.
+        if !self.keep_revision {
+            return Err(());
+        }
+        // The same name rule, the same cache, timeout and error TTL: the `get` is
+        // `controller_of`'s, which keeps the read in the entry it answers from.
+        self.controller_of(Hop::ReplicaSet, namespace, name)
+            .await
+            .map_err(|_| ())?;
+        let key = (Hop::ReplicaSet, namespace.to_owned(), name.to_owned());
+        self.cache
+            .borrow()
+            .get(&key)
+            .and_then(|(_, _, read)| read.as_deref().copied())
+            .ok_or(())
+    }
+
+    fn read(&self, namespace: &str, name: &str) -> Option<crate::outcome::Read> {
+        if !self.keep_revision {
+            return None;
+        }
+        let key = (Hop::ReplicaSet, namespace.to_owned(), name.to_owned());
+        let cache = self.cache.borrow();
+        let (answer, at, read) = cache.get(&key)?;
+        Some(crate::outcome::Read {
+            filled_at: *at,
+            fresh: fresh(answer, at),
+            answer: match answer {
+                Ok(_) => Ok(read.as_deref().copied()),
+                Err(_) => Err(()),
+            },
+        })
+    }
+
+    async fn force_replica_set(&self, namespace: &str, name: &str) {
+        if self.keep_revision {
+            // A failure fills the entry too; the check reads it from there.
+            let _ = self.get(Hop::ReplicaSet, namespace, name, true).await;
+        }
+    }
+
+    fn cached(&self) -> usize {
+        self.cache.borrow().len()
+    }
+}
+
+/// Whether a cached answer read at `at` is still used: `OWNER_CACHE_TTL` for an answer,
+/// `OWNER_ERROR_TTL` for a failure.
+fn fresh(answer: &Result<Option<OwnerRef>, String>, at: &Instant) -> bool {
+    let ttl = if answer.is_ok() {
+        OWNER_CACHE_TTL
+    } else {
+        OWNER_ERROR_TTL
+    };
+    at.elapsed() < ttl
+}
+
+impl KubeLookup {
+    /// The `get` of `controller_of`, answered from a fresh cache entry unless `forced`.
+    async fn get(
+        &self,
+        hop: Hop,
+        namespace: &str,
+        name: &str,
+        forced: bool,
+    ) -> Result<Option<OwnerRef>, String> {
         // The name comes from an `ownerReference` or an Event's `regarding`, unbounded, and the
         // namespace from an Event's `regarding` (a Pod's is its own): both go into the URL path.
         // No request, and no cache entry, for a name that is not a DNS-1123 subdomain or a
@@ -2510,16 +2633,9 @@ impl OwnerLookup for KubeLookup {
         if !is_dns_subdomain(name) || !is_dns_label(namespace) {
             return Err(REFUSED.to_owned());
         }
-        let fresh = |answer: &Result<Option<OwnerRef>, String>, at: &Instant| {
-            let ttl = if answer.is_ok() {
-                OWNER_CACHE_TTL
-            } else {
-                OWNER_ERROR_TTL
-            };
-            at.elapsed() < ttl
-        };
         let key = (hop, namespace.to_owned(), name.to_owned());
-        if let Some((answer, at, _)) = self.cache.borrow().get(&key)
+        if !forced
+            && let Some((answer, at, _)) = self.cache.borrow().get(&key)
             && fresh(answer, at)
         {
             return answer.clone();
@@ -2558,28 +2674,6 @@ impl OwnerLookup for KubeLookup {
         cache.insert(key, (answer.clone(), Instant::now(), read));
         answer
     }
-
-    async fn replica_set(&self, namespace: &str, name: &str) -> Result<(Uid, u64), ()> {
-        // Off, nothing is kept to answer from: no request.
-        if !self.keep_revision {
-            return Err(());
-        }
-        // The same name rule, the same cache, timeout and error TTL: the `get` is
-        // `controller_of`'s, which keeps the read in the entry it answers from.
-        self.controller_of(Hop::ReplicaSet, namespace, name)
-            .await
-            .map_err(|_| ())?;
-        let key = (Hop::ReplicaSet, namespace.to_owned(), name.to_owned());
-        self.cache
-            .borrow()
-            .get(&key)
-            .and_then(|(_, _, read)| read.as_deref().copied())
-            .ok_or(())
-    }
-
-    fn cached(&self) -> usize {
-        self.cache.borrow().len()
-    }
 }
 
 /// What a ReplicaSet's metadata says for an Incident: its UID as 16 bytes and its revision, or
@@ -2607,6 +2701,7 @@ mod tests {
         days: 1,
         report_remediations: false,
         report_end: false,
+        outcome_window: crate::outcome::DEFAULT_WINDOW,
     };
 
     /// Every Pod in these tests has no owner, so no lookup is made; a lookup is an error.
@@ -2945,6 +3040,7 @@ mod tests {
         let settings = crate::incidents::Settings {
             report_remediations: remediations,
             report_end: true,
+            outcome_window: crate::outcome::DEFAULT_WINDOW,
             ..INCIDENTS
         };
         let incidents = Incidents::new(
@@ -3070,6 +3166,59 @@ mod tests {
         .expect("the log");
         assert_eq!(closed(metrics, "source-lost"), 1);
         assert_eq!(closed(metrics, "stopped-observing"), 0);
+    }
+
+    #[test]
+    fn an_ended_check_is_counted_logged_and_queued_as_its_outcome_message() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let entry = crate::remediation::example_entry(Detection::CrashLoop, "5d0c2b7e9a1f4c38");
+        let uid = entry.uid();
+        let incidents = ending(true, entry);
+        let slot = {
+            let mut table = incidents.table_mut();
+            let (slot, _) = table.at(0).expect("the entry");
+            let record = Accepted {
+                action: crate::remediation::Action::RolloutUndo,
+                proposed_at: 1_795_500_000,
+            };
+            assert!(table.accept(slot, uid, record));
+            slot
+        };
+        let (notified, term) = (Metrics::default(), Term::unbounded());
+        let notifier = webhook_never_reached();
+        let outbox = Outbox::new(&notifier, Duration::ZERO, 30, &notified, &term);
+        let now = at("2026-11-24T11:30:00Z");
+        report_outcomes(
+            &incidents,
+            vec![(slot, Verdict::NotObserved)],
+            Some(&outbox),
+            now,
+        )
+        .expect("the log");
+        // Its `outcome` message waits in the `End` class.
+        assert!(matches!(outbox.low_queue()[..], [Low::Outcome(_)]));
+        let ends = |result: &str| {
+            incidents
+                .metrics()
+                .counter(end::ENDS, &[("kind", "outcome"), ("result", result)])
+        };
+        assert_eq!(ends("not-observed"), 1);
+        // A slot that no longer holds its entry: nothing.
+        let empty = Incidents::new(
+            crate::incidents::tests::client("http://127.0.0.1:9"),
+            INCIDENTS,
+            crate::incidents::tests::metrics(),
+        );
+        report_outcomes(&empty, vec![(slot, Verdict::Observed)], Some(&outbox), now)
+            .expect("the log");
+        assert_eq!(outbox.low_queue().len(), 1);
+        assert_eq!(
+            empty
+                .metrics()
+                .counter(end::ENDS, &[("kind", "outcome"), ("result", "observed")]),
+            0
+        );
     }
 
     #[test]
@@ -6057,6 +6206,7 @@ mod tests {
                 crate::incidents::tests::client("http://127.0.0.1:9"),
                 crate::incidents::Settings {
                     report_end: true,
+                    outcome_window: crate::outcome::DEFAULT_WINDOW,
                     ..INCIDENTS
                 },
                 &metrics,
@@ -7631,6 +7781,7 @@ mod tests {
         let off = render(INCIDENTS);
         let on = render(crate::incidents::Settings {
             report_end: true,
+            outcome_window: crate::outcome::DEFAULT_WINDOW,
             ..INCIDENTS
         });
         let of_ends = |line: &str| {
@@ -8818,6 +8969,7 @@ mod tests {
                 crate::incidents::Settings {
                     report_remediations: remediations,
                     report_end: end,
+                    outcome_window: crate::outcome::DEFAULT_WINDOW,
                     ..INCIDENTS
                 },
                 &metrics,

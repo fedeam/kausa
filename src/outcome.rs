@@ -17,7 +17,7 @@
 //!   which for `rollout-undo` also needs `C` decided at a tick of the window's last 600 seconds,
 //!   and `not-checkable` without one. A Pods watch dropped on a `403` after `t_a` is `source-lost`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
@@ -28,9 +28,15 @@ use crate::record::{ContainerRecord, OwnerRef, PodRecord, Uid};
 use crate::remediation::Action;
 
 /// The minutes `W` may take, `incidents.outcomeWindowMinutes`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the window's flag comes with 0029's flags")
+)]
 pub(crate) const WINDOW_MINUTES: RangeInclusive<u64> = 20..=360;
 /// `W` by default, in minutes.
 pub(crate) const DEFAULT_WINDOW_MINUTES: u64 = 60;
+/// `W` by default.
+pub(crate) const DEFAULT_WINDOW: Duration = Duration::from_secs(DEFAULT_WINDOW_MINUTES * 60);
 /// A `rollout-undo` check whose forced reads have not all ended this long after its acceptance is
 /// `not-checkable`.
 pub(crate) const BASELINE_DEADLINE: Duration = Duration::from_secs(900);
@@ -40,9 +46,17 @@ pub(crate) const DECIDED_WITHIN: Duration = Duration::from_secs(600);
 /// The most ReplicaSets, and so revisions, a `rollout-undo` baseline holds.
 pub(crate) const MAX_REPLICASETS: usize = 4;
 /// The most ReplicaSet names a tick lists for the read slot, the one in flight included.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the read slot is not yet in the run loop")
+)]
 pub(crate) const MAX_NAMES: usize = 16;
 
 /// The window `W` of `minutes`, if `minutes` is within `WINDOW_MINUTES`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the window's flag comes with 0029's flags")
+)]
 pub(crate) fn window(minutes: u64) -> Option<Duration> {
     WINDOW_MINUTES
         .contains(&minutes)
@@ -159,6 +173,29 @@ pub(crate) trait Reads {
 
 /// One Pod kausa holds, with its resolved top-level owner.
 pub(crate) type Held<'a> = (&'a PodRecord, &'a OwnerRef);
+
+/// The Pods kausa holds, grouped by the UID of their resolved top-level owner, built once a tick
+/// with one map lookup per Pod: each check then looks only at its owner's Pods.
+#[derive(Default)]
+pub(crate) struct ByOwner<'a>(HashMap<&'a str, Vec<Held<'a>>>);
+
+impl<'a> ByOwner<'a> {
+    pub(crate) fn new(pods: impl IntoIterator<Item = Held<'a>>) -> Self {
+        let mut by: HashMap<&'a str, Vec<Held<'a>>> = HashMap::new();
+        for (pod, top) in pods {
+            by.entry(top.uid.as_str()).or_default().push((pod, top));
+        }
+        ByOwner(by)
+    }
+
+    /// The Pods whose top-level owner is `owner`'s: none for an owner with no UID.
+    pub(crate) fn of(&self, owner: Owner<'_>) -> &[Held<'a>] {
+        owner
+            .uid
+            .and_then(|uid| self.0.get(uid))
+            .map_or(&[], Vec::as_slice)
+    }
+}
 
 /// What kausa holds at a tick: its Pods, the owner cache's reads, and the process's keyed hash.
 pub(crate) struct Seen<'a, R> {
@@ -309,7 +346,45 @@ impl Check {
         }
     }
 
+    /// What the read slot must read for the check in table slot `slot`: for a `rollout-undo`
+    /// awaiting its baseline, each of its names whose entry was not filled after its acceptance;
+    /// for another, each whose entry is not fresh. `None` when it needs no read, and for the other
+    /// actions, which read nothing.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the read slot is not yet in the run loop")
+    )]
+    pub(crate) fn need<'a>(
+        &self,
+        slot: usize,
+        owner: Owner<'a>,
+        pods: &[Held<'a>],
+        reads: &impl Reads,
+    ) -> Option<Need<'a>> {
+        if self.acting != Acting::RolloutUndo {
+            return None;
+        }
+        let uid = owner.uid?;
+        let awaiting = self.awaits_baseline();
+        let names: Vec<&'a str> = names(pods, owner.namespace, uid)
+            .into_iter()
+            .map(|replicaset| replicaset.name.as_str())
+            .filter(|name| match reads.read(owner.namespace, name) {
+                None => true,
+                Some(read) if awaiting => read.filled_at <= self.t_a,
+                Some(read) => !read.fresh,
+            })
+            .collect();
+        (!names.is_empty()).then_some(Need {
+            slot,
+            namespace: owner.namespace,
+            awaiting,
+            names,
+        })
+    }
+
     /// `t_a`, once taken.
+    #[cfg(test)]
     pub(crate) fn t_a(&self) -> Option<Instant> {
         (self.flags & TAKEN != 0).then_some(self.t_a)
     }
@@ -501,6 +576,10 @@ fn every(
 /// baseline needs each of its names not yet filled after its acceptance; another, each whose entry
 /// is not fresh.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the read slot is not yet in the run loop")
+)]
 pub(crate) struct Need<'a> {
     pub(crate) slot: usize,
     pub(crate) namespace: &'a str,
@@ -514,6 +593,10 @@ pub(crate) struct Need<'a> {
 /// stopped. `last` is the slot of the check whose read ended last: the list starts at it if it
 /// awaits its baseline, at the one after it otherwise. A name the owner lookup refuses, or already
 /// in flight, is never listed.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the read slot is not yet in the run loop")
+)]
 pub(crate) fn list<'a>(
     needs: &[Need<'a>],
     last: Option<usize>,
@@ -547,8 +630,6 @@ pub(crate) fn list<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
     use crate::incident_resource::table::tests::full_of_longest;
     use crate::incident_resource::table::{CAPACITY, End};
@@ -696,6 +777,7 @@ mod tests {
         assert_eq!(window(19), None);
         assert_eq!(window(20), Some(20 * MINUTE));
         assert_eq!(window(DEFAULT_WINDOW_MINUTES), Some(60 * MINUTE));
+        assert_eq!(Some(DEFAULT_WINDOW), window(DEFAULT_WINDOW_MINUTES));
         assert_eq!(window(360), Some(360 * MINUTE));
         assert_eq!(window(361), None);
         assert_eq!(
@@ -1330,6 +1412,59 @@ mod tests {
         let listed = list(&many, Some(9), None);
         assert_eq!(listed.len(), MAX_NAMES);
         assert_eq!((listed[0].0, listed[15].0), (10, 5));
+    }
+
+    #[test]
+    fn a_check_needs_its_names_not_filled_since_acceptance_then_those_not_fresh() {
+        let keyed = Keyed::default();
+        let top = deployment();
+        let pods = [
+            running(old()),
+            running(new()),
+            pod(NS, Some(old()), "Failed"),
+        ];
+        let pods = held(&pods, &top);
+        let t0 = Instant::now();
+        let check = accept(Acting::RolloutUndo, &pods, &keyed, t0);
+        let names = |cache: &Cache, check: &Check| {
+            check
+                .need(7, owner(&keyed), &pods, cache)
+                .map(|need| (need.slot, need.namespace, need.awaiting, need.names))
+        };
+        // Awaiting: a fresh entry filled at or before the acceptance is read again.
+        let mut cache = Cache::default();
+        cache.fill(&old(), t0, 3);
+        assert_eq!(
+            names(&cache, &check),
+            Some((7, NS, true, vec!["web-6c9f8d7b5", "web-7d4b9c6f5"]))
+        );
+        cache.fill(&old(), t0 + SECOND, 3);
+        assert_eq!(
+            names(&cache, &check),
+            Some((7, NS, true, vec!["web-7d4b9c6f5"]))
+        );
+        cache.set(&new(), t0 + SECOND, Err(()));
+        assert_eq!(names(&cache, &check), None, "a failure is read once");
+        // Its baseline taken: only what is not fresh.
+        let mut check = check;
+        cache.fill(&new(), t0 + SECOND, 4);
+        let seen = Seen {
+            pods: &pods,
+            reads: &cache,
+            keyed: &keyed,
+        };
+        let later = t0 + 5 * SECOND;
+        assert_eq!(check.tick(owner(&keyed), &seen, None, W, later), None);
+        assert_eq!(check.t_a(), Some(later));
+        assert_eq!(names(&cache, &check), None);
+        cache.expire();
+        assert_eq!(
+            names(&cache, &check),
+            Some((7, NS, false, vec!["web-6c9f8d7b5", "web-7d4b9c6f5"]))
+        );
+        // The other actions read nothing.
+        let limit = accept(Acting::RaiseMemoryLimit, &pods, &keyed, t0);
+        assert_eq!(names(&Cache::default(), &limit), None);
     }
 
     #[test]
