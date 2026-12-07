@@ -949,7 +949,10 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
             };
             match ending {
                 Ending::Stop => {
+                    // The Lease is released even if the lost ends cannot be logged.
+                    let lost = self.lose_ends();
                     self.release(election.as_ref()).await?;
+                    lost?;
                     break 'run;
                 }
                 Ending::Ended(error) => {
@@ -959,6 +962,7 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
                     return Err(error);
                 }
                 Ending::Lost(lost) => {
+                    self.lose_ends()?;
                     if let Some(election) = &election {
                         self.step_down(election, lost)?;
                     }
@@ -967,6 +971,15 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
         }
         log::info("stopped", json!({}))?;
         Ok(())
+    }
+
+    /// Counts what the term's end loses of the end report: the closings not yet taken
+    /// (docs/adr/0029-incident-end-report.md, point 7). Nothing without it.
+    fn lose_ends(&self) -> io::Result<()> {
+        match self.reporter.and_then(|r| r.incidents) {
+            Some(incidents) => incidents.end_term(Instant::now()),
+            None => Ok(()),
+        }
     }
 
     /// Releases the Lease once the controller has stopped, while the term still holds: once, and
@@ -6027,6 +6040,76 @@ mod tests {
         // The fake applies a patch only with the current version: the release used the last one.
         assert!(lease.is_free(), "the release was applied");
         assert!(!term.holds(), "nothing writes after the release");
+    }
+
+    #[test]
+    fn the_end_of_a_term_counts_its_open_closings_lost_once() {
+        let options = options(true, 10);
+        let lost = |metrics: &Metrics| metrics.counter(end::LOST, &[("kind", "closed")]);
+        // Lost (the Lease taken by another), then stopped as a standby; or stopped while leading.
+        for taken in [true, false] {
+            let (metrics, term) = (Metrics::default(), Term::closed());
+            let shared = shared_of(&options, &metrics, &term);
+            // The client's buffer runs on the runtime that serves.
+            let rt = runtime();
+            let _guard = rt.enter();
+            let incidents = Incidents::new(
+                crate::incidents::tests::client("http://127.0.0.1:9"),
+                crate::incidents::Settings {
+                    report_end: true,
+                    ..INCIDENTS
+                },
+                &metrics,
+            );
+            let reporter = Reporter {
+                writer: None,
+                outbox: None,
+                incidents: Some(&incidents),
+                metrics: &metrics,
+                term: &term,
+            };
+            let lease = FakeLease::new(None);
+            let cluster = FakeCluster::new(vec![pod("shop", "web-1")], Explains::Done);
+            let serving = Serving {
+                options: &options,
+                lease: Some(&lease),
+                cluster: &cluster,
+                shared: Some(&shared),
+                reporter: Some(&reporter),
+                outbox: None,
+                metrics: &metrics,
+                term: &term,
+                listener: None,
+                timings: T,
+                tick: TEST_TICK,
+            };
+            let result = rt.block_on(serving.serve(async {
+                assert!(
+                    until(WAIT, || metrics.is_ready() && cluster.watches.get() == 1).await,
+                    "a term started"
+                );
+                // An Incident of this term whose closing never came.
+                incidents
+                    .table_mut()
+                    .insert(
+                        crate::remediation::example_entry(Detection::CrashLoop, "5d0c2b7e9a1f4c38"),
+                        Instant::now(),
+                    )
+                    .expect("room in the table");
+                if taken {
+                    lease.renewing.set(true);
+                    lease.write(Some(OTHER));
+                    assert!(
+                        until(WAIT, || counter(&metrics, TO_STANDBY) == 1).await,
+                        "stepped down"
+                    );
+                    assert_eq!(lost(&metrics), 1, "counted at the step-down");
+                }
+            }));
+            served(result);
+            // The stop of a standby loses nothing more.
+            assert_eq!(lost(&metrics), 1, "taken: {taken}");
+        }
     }
 
     #[test]

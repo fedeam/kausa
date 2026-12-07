@@ -34,6 +34,9 @@ use crate::owner::{OwnerLookup, is_dns_label};
 use crate::remediations;
 use crate::report::Fact;
 
+/// How often `incident end lost` may be logged.
+const LOST_LOG_PERIOD: Duration = Duration::from_secs(3600);
+
 /// What `--incidents` sets: the window of the gate, `--dedup-hours`, the days after which the
 /// sweep deletes an Incident by its `creationTimestamp`, `--incident-days` (1 to 30, default 1),
 /// whether kurita's Remediations of those Incidents are reported, `--report-remediations`
@@ -109,6 +112,8 @@ pub struct Incidents<'a> {
     remediations: Option<remediations::State>,
     /// Whether the end of each Incident is reported (docs/adr/0029-incident-end-report.md).
     report_end: bool,
+    /// When `incident end lost` was last logged: at most once an hour, across terms.
+    lost_logged: Cell<Option<Instant>>,
     /// Set from a create's request until its entry is in the table, or until it failed. One flag
     /// is enough: creates run only in the fact slot, the run loop's one `reporting` future, so at
     /// most one is in flight.
@@ -149,6 +154,7 @@ impl<'a> Incidents<'a> {
                 .report_remediations
                 .then(remediations::State::default),
             report_end: settings.report_end,
+            lost_logged: Cell::new(None),
             creating: Cell::new(false),
             waiting: Cell::new(None),
             metrics,
@@ -182,6 +188,29 @@ impl<'a> Incidents<'a> {
     /// Whether the end of each Incident is reported (docs/adr/0029-incident-end-report.md).
     pub(crate) fn reports_end(&self) -> bool {
         self.report_end
+    }
+
+    /// Ends a term, the Lease lost or `SIGTERM`, with the end report: the closings of its
+    /// Incidents not yet taken are counted in `kausa_incident_ends_lost_total{kind="closed"}` and
+    /// dropped, and `incident end lost` is logged, at most once an hour
+    /// (docs/adr/0029-incident-end-report.md, point 7). A term ended by an error counts nothing,
+    /// like a crash. Nothing without the end report.
+    pub(crate) fn end_term(&self, now: Instant) -> io::Result<()> {
+        if !self.report_end {
+            return Ok(());
+        }
+        let closed = self.table.borrow_mut().end_term();
+        self.metrics
+            .add(crate::end::LOST, &[("kind", "closed")], closed as u64);
+        let due = self
+            .lost_logged
+            .get()
+            .is_none_or(|at| now.saturating_duration_since(at) >= LOST_LOG_PERIOD);
+        if closed > 0 && due {
+            self.lost_logged.set(Some(now));
+            log::warn(crate::end::LOST_LINE, json!({"closed": closed}))?;
+        }
+        Ok(())
     }
 
     /// The Incident of `fact`, after its `Detected` Event and its `detected` message, in this
@@ -838,6 +867,71 @@ pub(crate) mod tests {
             crate::incident_resource::table::CAPACITY
                 * size_of::<crate::incident_resource::table::End>()
         );
+    }
+
+    #[test]
+    fn a_term_ends_with_its_open_closings_counted_lost_and_logged_at_most_hourly() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let lost = |incidents: &Incidents| {
+            incidents
+                .metrics()
+                .counter(crate::end::LOST, &[("kind", "closed")])
+        };
+        let open = |incidents: &Incidents, first_seen: &str| {
+            let mut table = incidents.table_mut();
+            table.begin_term();
+            let entry = crate::remediation::example_entry_at(
+                crate::detect::Detection::CrashLoop,
+                "5d0c2b7e9a1f4c38",
+                first_seen,
+            );
+            table.insert(entry, Instant::now()).expect("room");
+        };
+        let settings = Settings {
+            report_end: true,
+            ..SETTINGS
+        };
+        let incidents = Incidents::new(client("http://192.0.2.1"), settings, metrics());
+        let t0 = Instant::now();
+        open(&incidents, "2026-11-24T10:00:00Z");
+        incidents.end_term(t0).expect("the log");
+        assert_eq!(lost(&incidents), 1);
+        assert_eq!(incidents.lost_logged.get(), Some(t0));
+        // Ended twice (a standby stopped): nothing more.
+        incidents.end_term(t0).expect("the log");
+        assert_eq!(lost(&incidents), 1);
+        // Another term within the hour: counted, not logged.
+        open(&incidents, "2026-11-24T11:00:00Z");
+        incidents
+            .end_term(t0 + Duration::from_secs(1800))
+            .expect("the log");
+        assert_eq!(lost(&incidents), 2);
+        assert_eq!(incidents.lost_logged.get(), Some(t0));
+        // An hour later: logged again.
+        let later = t0 + LOST_LOG_PERIOD;
+        open(&incidents, "2026-11-24T12:00:00Z");
+        incidents.end_term(later).expect("the log");
+        assert_eq!(lost(&incidents), 3);
+        assert_eq!(incidents.lost_logged.get(), Some(later));
+        // Without the end report, nothing.
+        let off = Incidents::new(client("http://192.0.2.1"), SETTINGS, metrics());
+        off.table_mut()
+            .insert(
+                crate::remediation::example_entry(
+                    crate::detect::Detection::CrashLoop,
+                    "5d0c2b7e9a1f4c38",
+                ),
+                Instant::now(),
+            )
+            .expect("room");
+        off.end_term(t0).expect("the log");
+        assert!(
+            !off.metrics().render().contains(crate::end::LOST),
+            "{}",
+            off.metrics().render()
+        );
+        assert_eq!(off.lost_logged.get(), None);
     }
 
     #[test]

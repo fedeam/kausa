@@ -467,6 +467,26 @@ impl Table {
         }
     }
 
+    /// Ends the current term: says how many of its entries had their closing not yet taken, the
+    /// closings lost (docs/adr/0029-incident-end-report.md, point 7), and starts another term, so
+    /// that none of them is counted again or closed. A `D008` entry is not counted: the tracker
+    /// never closes it. 0 for a table that keeps no marks.
+    pub(crate) fn end_term(&mut self) -> usize {
+        let term = self.term;
+        let untaken = self
+            .entries()
+            .filter(|(slot, entry)| {
+                entry.detection != Detection::JobFailed
+                    && self
+                        .ends
+                        .get(*slot)
+                        .is_some_and(|end| end.term == term && end.flags & CLOSING_TAKEN == 0)
+            })
+            .count();
+        self.begin_term();
+        untaken
+    }
+
     /// How many entries the table holds.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -964,6 +984,30 @@ pub(crate) mod tests {
             table.take_closing(&closing(2)).map(|(_, e)| e.uid()),
             Some(uid(2))
         );
+    }
+
+    #[test]
+    fn a_term_ends_with_the_closings_of_its_own_entries_not_yet_taken() {
+        let t0 = Instant::now();
+        let mut table = with_ends();
+        table.begin_term();
+        table.insert(entry(1, t0), t0).expect("room");
+        table.begin_term();
+        for i in 2..=4 {
+            table.insert(entry(i, t0), t0).expect("room");
+        }
+        let job = crate::remediation::example_entry(Detection::JobFailed, &fingerprint(5));
+        table.insert(job, t0).expect("room");
+        assert!(table.take_closing(&closing(2)).is_some());
+        // Of this term, 3 and 4: not 1, of the term before, 2, taken, or 5, which never closes.
+        assert_eq!(table.end_term(), 2);
+        // Ended: nothing is counted again, and none of them closes any more.
+        assert_eq!(table.end_term(), 0);
+        assert_eq!(table.take_closing(&closing(3)), None);
+        // A table that keeps no marks has nothing to lose.
+        let mut plain = started();
+        plain.insert(entry(1, t0), t0).expect("room");
+        assert_eq!(plain.end_term(), 0);
     }
 
     #[test]
