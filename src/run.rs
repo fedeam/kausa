@@ -1062,6 +1062,12 @@ async fn lead<C: Cluster>(
     let mut readiness = Readiness::new(&options.namespaces, options.rollouts);
     let mut watch_errors = WatchErrors::default();
     let mut state = State::default();
+    if reporter
+        .and_then(|r| r.incidents)
+        .is_some_and(|i| i.reports_end())
+    {
+        state.drops = Drops::new(&options.namespaces);
+    }
     let mut tracker = Tracker::new(options.settle);
     let mut ticker = tokio::time::interval(tick);
     let mut queue: VecDeque<Work> = VecDeque::new();
@@ -1696,6 +1702,98 @@ struct State {
     /// completes or is paused drops its record (docs/adr/0018-stuck-rollouts.md).
     deployments: HashMap<String, DeploymentRecord>,
     deployment_relist: HashMap<WatchKey, HashSet<String>>,
+    /// When each watch of the term last dropped its records on a `403`; empty without the end
+    /// report.
+    drops: Drops,
+}
+
+/// When each watch of the term last dropped its records on a `403`, with the end report
+/// (docs/adr/0029-incident-end-report.md, point 1): a fixed array of 3 kinds × (1 + n) watches,
+/// for n listed namespaces, each kind's watches in the order of `options.namespaces` after the
+/// cluster's, which a term with listed namespaces never has. Empty, it records nothing.
+#[derive(Debug, Default)]
+struct Drops {
+    namespaces: Vec<String>,
+    at: Vec<Option<Instant>>,
+}
+
+impl Drops {
+    /// The drop times of a term watching `namespaces`, none dropped yet.
+    fn new(namespaces: &[String]) -> Drops {
+        Drops {
+            namespaces: namespaces.to_vec(),
+            at: vec![None; 3 * (1 + namespaces.len())],
+        }
+    }
+
+    /// The position of the `kind` watch of `watch` (`None`: the cluster's), if the term has it.
+    fn position(&self, kind: Kind, watch: Option<&str>) -> Option<usize> {
+        let index = match watch {
+            None => 0,
+            Some(namespace) => 1 + self.namespaces.iter().position(|n| n == namespace)?,
+        };
+        let kind = match kind {
+            Kind::Pods => 0,
+            Kind::Events => 1,
+            Kind::Deployments => 2,
+        };
+        Some(kind * (1 + self.namespaces.len()) + index)
+    }
+
+    /// Records that the `kind` watch `watch` dropped its records at `now`.
+    fn record(&mut self, kind: Kind, watch: &WatchKey, now: Instant) {
+        if let Some(at) = self
+            .position(kind, watch.as_deref())
+            .and_then(|i| self.at.get_mut(i))
+        {
+            *at = Some(now);
+        }
+    }
+
+    /// The last drop of a `kind` watch that covers `namespace`: the cluster's, or the namespace's.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the closings take it in the next change")
+    )]
+    fn covering(&self, kind: Kind, namespace: &str) -> Option<Instant> {
+        [None, Some(namespace)]
+            .into_iter()
+            .filter_map(|watch| self.position(kind, watch))
+            .filter_map(|i| self.at.get(i).copied().flatten())
+            .max()
+    }
+
+    /// Whether a watch that covers `namespace` and counts for `detection` dropped its records
+    /// less than `age` before `now`: the Pods watch for `D001` to `D005` and `D009`, the
+    /// Deployments watch for `D014`, the Events watch for the `event` basis, and the Pods watch as
+    /// well for `D006`, `D007` and `D010`, whose Events give a signal only while kausa holds
+    /// their Pod. `D008` has none.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the closings take it in the next change")
+    )]
+    fn lost_since(
+        &self,
+        detection: Detection,
+        namespace: &str,
+        age: Duration,
+        now: Instant,
+    ) -> bool {
+        use Detection::*;
+        let kinds: &[Kind] = match detection {
+            CrashLoop | ImagePull | OutOfMemory | ContainerCreate | Unschedulable | PodEvicted => {
+                &[Kind::Pods]
+            }
+            RolloutStalled => &[Kind::Deployments],
+            ProbeFailure | VolumeFailure | SandboxCreate => &[Kind::Events, Kind::Pods],
+            PodCreate | ClaimProvisioning | AutoscalerMetrics => &[Kind::Events],
+            JobFailed => &[],
+        };
+        kinds
+            .iter()
+            .filter_map(|&kind| self.covering(kind, namespace))
+            .any(|dropped| now.saturating_duration_since(dropped) < age)
+    }
 }
 
 impl State {
@@ -1884,6 +1982,7 @@ impl State {
         if !forbidden(error) {
             return;
         }
+        self.drops.record(kind, watch, Instant::now());
         match kind {
             Kind::Pods => {
                 self.pod_relist.remove(watch);
@@ -2618,6 +2717,97 @@ mod tests {
             );
             assert_eq!(state.events.len(), 4, "{error}: the Events stay");
         }
+    }
+
+    /// The drop times of a term watching `namespaces`, with the end report.
+    fn drops_of(namespaces: &[&str]) -> Drops {
+        Drops::new(
+            &namespaces
+                .iter()
+                .map(|n| (*n).to_owned())
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn a_forbidden_watch_records_its_drop_time_and_another_error_does_not() {
+        let mut state = State {
+            drops: drops_of(&["a", "b"]),
+            ..State::default()
+        };
+        let before = Instant::now();
+        state.on_watch_error(
+            Kind::Pods,
+            &ns("a"),
+            &watcher::Error::InitialListFailed(api_error(500)),
+        );
+        assert_eq!(state.drops.covering(Kind::Pods, "a"), None);
+        for error in forbidden_errors() {
+            state.on_watch_error(Kind::Pods, &ns("a"), &error);
+            assert!(
+                state.drops.covering(Kind::Pods, "a") >= Some(before),
+                "{error}"
+            );
+        }
+        assert_eq!(state.drops.covering(Kind::Pods, "b"), None);
+        assert_eq!(state.drops.covering(Kind::Events, "a"), None);
+        // Without the end report the array is empty, and a drop records nothing.
+        let mut off = State::default();
+        off.on_watch_error(Kind::Pods, &CLUSTER, &forbidden_errors().remove(0));
+        assert!(off.drops.at.is_empty());
+        assert_eq!(off.drops.covering(Kind::Pods, "a"), None);
+    }
+
+    #[test]
+    fn a_drop_counts_for_the_detections_of_its_kind_in_the_namespaces_it_covers() {
+        use Detection::*;
+        let start = Instant::now();
+        let now = start + Duration::from_secs(60);
+        let age = Duration::from_secs(120);
+        let mut drops = drops_of(&["a", "b"]);
+        drops.record(Kind::Pods, &ns("a"), start);
+        for (detection, lost) in [
+            (CrashLoop, true),
+            (ImagePull, true),
+            (OutOfMemory, true),
+            (ContainerCreate, true),
+            (Unschedulable, true),
+            (PodEvicted, true),
+            (ProbeFailure, true),
+            (VolumeFailure, true),
+            (SandboxCreate, true),
+            (PodCreate, false),
+            (ClaimProvisioning, false),
+            (AutoscalerMetrics, false),
+            (RolloutStalled, false),
+            (JobFailed, false),
+        ] {
+            assert_eq!(
+                drops.lost_since(detection, "a", age, now),
+                lost,
+                "{detection:?}"
+            );
+            assert!(!drops.lost_since(detection, "b", age, now), "{detection:?}");
+        }
+        // A drop before the last signal is no loss.
+        assert!(!drops.lost_since(CrashLoop, "a", Duration::from_secs(60), now));
+        assert!(!drops.lost_since(CrashLoop, "a", Duration::from_secs(30), now));
+        // The Events and the Deployments watches, each for its own detections.
+        let mut drops = drops_of(&["a"]);
+        drops.record(Kind::Events, &ns("a"), start);
+        assert!(drops.lost_since(PodCreate, "a", age, now));
+        assert!(drops.lost_since(ProbeFailure, "a", age, now));
+        assert!(!drops.lost_since(CrashLoop, "a", age, now));
+        drops.record(Kind::Deployments, &ns("a"), start);
+        assert!(drops.lost_since(RolloutStalled, "a", age, now));
+        // The cluster's watch covers every namespace; a watch the term lacks records nothing.
+        let mut cluster = drops_of(&[]);
+        cluster.record(Kind::Pods, &CLUSTER, start);
+        cluster.record(Kind::Events, &ns("c"), start);
+        assert!(cluster.lost_since(CrashLoop, "anywhere", age, now));
+        assert!(!cluster.lost_since(PodCreate, "c", age, now));
+        assert_eq!(cluster.at.len(), 3);
+        assert_eq!(drops_of(&["a", "b"]).at.len(), 9);
     }
 
     #[test]
