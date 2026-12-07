@@ -759,7 +759,7 @@ What each principal gains:
   ReplicaSet's annotation, the limit and the policy from the Pod's spec, none from its status; that
   a write to `pods/status` cannot change the Pod's `ownerReferences` or its spec is under "Not
   verified".
-- **Unchanged:** kausa executes nothing, changes no workload, reads no Secret or ConfigMap, and
+- **Nchanged:** kausa executes nothing, changes no workload, reads no Secret or ConfigMap, and
   sends nothing new to the model.
 
 ### Costs, computed
@@ -892,6 +892,51 @@ before this ADR is accepted, and after 0028's bars:
 12. **A Pod in another listed namespace M** whose controller `ownerReference` names the
     Deployment of an Incident in N, with its UID, changes nothing in N's outcome check, in its
     `pods_now` or in its `Pods now`.
+
+### Readings of the implementation
+
+Where the text above is silent, the implementation chose as follows (status as of 2026-12-07):
+
+- **A drop after the last signal.** The `403` drop and the incident's last signal are
+  compared by age. The age of the last signal, the tick's time minus `last_signal_at`, is set
+  against how long ago each drop of the detection's kinds in the Incident's namespace was. A drop
+  less long ago came after the signal, and the closing is `source-lost`.
+- **`recorded`.** When several values could apply, the first in this order wins:
+  `not-read`, then `yes`, then `source-missing`, then `no`.
+- **`pods_now`.** A target with no UID is no Pod's owner kausa can name, so its
+  `pods_now` is 0.
+- **Closings lost at a term's end.** They are the entries created in the ending term
+  that have no closing taken yet. `D008` is left out, since it is never closed. A second end of
+  the same term counts 0.
+- **`source-lost` for a check.** A check ends `source-lost` when the Pods watch of its
+  namespace last dropped its records on a `403` after `t_a`.
+- **`incident closed`.** The log line's fields are the JSON body of the `closed`
+  message.
+- **`incident end lost`.** It is a warning line `{"closed": n, "outcome": m}`, logged at
+  most once an hour per process, across terms, and only when `n + m` is above 0. The checks lost
+  when a table entry is dropped after 6 hours for a new one are logged on the same line.
+- **An error exit.** A term that ends with an error counts nothing as lost.
+- **Where the checks live.** They are kept in the Incidents beside 0028's table, one per
+  table slot, only with both reports on.
+- **The lower classes.** The notification queue sends its lower classes when either the
+  remediation report or the end report is on.
+- **SIGTERM.** The Lease is released at SIGTERM even when writing the lost line fails.
+- **When a check starts.** A check starts when its record is accepted, in the run loop's
+  handling of the Remediation, from the Pods held at that moment.
+- **Actions with no outcome.** An action that has no outcome on its detection has its
+  outcome taken at acceptance, so it is never checked. The end of a term takes the outcome of
+  every accepted record, so no check starts again in a later term.
+- **The window.** No flag sets the window yet, so it defaults to 60 minutes.
+- **A moved entry.** The `outcome` count of `kausa_incident_ends_total` is skipped when
+  the table slot no longer holds the check's entry.
+- **The container.** The hash of the failing container is kept when the Incident is
+  created.
+- **A ReplicaSet two checks need.** The tick lists the name once, for the first check in
+  the order, and the other check takes its next name. The one read counts for both checks, since
+  each reads the shared cache entry. So no name is read twice in a round.
+- **The spacing.** The spacing is kept on tokio's clock. A name is in flight from the
+  start of its `get`, not while it waits for the spacing. The list kept between two ticks is
+  served in order, and the next tick's list replaces it.
 
 ### Not verified
 
