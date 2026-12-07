@@ -27,6 +27,14 @@ mod metrics;
 mod model;
 mod notification;
 mod notify;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the outcome check runs with 0029's flags, not yet in the binary"
+    )
+)]
+mod outcome;
 mod owner;
 mod prompt;
 mod record;
