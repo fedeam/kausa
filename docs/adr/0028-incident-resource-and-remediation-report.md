@@ -1,8 +1,9 @@
 # 0028. Publish each incident as an immutable Incident that only kausa writes, and report by webhook what kurita proposed for it, both off by default
 
-- Status: accepted on 2026-12-07, with the bars of "Conditions of acceptance" measured, together
-  with kurita's ADR 0008, "Contract with kausa", the other half of this contract. Until then kausa
-  wrote no Incident and read no Remediation, and the ADRs this one amends held as written.
+- Status: accepted on 2026-12-07 with its bars measured as the Update below records: bar 1 as
+  amended, bars 2 and 3 on their unit tests, bar 6 observational; together with kurita's ADR 0008,
+  "Contract with kausa", the other half of this contract. Until then kausa wrote no Incident and
+  read no Remediation, and the ADRs this one amends held as written.
 - Date: 2026-11-24
 - Builds on: [0014. Keep each incident's full explanations in a namespaced Explanation resource,
   off by default](0014-explanation-history.md) (a resource of kausa's own, its sweep, its cap and
@@ -10,7 +11,7 @@
   `Detected` Event and webhook message, with or without a model, and mark the model's text as a
   model's](0027-fact-statement-for-the-detections.md) (the fact slot, the fact queue, the facts'
   vocabulary and the webhook's `v2`)
-- Amends, when accepted, each with an `Update 2026-11-24` paragraph at its end: [0001. Build a
+- Amends, each with an `Update 2026-11-24` paragraph at its end: [0001. Build a
   small, read-only explainer that writes one redacted explanation per
   incident](0001-scope-and-positioning.md) (what kausa writes); [0009. Run with read-only
   permissions that never include Secrets](0009-least-privilege-rbac.md) (the permissions);
@@ -32,9 +33,9 @@ size, writes and latency below is **computed, not measured**, unless it says mea
 ## Context
 
 Status as of 2026-11-24: `main` at `4b85369`, after the merge that implements and accepts 0027, and
-v0.6.3 released; every path and line cited below is `main`'s. Nothing below is implemented. kurita
-is not published as of 2026-11-24, so its ADRs are cited here by number and title, without links,
-until it is.
+v0.6.3 released; every path and line cited below is `main`'s. Nothing below was implemented when
+this was proposed. kurita is not published as of 2026-11-24, so its ADRs are cited here by number
+and title, without links, until it is.
 
 **What another controller would need, and kausa has no way to give.** kausa reports an incident
 in its log, in a `Detected` Event and, with a webhook, in a `detected` message (0027). A
@@ -1282,8 +1283,7 @@ only when 0029 is accepted, which needs its bars measured and 0028 accepted; unt
 above holds.
 
 Update 2026-12-07: accepted on 2026-12-07. The text above is the proposal's of 2026-11-24 with its
-corrections, and condition 1 as amended on 2026-12-07; "Amends, when accepted", the Context's
-status and "Nothing below is implemented" are from before. The bars were measured on three
+corrections, and condition 1 as amended on 2026-12-07. The bars were measured on three
 Raspberry Pi 4 Model B with k3s ([The Incident resource on Raspberry
 Pi](../research/2026-11-30-incident-resource-on-raspberry-pi.md)) and in kind with 10,000 Pods
 ([The Incident resource in kind](../research/2026-12-07-incident-resource-in-kind.md)):
