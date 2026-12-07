@@ -302,4 +302,5 @@ echo "Job upgrade-after: logged and explained by the new leader only, and notifi
 # 9. The endpoint check, rendered by this chart from the reused values.
 endpoint_check ok fake
 
+FINISHED=yes
 echo "e2e upgrade: v$FROM_VERSION to $TO_VERSION, rbac.scope=$SCOPE: ok"

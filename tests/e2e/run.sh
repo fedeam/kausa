@@ -3489,4 +3489,5 @@ EOF
   echo "without the CustomResourceDefinition: kausa is Ready, did not restart and logs why"
 fi
 
+FINISHED=yes
 echo "e2e: ok"
