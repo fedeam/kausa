@@ -19,7 +19,7 @@ Raspberry Pi 4, and make the baseline of 0028's condition 1 explicit.
   `src/remediation.rs` copies its rules from at `64d8a35`, is unchanged at `55d9957`.
 - **The kind runs**, on the maintainer's machine with the node image `.github/workflows/e2e.yml`
   pins: both scopes and the standby run, then `tests/e2e/upgrade.sh` in both scopes, since it
-  shares the changed `cleanup`. All passed after four faults, all in the test, each fixed in its
+  shares the changed `cleanup`. All passed after five faults, all in the test, each fixed in its
   own commit, with no check weakened and the fixture untouched:
   - On macOS's `/bin/bash` 3.2, `set -u` takes `"${a[@]}"` of an empty array for an unbound
     variable. `incident_elsewhere`, empty in the cluster scope since 2026-11-25, and the `places`
@@ -34,6 +34,12 @@ Raspberry Pi 4, and make the baseline of 0028's condition 1 explicit.
     Established.
   - The check that a `remediation ignored` line holds no field of a record allowed `time`, where
     every kausa line has `ts` (`src/log.rs`). It now allows `ts`.
+  - One cluster-scope run, at the same code as one that had passed, failed the row that `view`
+    lists the crasher's Incident while the Incident was there. The row piped `kubectl`'s output
+    into `grep -q`, which exits at its match; a `kubectl` still writing died of SIGPIPE, and
+    `pipefail` failed the row. The mechanism was reproduced in bash 3.2 without a cluster; that it
+    was this run's cause is inferred. The row now reads the list whole first, as the
+    Explanations' row does. No other `kubectl` output in the e2e scripts is piped into `grep -q`.
 - **The Pi numbers**: [The Incident resource on Raspberry
   Pi](../research/2026-11-30-incident-resource-on-raspberry-pi.md), bar by bar against 0028's
   wording, with bars 2 and 3 not shown and bar 1's memory held only under a reading.
@@ -58,3 +64,7 @@ Raspberry Pi 4, and make the baseline of 0028's condition 1 explicit.
   checked again with the resource installed, but not before the report's cases.
 - [Measure the Incident resource and the remediation report](../how-to/measure-incidents.md)
   still says bar 4 needs kurita "at its pinned version"; 0028 pins none.
+- `cargo deny --locked check` and `cargo audit` fail on 2026-12-07 with a `Cargo.lock` this part
+  did not change: `serde_json` 1.0.154 has RUSTSEC-2026-0649 and RUSTSEC-2026-0650, published on
+  2026-12-06 and fixed in 1.0.157, and `pin-project-lite` 0.2.17 is yanked. kausa parses the
+  model's answers with `serde_json`, so the bump is a change of its own, ahead of this one.

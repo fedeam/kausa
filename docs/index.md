@@ -252,5 +252,5 @@ checks](how-to/develop.md).
   written and not yet run;
   [2026-12-07 — The remediation report in kind, and 0028 on Raspberry
   Pi](journal/2026-12-07-the-remediation-report-in-kind.md): kurita's CustomResourceDefinition as
-  the e2e fixture, the report's kind cases run and four faults of the test fixed, and 0028's
+  the e2e fixture, the report's kind cases run and five faults of the test fixed, and 0028's
   conditions on three Raspberry Pi 4.
