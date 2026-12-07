@@ -2582,7 +2582,7 @@ for line in log.splitlines():
     except ValueError:
         continue
     if isinstance(entry, dict) and entry.get("msg") == "remediation ignored":
-        extra = set(entry) - {"msg", "level", "time", "reason", "namespace", "name"}
+        extra = set(entry) - {"ts", "level", "msg", "reason", "namespace", "name"}
         if extra:
             sys.exit("FAIL: a remediation ignored line has " + ", ".join(sorted(extra)))
 ' "$WORK/kausa.log"
