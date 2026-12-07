@@ -389,10 +389,6 @@ impl Table {
     }
 
     /// The record accepted for the entry at `slot`, if the slot still holds the Incident of `uid`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "--report-end comes with 0029's flags")
-    )]
     pub(crate) fn accepted(&self, slot: Slot, uid: Uid) -> Option<Accepted> {
         let entry = self.slots.get(slot.0)?.as_ref()?;
         let end = self.ends.get(slot.0)?;
@@ -434,10 +430,6 @@ impl Table {
     /// `first_seen` as its `firstSeenUnix`, whose closing was not taken, the oldest when two
     /// qualify; its closing is then taken. `None` is a closing that matches no Incident, counted
     /// `no-incident`, and so is every closing of a table that keeps no marks.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "--report-end comes with 0029's flags")
-    )]
     pub(crate) fn take_closing(&mut self, closing: &Closing) -> Option<(Slot, &Entry)> {
         let key = &closing.key;
         let term = self.term;

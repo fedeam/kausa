@@ -59,8 +59,10 @@ use crate::events::Writer;
 use crate::explain::{self, LogSource, Next, QUEUE_LIMIT, Settings, Shared, Work};
 use crate::fact;
 use crate::history::{self, History};
-use crate::incident::{EventView, Incident, PodView, Tracker, collect_signals, rollout_signals};
-use crate::incident_resource::table::Refusal;
+use crate::incident::{
+    Closing, EventView, Incident, PodView, Tracker, collect_signals, rollout_signals,
+};
+use crate::incident_resource::table::{Accepted, Refusal};
 use crate::incidents::{self, Incidents};
 use crate::leader::pure::{TIMINGS, Timings};
 use crate::leader::{self, KubeLease, LEASE_ERROR_PERIOD, LeaseApi, LeaseErrors, Lost, Term};
@@ -1061,11 +1063,13 @@ async fn lead<C: Cluster>(
     } = cluster.watch(&options.namespaces, options.rollouts);
     let mut readiness = Readiness::new(&options.namespaces, options.rollouts);
     let mut watch_errors = WatchErrors::default();
-    let mut state = State::default();
-    if reporter
+    // The Incidents whose end is reported, with the end report only
+    // (docs/adr/0029-incident-end-report.md).
+    let end_report = reporter
         .and_then(|r| r.incidents)
-        .is_some_and(|i| i.reports_end())
-    {
+        .filter(|i| i.reports_end());
+    let mut state = State::default();
+    if end_report.is_some() {
         state.drops = Drops::new(&options.namespaces);
     }
     let mut tracker = Tracker::new(options.settle);
@@ -1375,7 +1379,8 @@ async fn lead<C: Cluster>(
                 for (_, job) in ready {
                     enqueue(&mut queue, job, metrics, waiting)?;
                 }
-                for incident in state.tick(&mut tracker, now) {
+                let (incidents, closings) = state.tick(&mut tracker, now);
+                for incident in incidents {
                     metrics.inc("kausa_incidents_total", &[("detection", incident.key.detection.id())]);
                     let pods_total = state.pods_of(&incident.key.namespace, &incident.owner);
                     let statement = fact::statement(&incident, pods_total);
@@ -1394,6 +1399,10 @@ async fn lead<C: Cluster>(
                     if options.explain.is_some() {
                         enqueue(&mut queue, state.job(incident), metrics, waiting)?;
                     }
+                }
+                // Without the end report, the closings are dropped here.
+                if let Some(incidents) = end_report {
+                    close(&state, &closings, incidents, metrics, now)?;
                 }
                 let records = [state.pods.len(), state.events.len(), state.deployments.len()];
                 show_held(metrics, options.rollouts, records, lookup.cached());
@@ -1513,6 +1522,10 @@ fn show_zero_counters(metrics: &Metrics, options: &Options) {
     if options.incidents.is_some() {
         metrics.add(incidents::WRITE_ERRORS, &[], 0);
         metrics.add(incidents::SWEEP_ERRORS, &[], 0);
+    }
+    // The counters of the end report (docs/adr/0029-incident-end-report.md, point 6), only with it.
+    if options.incidents.is_some_and(|s| s.report_end) {
+        end::start_counters(metrics);
     }
     // The report of kurita's Remediations (docs/adr/0028-incident-resource-and-remediation-report.md,
     // points 6 and 10): its counters and its gauge only with the switch on.
@@ -1648,6 +1661,90 @@ fn owner_lookup_failed_fields(
     })
 }
 
+/// The closings of one tick, with the end report (docs/adr/0029-incident-end-report.md, points 1,
+/// 3 and 6). One that takes an Incident of the term is logged as `incident closed`, with the
+/// fields of its `closed` message, and counted by how it closed: `source-lost` when a watch that
+/// covers the Incident's namespace and counts for its detection dropped its records on a `403`
+/// after the last signal, `stopped-observing` otherwise. One that takes none is counted
+/// `no-incident`, and nothing else.
+fn close(
+    state: &State,
+    closings: &[Closing],
+    incidents: &Incidents<'_>,
+    metrics: &Metrics,
+    now: Timestamp,
+) -> io::Result<()> {
+    let at = Instant::now();
+    for closing in closings {
+        let taken = {
+            let mut table = incidents.table_mut();
+            let taken = table
+                .take_closing(closing)
+                .map(|(slot, entry)| (slot, entry.clone()));
+            taken.map(|(slot, entry)| {
+                let accepted = table.accepted(slot, entry.uid());
+                (entry, accepted)
+            })
+        };
+        let Some((entry, accepted)) = taken else {
+            metrics.inc(
+                end::ENDS,
+                &[("kind", "closed"), ("result", end::NO_INCIDENT)],
+            );
+            continue;
+        };
+        // How long before this tick the last signal was: a drop less long ago came after it.
+        let signal_age =
+            Duration::try_from(now.duration_since(closing.last_signal_at)).unwrap_or_default();
+        let how = if state
+            .drops
+            .lost_since(entry.detection(), entry.namespace(), signal_age, at)
+        {
+            end::How::SourceLost
+        } else {
+            end::How::StoppedObserving
+        };
+        // A target with no UID is no Pod's owner kausa can name.
+        let pods_now = entry
+            .target()
+            .uid()
+            .map_or(0, |uid| state.pods_in(entry.namespace(), &uid.to_string()));
+        let recorded = recorded(incidents, accepted);
+        // `None` only for `D008`, which the tracker never closes.
+        let Some(closed) = end::Closed::new(
+            &entry,
+            how,
+            (closing.last_signal_at, now),
+            pods_now,
+            recorded,
+        ) else {
+            continue;
+        };
+        metrics.inc(end::ENDS, &[("kind", "closed"), ("result", how.as_str())]);
+        log::info(
+            "incident closed",
+            crate::notification::closed_json_body(&closed, env!("CARGO_PKG_VERSION")),
+        )?;
+    }
+    Ok(())
+}
+
+/// What kausa holds of kurita's record for an Incident, `accepted` being the record accepted for
+/// it (`remediation.recorded`, docs/adr/0029-incident-end-report.md, point 4): `not-read` with the
+/// report off; else `yes` with a record accepted, whatever 0028's gauge reads now; else
+/// `source-missing` while that gauge is 0, and `no` once it is 1.
+fn recorded(incidents: &Incidents<'_>, accepted: Option<Accepted>) -> end::Recorded {
+    let Some(state) = incidents.remediations() else {
+        return end::Recorded::NotRead;
+    };
+    // An accepted `proposedAt` is a time 0028's check parsed, always in range.
+    match accepted.and_then(|a| Some((a.action, Timestamp::from_second(a.proposed_at).ok()?))) {
+        Some((action, at)) => end::Recorded::Yes(action, at),
+        None if state.ready() => end::Recorded::No,
+        None => end::Recorded::SourceMissing,
+    }
+}
+
 fn log_incident(incident: &Incident, pods_total: usize, statement: &str) -> io::Result<()> {
     let sample = &incident.sample;
     log::info(
@@ -1751,10 +1848,6 @@ impl Drops {
     }
 
     /// The last drop of a `kind` watch that covers `namespace`: the cluster's, or the namespace's.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the closings take it in the next change")
-    )]
     fn covering(&self, kind: Kind, namespace: &str) -> Option<Instant> {
         [None, Some(namespace)]
             .into_iter()
@@ -1768,10 +1861,6 @@ impl Drops {
     /// Deployments watch for `D014`, the Events watch for the `event` basis, and the Pods watch as
     /// well for `D006`, `D007` and `D010`, whose Events give a signal only while kausa holds
     /// their Pod. `D008` has none.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the closings take it in the next change")
-    )]
     fn lost_since(
         &self,
         detection: Detection,
@@ -2012,7 +2101,7 @@ impl State {
         });
     }
 
-    fn tick(&self, tracker: &mut Tracker, now: Timestamp) -> Vec<Incident> {
+    fn tick(&self, tracker: &mut Tracker, now: Timestamp) -> (Vec<Incident>, Vec<Closing>) {
         let pods: Vec<_> = self
             .pods
             .values()
@@ -2029,9 +2118,7 @@ impl State {
         let mut signals = collect_signals(&pods, &events, now, EVENT_FRESHNESS);
         let rollouts: Vec<_> = self.deployments.values().collect();
         signals.extend(rollout_signals(&rollouts, now));
-        // Nothing consumes the closings yet (docs/adr/0029-incident-end-report.md, point 1).
-        let (incidents, _closings) = tracker.tick(now, signals);
-        incidents
+        tracker.tick(now, signals)
     }
 
     /// The fact of `incident` for the fact slot, with `facts` from its statement. With
@@ -2195,9 +2282,14 @@ impl State {
     /// A controller reference kausa does not follow is kept as the Pod carries it, UID included
     /// (`owner.rs`), so the UID alone would count a Pod of another namespace that names it.
     fn pods_of(&self, namespace: &str, owner: &OwnerRef) -> usize {
+        self.pods_in(namespace, &owner.uid)
+    }
+
+    /// The Pods kausa holds in `namespace` whose top-level owner has the UID `uid`.
+    fn pods_in(&self, namespace: &str, uid: &str) -> usize {
         self.pods
             .values()
-            .filter(|(record, o, _)| record.namespace == namespace && o.uid == owner.uid)
+            .filter(|(record, o, _)| record.namespace == namespace && o.uid == uid)
             .count()
     }
 }
@@ -2808,6 +2900,194 @@ mod tests {
         assert!(!cluster.lost_since(PodCreate, "c", age, now));
         assert_eq!(cluster.at.len(), 3);
         assert_eq!(drops_of(&["a", "b"]).at.len(), 9);
+    }
+
+    /// The Incidents of an API server never reached, with the end report and, with
+    /// `remediations`, the remediation report, holding `entry` in a new term.
+    fn ending(
+        remediations: bool,
+        entry: crate::incident_resource::table::Entry,
+    ) -> Incidents<'static> {
+        let settings = crate::incidents::Settings {
+            report_remediations: remediations,
+            report_end: true,
+            ..INCIDENTS
+        };
+        let incidents = Incidents::new(
+            crate::incidents::tests::client("http://127.0.0.1:9"),
+            settings,
+            crate::incidents::tests::metrics(),
+        );
+        incidents.table_mut().begin_term();
+        incidents
+            .table_mut()
+            .insert(entry, Instant::now())
+            .expect("room in the table");
+        incidents
+    }
+
+    /// The closing of `entry`'s Incident, whose last signal was at `last_signal_at`.
+    fn closing_of(
+        entry: &crate::incident_resource::table::Entry,
+        last_signal_at: Timestamp,
+    ) -> Closing {
+        Closing {
+            key: crate::incident::IncidentKey {
+                namespace: entry.namespace().into(),
+                owner_kind: entry.target().kind().into(),
+                owner_name: entry.target().name().into(),
+                detection: entry.detection(),
+            },
+            first_seen: entry.first_seen(),
+            last_signal_at,
+        }
+    }
+
+    fn at(text: &str) -> Timestamp {
+        text.parse().expect("a timestamp")
+    }
+
+    fn closed(metrics: &Metrics, result: &str) -> u64 {
+        metrics.counter(end::ENDS, &[("kind", "closed"), ("result", result)])
+    }
+
+    #[test]
+    fn a_closing_is_counted_by_how_it_closed_and_takes_its_incident_once() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let entry = crate::remediation::example_entry(Detection::CrashLoop, "5d0c2b7e9a1f4c38");
+        let closing = closing_of(&entry, at("2026-11-24T10:05:00Z"));
+        let now = at("2026-11-24T10:20:00Z");
+        // No drop: it stopped observing, and the closing takes the Incident.
+        let incidents = ending(false, entry.clone());
+        let metrics = incidents.metrics();
+        let mut state = State {
+            drops: drops_of(&["shop", "pay"]),
+            ..State::default()
+        };
+        close(
+            &state,
+            std::slice::from_ref(&closing),
+            &incidents,
+            metrics,
+            now,
+        )
+        .expect("the log");
+        assert_eq!(closed(metrics, "stopped-observing"), 1);
+        // The same closing again matches no Incident: counted, and nothing else.
+        close(
+            &state,
+            std::slice::from_ref(&closing),
+            &incidents,
+            metrics,
+            now,
+        )
+        .expect("the log");
+        assert_eq!(closed(metrics, end::NO_INCIDENT), 1);
+        assert_eq!(closed(metrics, "stopped-observing"), 1);
+        // A drop before the last signal, or of another namespace, or of a watch that does not
+        // count for the detection: still stopped observing.
+        let incidents = ending(false, entry.clone());
+        let metrics = incidents.metrics();
+        let long_ago = Instant::now()
+            .checked_sub(Duration::from_secs(20 * 60))
+            .expect("an earlier instant");
+        state.drops.record(Kind::Pods, &ns("shop"), long_ago);
+        state.on_watch_error(Kind::Pods, &ns("pay"), &forbidden_errors().remove(0));
+        state.on_watch_error(Kind::Events, &ns("shop"), &forbidden_errors().remove(0));
+        close(
+            &state,
+            std::slice::from_ref(&closing),
+            &incidents,
+            metrics,
+            now,
+        )
+        .expect("the log");
+        assert_eq!(closed(metrics, "stopped-observing"), 1);
+        assert_eq!(closed(metrics, "source-lost"), 0);
+        // The Pods watch of its namespace refused after the last signal: the source was lost.
+        let incidents = ending(false, entry);
+        let metrics = incidents.metrics();
+        state.on_watch_error(Kind::Pods, &ns("shop"), &forbidden_errors().remove(0));
+        close(
+            &state,
+            std::slice::from_ref(&closing),
+            &incidents,
+            metrics,
+            now,
+        )
+        .expect("the log");
+        assert_eq!(closed(metrics, "source-lost"), 1);
+        assert_eq!(closed(metrics, "stopped-observing"), 0);
+    }
+
+    #[test]
+    fn the_pods_held_now_are_those_of_the_target_in_its_namespace() {
+        let mut state = State::default();
+        let deployment = |uid: &str| OwnerRef {
+            api_version: "apps/v1".into(),
+            kind: "Deployment".into(),
+            name: "web".into(),
+            uid: uid.into(),
+        };
+        let target = "00000000-0000-4000-8000-000000000003";
+        for (namespace, name, uid) in [
+            ("shop", "web-1", target),
+            ("shop", "web-2", target),
+            ("pay", "web-3", target),
+            ("shop", "api-1", "00000000-0000-4000-8000-000000000004"),
+        ] {
+            let record = PodRecord {
+                namespace: namespace.into(),
+                name: name.into(),
+                uid: pod_uid(namespace, name),
+                ..PodRecord::default()
+            };
+            state
+                .pods
+                .insert(record.uid.clone(), (record, deployment(uid), true));
+        }
+        assert_eq!(state.pods_in("shop", target), 2);
+        assert_eq!(state.pods_in("pay", target), 1);
+        assert_eq!(state.pods_in("other", target), 0);
+    }
+
+    #[test]
+    fn what_kausa_holds_of_kuritas_record_follows_the_order_of_point_4() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let entry = crate::remediation::example_entry(Detection::CrashLoop, "5d0c2b7e9a1f4c38");
+        let proposed = at("2026-11-24T10:02:00Z");
+        let accepted = Accepted {
+            action: crate::remediation::Action::RolloutUndo,
+            proposed_at: proposed.as_second(),
+        };
+        let yes = end::Recorded::Yes(crate::remediation::Action::RolloutUndo, proposed);
+        // The report off: not read, whatever is held.
+        let off = ending(false, entry.clone());
+        assert_eq!(recorded(&off, Some(accepted)), end::Recorded::NotRead);
+        assert_eq!(recorded(&off, None), end::Recorded::NotRead);
+        // On, before its watch has listed: the source is missing, unless a record was accepted.
+        let on = ending(true, entry);
+        let source = on.remediations().expect("the report is on");
+        source.begin(&[]);
+        assert_eq!(recorded(&on, None), end::Recorded::SourceMissing);
+        assert_eq!(recorded(&on, Some(accepted)), yes);
+        // Once it has listed: no record, or the one accepted.
+        let (metrics, term) = (Metrics::default(), Term::unbounded());
+        let notifier = crate::notify::Notifier::new(
+            "http://192.0.2.1/hook".parse().expect("a URL"),
+            crate::notify::Format::Json,
+            None,
+            true,
+        )
+        .expect("a notifier");
+        let outbox = Outbox::new(&notifier, Duration::ZERO, 30, &metrics, &term);
+        remediations::handle(&CLUSTER, Ok(watcher::Event::InitDone), &on, &outbox)
+            .expect("the log");
+        assert!(source.ready());
+        assert_eq!(recorded(&on, None), end::Recorded::No);
+        assert_eq!(recorded(&on, Some(accepted)), yes);
     }
 
     #[test]
@@ -3693,7 +3973,7 @@ mod tests {
             block_on(state.on_event(&CLUSTER, watcher::Event::Apply(event), &Parents))
                 .expect("the log is written");
             let mut tracker = Tracker::new(SignedDuration::from_secs(60));
-            let incidents = state.tick(&mut tracker, Timestamp::now());
+            let (incidents, _) = state.tick(&mut tracker, Timestamp::now());
             assert_eq!(incidents.len(), 1, "{about:?}");
             let incident = incidents.into_iter().next().expect("an incident");
             assert_eq!(incident.key.detection.id(), id, "{about:?}");
@@ -3777,7 +4057,7 @@ mod tests {
             [(Hop::ReplicaSet, "orphan-5d4c3b2a1".to_owned())]
         );
         let mut tracker = Tracker::new(SignedDuration::from_secs(60));
-        let incidents = state.tick(&mut tracker, Timestamp::now());
+        let (incidents, _) = state.tick(&mut tracker, Timestamp::now());
         assert_eq!(incidents.len(), 1, "{incidents:?}");
         let incident = &incidents[0];
         assert_eq!(incident.key.detection.id(), "D011");
@@ -5084,11 +5364,11 @@ mod tests {
 
         let mut tracker = Tracker::new(SignedDuration::from_secs(60));
         let now = Timestamp::now();
-        assert!(state.tick(&mut tracker, now).is_empty());
+        assert!(state.tick(&mut tracker, now).0.is_empty());
         let later = now
             .checked_add(SignedDuration::from_secs(60))
             .expect("a valid time");
-        let incidents = state.tick(&mut tracker, later);
+        let (incidents, _) = state.tick(&mut tracker, later);
         assert_eq!(incidents.len(), 1, "{incidents:?}");
         let incident = incidents.into_iter().next().expect("an incident");
         assert_eq!(
@@ -5998,7 +6278,7 @@ mod tests {
             on_pod(&mut state, &CLUSTER, watcher::Event::Apply(pod.clone()));
         }
         let mut tracker = Tracker::new(SignedDuration::ZERO);
-        let incidents = state.tick(&mut tracker, Timestamp::now());
+        let (incidents, _) = state.tick(&mut tracker, Timestamp::now());
         assert_eq!(incidents.len(), pods.len(), "one incident per Pod");
         incidents.into_iter().map(|i| state.job(i)).collect()
     }
@@ -7223,6 +7503,37 @@ mod tests {
     }
 
     #[test]
+    fn the_start_shows_the_end_counters_at_0_only_with_the_end_report() {
+        let render = |settings| {
+            let metrics = Metrics::default();
+            let options = Options {
+                incidents: Some(settings),
+                ..default_options()
+            };
+            show_start(&metrics, &options, None, Instant::now());
+            metrics.render()
+        };
+        let off = render(INCIDENTS);
+        let on = render(crate::incidents::Settings {
+            report_end: true,
+            ..INCIDENTS
+        });
+        let of_ends = |line: &str| {
+            [end::ENDS, end::NOTIFICATIONS, end::LOST]
+                .iter()
+                .any(|name| line.contains(name))
+        };
+        assert!(!off.lines().any(of_ends), "{off}");
+        let series = on.lines().filter(|l| of_ends(l) && !l.starts_with('#'));
+        // 0029's point 6: 8 results, 2 × 4 outcomes and 2 kinds lost, each at 0.
+        assert_eq!(series.clone().count(), 18, "{on}");
+        assert!(series.clone().all(|l| l.ends_with(" 0")), "{on}");
+        // Nothing else differs.
+        let rest: Vec<&str> = on.lines().filter(|l| !of_ends(l)).collect();
+        assert_eq!(rest, off.lines().collect::<Vec<_>>());
+    }
+
+    #[test]
     fn the_start_exposition_with_the_defaults_is_the_golden_file() {
         // Rendered by the code before incidents could be turned on, and kept byte for byte: a
         // feature that is off by default shows nothing new (tests/golden/metrics-start.prom).
@@ -7951,7 +8262,7 @@ mod tests {
     fn facts_of(state: &State) -> (Fact, Fact) {
         let now = Timestamp::now();
         let mut tracker = Tracker::new(SignedDuration::ZERO);
-        let incidents = state.tick(&mut tracker, now);
+        let (incidents, _) = state.tick(&mut tracker, now);
         assert_eq!(incidents.len(), 1);
         let incident = &incidents[0];
         let facts = || fact::statement(incident, 1).facts;

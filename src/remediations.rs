@@ -374,6 +374,13 @@ impl State {
         }
     }
 
+    /// Whether every watch of the term has listed since its last failure: what `SOURCE_READY`
+    /// reads while the term holds. Before the first term, no watch has.
+    pub(crate) fn ready(&self) -> bool {
+        let listed = self.listed.borrow();
+        !listed.is_empty() && listed.values().all(|&done| done)
+    }
+
     /// Records whether `watch` has listed, and says whether every watch of the term has.
     fn set_listed(&self, watch: &WatchKey, done: bool) -> bool {
         let mut listed = self.listed.borrow_mut();
@@ -1006,6 +1013,8 @@ mod tests {
             let term = Term::unbounded();
             let outbox = outbox_with(metrics, &term);
             let state = incidents.remediations().expect("the report is on");
+            // Before the first term, no watch has listed.
+            assert!(!state.ready());
             state.begin(&["shop".to_owned(), "pay".to_owned()]);
             let gauge = |metrics: &Metrics| source_ready(metrics).unwrap_or_default();
             if refused_first {
@@ -1017,9 +1026,11 @@ mod tests {
                 handle(&shop, list_failed(403), &incidents, &outbox).expect("the log");
             }
             assert_eq!(gauge(metrics), "kausa_remediation_source_ready 0");
+            assert!(!state.ready());
             // The refused namespace lists: both have, and the source is ready.
             handle(&shop, Ok(watcher::Event::InitDone), &incidents, &outbox).expect("the log");
             assert_eq!(gauge(metrics), "kausa_remediation_source_ready 1");
+            assert!(state.ready());
             // One fails again: 0, though the other still lists.
             handle(&pay, list_failed(403), &incidents, &outbox).expect("the log");
             assert_eq!(gauge(metrics), "kausa_remediation_source_ready 0");
