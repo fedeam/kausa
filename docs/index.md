@@ -249,4 +249,8 @@ checks](how-to/develop.md).
   [2026-11-28 — The remediation report and the incident
   measurements](journal/2026-11-28-the-remediation-report.md): 0028's point 6 in the code, off by
   default, with its kind cases written and not run, and the scripts for 0028's bars and probes,
-  written and not yet run.
+  written and not yet run;
+  [2026-12-07 — The remediation report in kind, and 0028 on Raspberry
+  Pi](journal/2026-12-07-the-remediation-report-in-kind.md): kurita's CustomResourceDefinition as
+  the e2e fixture, the report's kind cases run and four faults of the test fixed, and 0028's
+  conditions on three Raspberry Pi 4.
