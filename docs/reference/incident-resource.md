@@ -215,8 +215,9 @@ each kept at least 6 hours, and none of a previous process. A Remediation of an 
 does not hold is counted as `incident-unknown` and not sent. While a create waits for its answer,
 at most 10 seconds, kausa reads no Remediation, so one written as soon as the server stored the
 Incident still finds its entry. A create the server stored but whose answer was lost or came after
-the 10 seconds leaves no entry, and a Remediation of that Incident is `incident-unknown`. Once a message is queued for an
-Incident, the table marks its entry, and a second Remediation for it is a `duplicate`. The checks,
+the 10 seconds leaves no entry, and a Remediation of that Incident is `incident-unknown`. Once a
+message is queued for an Incident, the table marks its entry, and a second Remediation for it is a
+`duplicate`. The checks,
 the message and its bounds: [The `remediation`
 message](data-sent-in-notifications.md#the-remediation-message).
 
