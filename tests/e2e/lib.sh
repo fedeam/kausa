@@ -47,8 +47,16 @@ CHECK_REQUESTS=0
 k() { kubectl --context "$CONTEXT" "$@"; }
 h() { helm --kube-context "$CONTEXT" "$@"; }
 
+# Set by run.sh and upgrade.sh right before their last line. bash 3.2 runs the EXIT trap with
+# status 0 when set -u stops the script, so cleanup takes a script that exits 0 without it for one
+# that stopped early.
+FINISHED=
 cleanup() {
   status=$?
+  if [ "$status" -eq 0 ] && [ "$FINISHED" != yes ]; then
+    echo "FAIL: the script stopped before its last check" >&2
+    status=1
+  fi
   [ -n "${LOGS_PID:-}" ] && kill "$LOGS_PID" 2>/dev/null || true
   if [ "$status" -ne 0 ]; then
     # Every kausa Pod's log: with two replicas, the leader's and the standby's.

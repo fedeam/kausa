@@ -447,7 +447,9 @@ comes back, and it never shows in an Event.
 too. `kausa_notifications_total{outcome="dropped"}` counts notifications pushed out of the queue
 of 16 by a burst, `kausa_notifications_total{outcome="capped"}` the `detected` messages over
 `--notify-max-per-hour`, and `kausa_notifications_retried_total` second attempts; none has an
-alert.
+alert. None of them counts a `remediation` message (`--report-remediations`), which has its own
+counter, `kausa_remediation_notifications_total{outcome}`, and no alert: a writer of kurita's
+Remediations cannot make this alert fire or hide a failure behind its own.
 
 **When it does not fire:** without notifications; it resolves about an hour after the last
 failure.
@@ -468,7 +470,11 @@ failure.
 
 The relists (`kausa_watch_relists_total`, normal after an expired resource version), the facts
 dropped from a full fact queue (`kausa_facts_dropped_total`) and the reasons left out of a
-statement (`kausa_fact_reasons_omitted_total`), whose rates nobody has measured, the call
+statement (`kausa_fact_reasons_omitted_total`), whose rates nobody has measured, the four
+counters of the Incidents (`kausa_incidents_refused_total`, `kausa_incident_write_errors_total`,
+`kausa_incidents_deleted_total` and `kausa_incident_sweep_errors_total`, shown only with
+`--incidents`; [Incident resource](incident-resource.md#refusals-log-lines-and-counters)), whose
+rates nobody has measured either, the call
 duration histogram (no latency objective exists), the record and cache gauges (no threshold has
 been measured) and `kausa_answer_redactions_total`, whose alert waits for a measured rate ([0022. Pass the model's
 answer through the pattern redaction rules before it is written anywhere, and redact the query of

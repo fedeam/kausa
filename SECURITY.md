@@ -40,9 +40,19 @@ These are vulnerabilities, not ordinary bugs:
   or `facts` of a notification) that holds a byte outside letters, digits, spaces and `.,:()-`, a
   value that kausa did not fix or check, or any text a model or a tenant wrote;
 - kausa reading, or asking for permission to read, Secrets or ConfigMaps, or writing anything but
-  Events, with `--history` its own Explanations and, with `--leader-lease`, the `spec` (and the
+  Events, with `--history` its own Explanations, with `--incidents` its own Incidents (`create`,
+  and a `delete` with UID and `resourceVersion` preconditions; never a `get`, `watch`, `patch`,
+  `update` or a write of `incidents/status`), and, with `--leader-lease`, the `spec` (and the
   `resourceVersion` precondition) of its one Lease; or asking for any verb on Leases but `get` and
-  `patch` on that one Lease in its own namespace;
+  `patch` on that one Lease in its own namespace; or, with `--report-remediations`, asking for any
+  verb on kurita's `remediations` but `list` and `watch`, or any verb on them without it;
+- a field of a Remediation other than its action id and `proposedAt` reaching a notification, an
+  Event, a request to the model, a metric or kausa's state, a Remediation's namespace or name
+  reaching the log before its pattern is checked, a `remediation` message for an Incident kausa
+  did not create in this process or for an action [the actions
+  table](docs/reference/data-sent-in-notifications.md#the-actions-kausa-reports) does not allow
+  for its detection, more than one such message per Incident, or a stored Remediation that makes
+  kausa crash;
 - a value read from kausa's Lease (its holder, times or labels) reaching kausa's log, a request to
   the model, an Event, an Explanation, a notification or a metric, or a stored Lease that makes
   kausa crash;
@@ -92,35 +102,44 @@ model's](docs/adr/0027-fact-statement-for-the-detections.md))), and serves metri
 keeps each explained incident's full explanations in an Explanation object in that namespace and
 deletes old ones ([0014. Keep each incident's full explanations in a namespaced Explanation
 resource, off by default](docs/adr/0014-explanation-history.md)), since v0.3.0. With
+`--incidents` (off by default; the chart's `incidents.enabled`; in `main` for the release after
+v0.6.3), it also creates one immutable Incident object per settled incident in that namespace,
+holding only what a fact statement may hold and the typed values of its schema, and deletes old
+ones ([0028. Publish each incident as an immutable Incident that only kausa writes, and report by
+webhook what kurita proposed for it, both off by
+default](docs/adr/0028-incident-resource-and-remediation-report.md), accepted on 2026-12-07;
+[Incident resource](docs/reference/incident-resource.md)); its kind cases passed in both scopes in
+CI on 2026-11-25. With `--report-remediations` as well (off by default; the chart's
+`incidents.reportRemediations`; in the code as of 2026-11-28, not released, its kind cases
+passed in both scopes on 2026-12-07), it lists and watches kurita's Remediations and posts
+the action kurita proposed for an Incident, and when, to the webhook (0028's point 6). With
 `--notify-url-file` (off by default; the chart's `notifications.enabled`; since v0.3.0), it also
 posts each settled incident (`detected`, since the release after v0.6.3, with or without
-`--endpoint`) and each new explanation to one webhook, with the real names of the namespace and the top-level owner ([0015.
-Post each new explanation to one optional webhook, as JSON, Slack or
-Telegram](docs/adr/0015-notifications.md)). Each of these is implemented: the redaction, the prompt's validation, the
-budget, the Event writes and the metrics responder have unit tests, and the permissions are
-checked by the kind test (`kubectl auth can-i`, what is allowed and what must be refused) in both
-`rbac.scope`s: every namespace with `cluster`, or the listed namespaces only with `namespaced`
-([0013. Offer a namespaced install mode: one watch pair and one Role per listed namespace, and
-nothing cluster-wide](docs/adr/0013-namespaced-install-mode.md)). Since v0.4.0, kausa also
-watches Deployments, unless `--no-rollouts` (the chart's `rollouts:
-false`), to explain a rollout past its progress deadline (`D014`) ([0018. Explain a Deployment past
-its progress deadline (`D014`) from a Deployment watch that is on by default, and add nothing for
-StatefulSets or DaemonSets](docs/adr/0018-stuck-rollouts.md)). Also since v0.4.0, the chart's
-`replicaCount: 2` (off by default) runs a second replica as a standby: both run `kausa run
---leader-lease <release namespace>/<full name>-leader`, and only the one that holds that Lease
-watches, explains and writes; the other reads the Lease every 5 s and takes it over if the leader
-stops renewing it ([0019. Offer an optional standby replica that takes over through a
-chart-created Lease, elected by kausa's own code](docs/adr/0019-high-availability.md)). A hosted
-provider over HTTPS (the distroless CA bundle with rustls) was tried on 2026-10-30. Starts were
-measured in kind with up to 10,000 Pods ([Thousands of
-Pods](docs/research/2026-10-28-thousands-of-pods.md), [List
-pages](docs/research/2026-11-02-list-pages.md)). Since v0.5.0,
-`kausa check-endpoint`, which the chart runs as its `helm test`, sends one synthetic request to
-the endpoint on demand, and `kausa run` holds its calls behind a breaker while the endpoint fails
-([0020. Check the model endpoint on demand with `kausa check-endpoint` and `helm test`, and hold
-calls behind a breaker while it fails](docs/adr/0020-check-the-endpoint.md)); the breaker and the
-test Pod are checked by unit tests and the renders, and the kind test that exercises them runs in
-CI. Not tested yet: long runs
+`--endpoint`) and each new explanation to one webhook, with the real names of the namespace and the
+top-level owner ([0015. Post each new explanation to one optional webhook, as JSON, Slack or
+Telegram](docs/adr/0015-notifications.md)). Each of these is implemented: the redaction, the
+prompt's validation, the budget, the Event writes and the metrics responder have unit tests, and the
+permissions are checked by the kind test (`kubectl auth can-i`, what is allowed and what must be
+refused) in both `rbac.scope`s: every namespace with `cluster`, or the listed namespaces only with
+`namespaced` ([0013. Offer a namespaced install mode: one watch pair and one Role per listed
+namespace, and nothing cluster-wide](docs/adr/0013-namespaced-install-mode.md)). Since v0.4.0, kausa
+also watches Deployments, unless `--no-rollouts` (the chart's `rollouts: false`), to explain a
+rollout past its progress deadline (`D014`) ([0018. Explain a Deployment past its progress deadline
+(`D014`) from a Deployment watch that is on by default, and add nothing for StatefulSets or
+DaemonSets](docs/adr/0018-stuck-rollouts.md)). Also since v0.4.0, the chart's `replicaCount: 2` (off
+by default) runs a second replica as a standby: both run `kausa run --leader-lease <release
+namespace>/<full name>-leader`, and only the one that holds that Lease watches, explains and writes;
+the other reads the Lease every 5 s and takes it over if the leader stops renewing it ([0019. Offer
+an optional standby replica that takes over through a chart-created Lease, elected by kausa's own
+code](docs/adr/0019-high-availability.md)). A hosted provider over HTTPS (the distroless CA bundle
+with rustls) was tried on 2026-10-30. Starts were measured in kind with up to 10,000 Pods
+([Thousands of Pods](docs/research/2026-10-28-thousands-of-pods.md), [List
+pages](docs/research/2026-11-02-list-pages.md)). Since v0.5.0, `kausa check-endpoint`, which the
+chart runs as its `helm test`, sends one synthetic request to the endpoint on demand, and `kausa
+run` holds its calls behind a breaker while the endpoint fails ([0020. Check the model endpoint on
+demand with `kausa check-endpoint` and `helm test`, and hold calls behind a breaker while it
+fails](docs/adr/0020-check-the-endpoint.md)); the breaker and the test Pod are checked by unit tests
+and the renders, and the kind test that exercises them runs in CI. Not tested yet: long runs
 ([Architecture](docs/explanation/architecture.md)).
 
 **Who controls kausa's inputs.** Anyone who can create or change a workload in a watched namespace
@@ -158,21 +177,24 @@ kausa must:
   write Events, `get` on ReplicaSets and Jobs, `list` and `watch` on Deployments only while the
   Deployment watch is on (no `get`, no write, nothing on StatefulSets or DaemonSets), `get` on
   `pods/log` only while log collection is on, `list`, `create`, `patch` and `delete` on its own `explanations` only while it writes
-  history, and `get` and `patch` on its one Lease, `<full name>-leader` in its own namespace,
-  only with `replicaCount: 2` (the same Role in both scopes; never `create`, `update`, `list`,
-  `watch` or `delete` on Leases, and no other Lease). Never any verb on CustomResourceDefinitions: the chart installs the CRD, kausa never
-  does. Never Secrets, never ConfigMaps, no other write verb, no `exec`, no wildcards
+  history, `create`, `list` and `delete` on `incidents` only while it writes Incidents (never
+  `get`, `watch`, `patch`, `update`, `deletecollection` or `incidents/status`), `list` and
+  `watch` on kurita's `remediations` only while it reports them (never a write), and `get` and
+  `patch` on its one Lease, `<full name>-leader` in its own namespace, only with `replicaCount: 2`
+  (the same Role in both scopes; never `create`, `update`, `list`, `watch` or `delete` on Leases,
+  and no other Lease). Never any verb on CustomResourceDefinitions: the chart installs the CRD,
+  kausa never does. Never Secrets, never ConfigMaps, no other write verb, no `exec`, no wildcards
   ([Permissions](docs/reference/permissions.md), [0009. Run with read-only permissions that never
   include Secrets](docs/adr/0009-least-privilege-rbac.md)), in every namespace with
-  `rbac.scope=cluster`, or only in the namespaces of `rbac.namespaces` with
-  `rbac.scope=namespaced`, where the chart creates nothing cluster-scoped. `rbac.scope` has no
-  default, so an upgrade that resets the values fails instead of widening a namespaced install to
-  the whole cluster: keep the `rbac` values in a values file passed on every upgrade, or upgrade
-  with `--reuse-values`. Pod and Deployment objects arrive whole from the API
-  server, inline environment values and arguments included; kausa reduces each to the small record
-  in [Architecture](docs/explanation/architecture.md) at once, and never logs, formats or returns
-  a raw object. A Deployment's record keeps no template, label, other annotation or condition
-  message, and is kept only while the Deployment is stalled.
+  `rbac.scope=cluster`, or only in the namespaces of `rbac.namespaces` with `rbac.scope=namespaced`,
+  where the chart creates nothing cluster-scoped. `rbac.scope` has no default, so an upgrade that
+  resets the values fails instead of widening a namespaced install to the whole cluster: keep the
+  `rbac` values in a values file passed on every upgrade, or upgrade with `--reuse-values`. Pod and
+  Deployment objects arrive whole from the API server, inline environment values and arguments
+  included; kausa reduces each to the small record in
+  [Architecture](docs/explanation/architecture.md) at once, and never logs, formats or returns a raw
+  object. A Deployment's record keeps no template, label, other annotation or condition message, and
+  is kept only while the Deployment is stalled.
 - **Never send anything unredacted to the model, and only to the configured places.** A request carries only the fields in
   [Data sent to the provider](docs/reference/data-sent-to-the-provider.md), with names replaced by
   pseudonyms and free text passed through the redaction rules
@@ -369,6 +391,16 @@ kausa must:
   of others. Messages dropped when kausa stops or its lease term ends owe nothing. Whoever can
   create Pods in a watched namespace still decides which incidents there are, so the cap bounds
   the channel, not who fills it.
+- **Whoever can write Remediations can make kausa post.** With `--report-remediations`, a
+  Remediation that names an Incident kausa created, with a matching fingerprint, detection and
+  object and an action allowed for that detection, becomes a `remediation` message. Anyone the
+  cluster lets create Remediations, not only kurita, can choose which of the allowed actions is
+  posted and when, once per Incident. They cannot choose any text: the message holds only fields
+  of kausa's own Incident, the action id from a fixed list and the time, cut to the second. The
+  messages are bounded by one per Incident, a cap of their own of `--notify-max-per-hour`, and the
+  queue of 16, from which they are dropped first and where they wait behind every `detected` and
+  `explained` message. A posted action is a proposal of kurita's, not something kausa checked
+  would help or did.
 - **Facts and the model's text are told apart by a mark.** The `Explained` Event, the Slack and
   Telegram texts and the `json` body's `explanation` key are the model's, and the first two start
   with `Model's explanation, not verified:`. The mark is a fixed string, not a guarantee: injected

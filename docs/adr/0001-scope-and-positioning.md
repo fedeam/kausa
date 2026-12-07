@@ -147,3 +147,6 @@ also reads one resource of another project, kurita's Remediations, and posts by 
 proposed. kausa still changes no workload, patches nothing else and never remediates. This takes
 effect only when 0028 is accepted, which needs its bars measured and kurita's ADR 0008 accepted;
 until then the text above holds.
+
+Update 2026-12-07: [0028](0028-incident-resource-and-remediation-report.md) was accepted on
+2026-12-07; its update of 2026-11-24 above takes effect.

@@ -1,0 +1,463 @@
+# kurita's Remediation CustomResourceDefinition, for the remediation report's kind cases
+# (tests/e2e/run.sh). Not written here: everything below this header is the output of kurita's
+# chart, the template charts/kurita/templates/remediation-crd.yaml at kurita's commit
+# 55d9957, rendered with the chart's defaults, the Kubernetes version of the e2e's node image
+# (.github/workflows/e2e.yml) and rbac.scope=cluster, which the chart requires and which the
+# CustomResourceDefinition does not read. Never edit it by hand. To regenerate it, from kausa's
+# root with a checkout of kurita at that commit in $KURITA, keep these lines and replace the rest
+# with the output of:
+#   helm template kurita "$KURITA/charts/kurita" --kube-version 1.36.4 --set rbac.scope=cluster --show-only templates/remediation-crd.yaml
+---
+# Source: kurita/templates/remediation-crd.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: remediations.kurita.fedeam.com
+  labels:
+    app.kubernetes.io/name: kurita
+    app.kubernetes.io/instance: kurita
+    app.kubernetes.io/version: "0.1.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: kurita-0.1.0-dev
+spec:
+  group: kurita.fedeam.com
+  scope: Namespaced
+  names:
+    kind: Remediation
+    listKind: RemediationList
+    plural: remediations
+    singular: remediation
+  conversion:
+    strategy: None
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          description: 'What kurita decided for one kausa Incident, written by kurita: one object
+            per Incident, named kurita.<fingerprint>.<firstSeenUnix> after it, in its namespace.
+            Its create is kurita''s claim on the Incident. v0.1 only proposes: nothing here
+            was executed.'
+          properties:
+            spec:
+              description: What kurita decided for one Incident, written once by kurita when
+                it creates the object. It is required and immutable, for kurita and for everyone
+                else.
+              properties:
+                action:
+                  description: The outcome's id, from the closed vocabulary.
+                  enum:
+                  - none
+                  - needs-human
+                  - inspect
+                  - rollout-undo
+                  - delete-evicted-pods
+                  - raise-memory-limit
+                  - set-image-pull-policy
+                  maxLength: 21
+                  type: string
+                decider:
+                  description: What chose the outcome. v0.1 has only the rules table.
+                  enum:
+                  - table
+                  maxLength: 5
+                  type: string
+                deleteEvictedPods:
+                  description: The parameters of delete-evicted-pods, which no detection may
+                    record in v0.1.
+                  properties:
+                    owner:
+                      description: The ReplicaSet that controls every Pod, in this object's
+                        namespace.
+                      properties:
+                        name:
+                          description: The ReplicaSet's name.
+                          maxLength: 253
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                          type: string
+                        uid:
+                          description: The ReplicaSet's UID.
+                          maxLength: 36
+                          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                          type: string
+                      required:
+                      - name
+                      - uid
+                      type: object
+                    pods:
+                      description: The evicted Pods, the earliest failed first.
+                      items:
+                        description: One evicted Pod, in this object's namespace.
+                        properties:
+                          name:
+                            description: The Pod's name.
+                            maxLength: 253
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                            type: string
+                          uid:
+                            description: The Pod's UID.
+                            maxLength: 36
+                            pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                            type: string
+                        required:
+                        - name
+                        - uid
+                        type: object
+                      maxItems: 20
+                      type: array
+                  required:
+                  - owner
+                  - pods
+                  type: object
+                incident:
+                  description: 'The Incident this records: the one whose name is this object''s
+                    with kausa. in place of kurita.'
+                  properties:
+                    detection:
+                      description: The Incident's detection.
+                      enum:
+                      - D001
+                      - D002
+                      - D003
+                      - D004
+                      - D005
+                      - D006
+                      - D007
+                      - D008
+                      - D009
+                      - D010
+                      - D011
+                      - D012
+                      - D013
+                      - D014
+                      maxLength: 4
+                      type: string
+                    fingerprint:
+                      description: The Incident's fingerprint, 16 lowercase hexadecimal digits.
+                      maxLength: 16
+                      pattern: ^[0-9a-f]{16}$
+                      type: string
+                    name:
+                      description: The Incident's name, kausa.<fingerprint>.<firstSeenUnix>.
+                      maxLength: 33
+                      pattern: ^kausa\.[0-9a-f]{16}\.[0-9]{1,10}$
+                      type: string
+                    uid:
+                      description: The UID the API server gave the Incident.
+                      maxLength: 36
+                      pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                      type: string
+                  required:
+                  - name
+                  - uid
+                  - detection
+                  - fingerprint
+                  type: object
+                inspect:
+                  description: 'The parameters of inspect: the fixed read-only command for a
+                    person.'
+                  properties:
+                    object:
+                      description: The object the command starts from, identified live by its
+                        UID, in this object's namespace. For node it is a Pod, never a Node.
+                      properties:
+                        kind:
+                          description: The object's kind.
+                          enum:
+                          - Pod
+                          - Job
+                          - ReplicaSet
+                          - Deployment
+                          - PersistentVolumeClaim
+                          - HorizontalPodAutoscaler
+                          maxLength: 23
+                          type: string
+                        name:
+                          description: The object's name.
+                          maxLength: 253
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                          type: string
+                        uid:
+                          description: The object's UID.
+                          maxLength: 36
+                          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                          type: string
+                      required:
+                      - kind
+                      - name
+                      - uid
+                      type: object
+                    what:
+                      description: What the command looks at.
+                      enum:
+                      - previous-logs
+                      - pod-events
+                      - node
+                      - quota
+                      - storage-class
+                      - metrics-api
+                      maxLength: 13
+                      type: string
+                  required:
+                  - what
+                  - object
+                  type: object
+                managedBy:
+                  description: The GitOps tool that manages the target, absent when no marker
+                    was found.
+                  enum:
+                  - argocd
+                  - flux
+                  - unknown
+                  maxLength: 7
+                  type: string
+                mode:
+                  description: How the outcome is recorded. v0.1 only proposes.
+                  enum:
+                  - proposed
+                  maxLength: 8
+                  type: string
+                preconditions:
+                  description: The preconditions the decision evaluated, each with whether it
+                    held.
+                  items:
+                    description: One precondition.
+                    properties:
+                      held:
+                        description: Whether it held.
+                        type: boolean
+                      id:
+                        description: The precondition's id.
+                        enum:
+                        - R1
+                        - R2
+                        - R3
+                        - R4
+                        - R5
+                        - R6
+                        - E1
+                        - E2
+                        - E3
+                        - E4
+                        - C1
+                        - C2
+                        maxLength: 2
+                        type: string
+                    required:
+                    - id
+                    - held
+                    type: object
+                  maxItems: 12
+                  type: array
+                  x-kubernetes-list-map-keys:
+                  - id
+                  x-kubernetes-list-type: map
+                proposedAt:
+                  description: When kurita decided, by kurita's clock, in UTC to the second.
+                    The budget counts the server's creationTimestamp, never this.
+                  maxLength: 20
+                  pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$
+                  type: string
+                raiseMemoryLimit:
+                  description: 'The parameters of raise-memory-limit, proposed only: the new
+                    value is a person''s.'
+                  properties:
+                    container:
+                      description: The container's name.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    fromBytes:
+                      description: The container's current memory limit, in bytes.
+                      format: int64
+                      maximum: 9007199254740992
+                      minimum: 1
+                      type: integer
+                  required:
+                  - container
+                  - fromBytes
+                  type: object
+                reason:
+                  description: 'Why nothing is proposed: set with none and needs-human only.'
+                  enum:
+                  - not-reproduced
+                  - target-replaced
+                  - no-safe-action
+                  - controller-owned
+                  - cooldown
+                  - budget
+                  - live-differs
+                  - unreadable
+                  - changed-since-detection
+                  - unconfirmable
+                  maxLength: 23
+                  type: string
+                rolloutUndo:
+                  description: The parameters of rollout-undo, proposed only. The Deployment
+                    is the target.
+                  properties:
+                    differs:
+                      description: What differs between the two Pod templates.
+                      items:
+                        description: A part of the Pod template.
+                        enum:
+                        - image
+                        - env
+                        - resources
+                        - probes
+                        - command
+                        - volumes
+                        - other
+                        maxLength: 9
+                        type: string
+                      maxItems: 7
+                      type: array
+                      x-kubernetes-list-type: set
+                    fromRevision:
+                      description: The newest revision, read live.
+                      format: int64
+                      maximum: 9007199254740992
+                      minimum: 2
+                      type: integer
+                    toRevision:
+                      description: The previous revision, read live, below fromRevision.
+                      format: int64
+                      maximum: 9007199254740992
+                      minimum: 1
+                      type: integer
+                  required:
+                  - fromRevision
+                  - toRevision
+                  - differs
+                  type: object
+                setImagePullPolicy:
+                  description: 'The parameters of set-image-pull-policy, proposed only: the
+                    new value is a person''s.'
+                  properties:
+                    container:
+                      description: The container's name.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    from:
+                      description: The container's current imagePullPolicy.
+                      enum:
+                      - Never
+                      maxLength: 5
+                      type: string
+                  required:
+                  - container
+                  - from
+                  type: object
+                target:
+                  description: The Incident's object, the top-level owner of the failing workload,
+                    with the bounds kausa's Incident gives it.
+                  properties:
+                    apiVersion:
+                      description: The object's apiVersion, an optional group and a version,
+                        for example apps/v1.
+                      maxLength: 253
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[a-z]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    kind:
+                      description: The object's kind, for example Deployment.
+                      maxLength: 63
+                      pattern: ^[A-Z][A-Za-z0-9]*$
+                      type: string
+                    name:
+                      description: The object's name, in this object's namespace.
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      type: string
+                    uid:
+                      description: The object's UID, when the Incident carries one. An acting
+                        id is recorded only with it.
+                      maxLength: 36
+                      pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                      type: string
+                  required:
+                  - apiVersion
+                  - kind
+                  - name
+                  type: object
+              required:
+              - incident
+              - target
+              - action
+              - mode
+              - proposedAt
+              - preconditions
+              - decider
+              type: object
+              x-kubernetes-validations:
+              - message: spec is immutable
+                rule: self == oldSelf
+              - message: inspect is set exactly when action is inspect
+                rule: has(self.inspect) == (self.action == 'inspect')
+              - message: rolloutUndo is set exactly when action is rollout-undo
+                rule: has(self.rolloutUndo) == (self.action == 'rollout-undo')
+              - message: deleteEvictedPods is set exactly when action is delete-evicted-pods
+                rule: has(self.deleteEvictedPods) == (self.action == 'delete-evicted-pods')
+              - message: raiseMemoryLimit is set exactly when action is raise-memory-limit
+                rule: has(self.raiseMemoryLimit) == (self.action == 'raise-memory-limit')
+              - message: setImagePullPolicy is set exactly when action is set-image-pull-policy
+                rule: has(self.setImagePullPolicy) == (self.action == 'set-image-pull-policy')
+              - message: reason is set only with none or needs-human
+                rule: '!has(self.reason) || self.action in [''none'', ''needs-human'']'
+              - message: none needs reason not-reproduced or target-replaced
+                rule: self.action != 'none' || (has(self.reason) && self.reason in ['not-reproduced',
+                  'target-replaced'])
+              - message: needs-human needs a reason other than not-reproduced and target-replaced
+                rule: self.action != 'needs-human' || (has(self.reason) && !(self.reason in
+                  ['not-reproduced', 'target-replaced']))
+              - message: rollout-undo is allowed for D001 to D005 and D014
+                rule: self.action != 'rollout-undo' || self.incident.detection in ['D001', 'D002',
+                  'D003', 'D004', 'D005', 'D014']
+              - message: delete-evicted-pods is allowed for no detection
+                rule: self.action != 'delete-evicted-pods'
+              - message: raise-memory-limit is allowed for D003 only
+                rule: self.action != 'raise-memory-limit' || self.incident.detection == 'D003'
+              - message: set-image-pull-policy is allowed for D002 only
+                rule: self.action != 'set-image-pull-policy' || self.incident.detection == 'D002'
+              - message: inspect.what is not allowed for this detection
+                rule: '!has(self.inspect) || (self.inspect.what == ''previous-logs'' && self.incident.detection
+                  in [''D001'', ''D008'']) || (self.inspect.what == ''pod-events'' && self.incident.detection
+                  in [''D002'', ''D004'', ''D005'', ''D006'', ''D007'']) || (self.inspect.what
+                  == ''node'' && self.incident.detection in [''D003'', ''D010'']) || (self.inspect.what
+                  == ''quota'' && self.incident.detection == ''D011'') || (self.inspect.what
+                  == ''storage-class'' && self.incident.detection == ''D012'') || (self.inspect.what
+                  == ''metrics-api'' && self.incident.detection == ''D013'')'
+              - message: inspect node names a Pod
+                rule: '!has(self.inspect) || self.inspect.what != ''node'' || self.inspect.object.kind
+                  == ''Pod'''
+              - message: rolloutUndo.toRevision is below fromRevision
+                rule: '!has(self.rolloutUndo) || self.rolloutUndo.toRevision < self.rolloutUndo.fromRevision'
+            status:
+              description: 'Empty: the place of a later decision on execution. Nothing writes
+                it.'
+              type: object
+          required:
+          - spec
+          type: object
+      additionalPrinterColumns:
+        - name: Detection
+          type: string
+          jsonPath: .spec.incident.detection
+        - name: Kind
+          type: string
+          jsonPath: .spec.target.kind
+        - name: Target
+          type: string
+          jsonPath: .spec.target.name
+        - name: Action
+          type: string
+          jsonPath: .spec.action
+        - name: Reason
+          type: string
+          jsonPath: .spec.reason
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp

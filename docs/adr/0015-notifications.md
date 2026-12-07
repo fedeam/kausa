@@ -282,3 +282,6 @@ it is taken when no `detected` and no `explained` message is queued, before a la
 message that arrives with the queue full, a `detected` one included, evicts a queued end message
 first. This takes effect only when 0029 is accepted, which needs its bars measured and 0028
 accepted; until then the text above holds.
+
+Update 2026-12-07: [0028](0028-incident-resource-and-remediation-report.md) was accepted on
+2026-12-07; its update of 2026-11-24 above takes effect.

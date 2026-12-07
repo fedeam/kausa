@@ -438,7 +438,8 @@ time](../adr/0026-facts-before-the-model.md), point 3).
   fails no rule (logs are read only to explain an incident).
 - **Counted when dropped:** a fact the full fact queue drops (`kausa_facts_dropped_total`), an
   explanation the full queue drops (`kausa_explanations_dropped_total`), a notification dropped
-  or over the cap (`kausa_notifications_total{outcome="dropped"}` and `{outcome="capped"}`), and
+  or over the cap (`kausa_notifications_total{outcome="dropped"}` and `{outcome="capped"}`; for
+  a `remediation` message, `kausa_remediation_notifications_total`), and
   an Event write that failed (`kausa_event_write_errors_total`). Metrics are in [Command line and
   log format](command-line.md).
 
