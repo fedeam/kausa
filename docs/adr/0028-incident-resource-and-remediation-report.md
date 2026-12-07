@@ -1308,3 +1308,10 @@ Pi](../research/2026-11-30-incident-resource-on-raspberry-pi.md)) and in kind wi
 0001, 0009, 0015 and 0027 take their `Update 2026-11-24` paragraphs into effect with an `Update
 2026-12-07` line each, and invariants 2, 5, 11 and 12 of [ARCHITECTURE.md](../../ARCHITECTURE.md)
 no longer mark this ADR as proposed. 0029 stays proposed.
+
+Update 2026-12-07: point 6's watch of Remediations takes nothing while an Incident create waits for
+its answer, at most the 10 seconds of the write: the server stores the Incident before its answer
+reaches kausa, and kurita may propose for it in between, so a Remediation read then would find no
+entry and be ignored as `incident-unknown`. A create whose answer is lost, or comes after the 10
+seconds, while the server stored the Incident inserts no entry (point 1), and a Remediation of that
+Incident is still ignored as `incident-unknown`; kausa does not read the Incident back.

@@ -104,7 +104,9 @@ pub struct Incidents<'a> {
     table: RefCell<Table>,
     limiter: RefCell<Limiter>,
     remediations: Option<remediations::State>,
-    /// Set from a create's request until its entry is in the table, or until it failed.
+    /// Set from a create's request until its entry is in the table, or until it failed. One flag
+    /// is enough: creates run only in the fact slot, the run loop's one `reporting` future, so at
+    /// most one is in flight.
     creating: Cell<bool>,
     /// The watch of Remediations, waiting for that create to end.
     waiting: Cell<Option<Waker>>,
@@ -220,6 +222,7 @@ impl<'a> Incidents<'a> {
         // From the request until the entry is in the table, the watch of Remediations takes
         // nothing: kurita may propose as soon as the server stored the Incident, before its answer
         // reaches kausa, and that record must find the entry.
+        debug_assert!(!self.creating.get(), "one create at a time");
         self.creating.set(true);
         let _creating = Creating(self);
         let uid = match self.send(namespace, &checked.name, checked.spec).await {

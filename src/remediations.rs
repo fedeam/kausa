@@ -5,6 +5,12 @@
 //! Incidents this process created, and a reportable one queued as a `remediation` message of the
 //! lower class. Not `remediation.rs`, the pure parse and checks.
 //!
+//! While an Incident create of the fact slot waits for its answer, the watch takes nothing, for at
+//! most `WRITE_BOUND` (10 s) ([`next`]): the server stores the Incident before its answer reaches
+//! kausa, and a Remediation read in between would find no entry. A create whose answer is lost,
+//! or comes past `WRITE_BOUND`, after the server stored the Incident inserts no entry, and a
+//! Remediation of that Incident is ignored as `incident-unknown`; the Incident is not read back.
+//!
 //! A Remediation is untrusted. Its typed value is reduced as it is deserialized, never built whole,
 //! to the fields the parse reads ([`SHAPE`]), each a string of at most `owner::MAX_NAME_LEN`
 //! bytes, or `null`; nothing else of it is kept, and nothing of it is stored once its event is

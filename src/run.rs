@@ -1102,7 +1102,11 @@ async fn lead<C: Cluster>(
             if let Some(state) = incidents.remediations() {
                 state.begin(&options.namespaces);
             }
-            remediations::watch(incidents.client(), &options.namespaces)
+            // The Incidents beside the stream: their creates gate what it gives.
+            (
+                remediations::watch(incidents.client(), &options.namespaces),
+                incidents,
+            )
         });
 
     loop {
@@ -1332,8 +1336,8 @@ async fn lead<C: Cluster>(
                 None => return Err(ended(Kind::Deployments, &None)),
             },
             item = async {
-                let watches = remediation_watch.as_mut().expect("guarded by the condition");
-                let incidents = reporter.and_then(|r| r.incidents).expect("the watch's Incidents");
+                let (watches, incidents) =
+                    remediation_watch.as_mut().expect("guarded by the condition");
                 remediations::next(watches, incidents).await
             }, if remediation_watch.is_some() => match item {
                 Some((watch, Some(item))) => {
