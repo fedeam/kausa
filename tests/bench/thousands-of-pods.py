@@ -35,7 +35,9 @@ Four more, added on 2026-11-28 for the measurements of ADR 0028
 - --parked writes, in namespaces named parked-NN, Deployments whose Pods ask for a scheduler that
   does not exist (schedulerName bench-parked): they stay Pending with no PodScheduled condition,
   so no rule of kausa's fires on them, no node or kubelet is needed, and they can be deleted with
-  their namespaces. No fake node is written.
+  their namespaces. No fake node is written. Their progressDeadlineSeconds is 7200: with the
+  default 600, a Deployment still waiting for its Pods ten minutes after it was created reports
+  ProgressDeadlineExceeded, which is kausa's D014, and 10,000 Pods take longer than that.
 - --failing N writes only N Deployments fail-NNNN of one replica, 128 to a namespace failing-NN,
   whose Pods ask for a node label no node has: each Pod becomes Unschedulable, so each Deployment
   is one D005 incident with its own fingerprint once it has settled. They can be deleted.
@@ -203,6 +205,8 @@ if unschedulable:
     placement, prefix = scheduling(), namespace("unsched")
 elif parked:
     placement, prefix = "      schedulerName: bench-parked", namespace("parked")
+    # Longer than a run: a parked Deployment must not report ProgressDeadlineExceeded (D014).
+    deadline = "\n  progressDeadlineSeconds: 7200"
 else:
     placement = "      nodeName: fake-1\n      tolerations: [{operator: Exists}]"
     prefix = namespace("scale")
@@ -213,6 +217,8 @@ metadata:
   labels: {kubernetes.io/hostname: fake-1}
 spec:
   taints: [{key: fake, value: "true", effect: NoSchedule}]""")
+if not parked:
+    deadline = ""
 for n in range(namespaces):
     print(f"---\napiVersion: v1\nkind: Namespace\nmetadata: {{name: {prefix}-{n:02d}}}")
     for d in range(deployments):
@@ -221,7 +227,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {{name: app-{d:03d}, namespace: {prefix}-{n:02d}}}
 spec:
-  replicas: {replicas}
+  replicas: {replicas}{deadline}
   selector: {{matchLabels: {{app: app-{d:03d}}}}}
   template:
     metadata: {{labels: {{app: app-{d:03d}}}}}
