@@ -73,6 +73,31 @@ impl Acting {
             _ => None,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) const ALL: [Acting; 3] = [
+        Acting::RolloutUndo,
+        Acting::RaiseMemoryLimit,
+        Acting::SetImagePullPolicy,
+    ];
+
+    /// kurita's action id.
+    pub(crate) fn action(self) -> Action {
+        match self {
+            Acting::RolloutUndo => Action::RolloutUndo,
+            Acting::RaiseMemoryLimit => Action::RaiseMemoryLimit,
+            Acting::SetImagePullPolicy => Action::SetImagePullPolicy,
+        }
+    }
+
+    /// `outcome.condition`: the change `C` looks for, fixed by the action.
+    pub(crate) fn condition(self) -> &'static str {
+        match self {
+            Acting::RolloutUndo => "revision-changed",
+            Acting::RaiseMemoryLimit => "memory-limit-changed",
+            Acting::SetImagePullPolicy => "pull-policy-not-never",
+        }
+    }
 }
 
 /// The results, a closed vocabulary that only kausa writes.

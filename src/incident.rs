@@ -3209,6 +3209,93 @@ mod tests {
         assert_eq!(found, [(530, "D001", true), (1535, "D014", false)]);
     }
 
+    /// The `closed` line of an `event` basis, with its two times left out: the same for each
+    /// cause of the closing (docs/adr/0029-incident-end-report.md, point 4).
+    const EVENT_CLOSED_LINE: &str = "kausa: stopped seeing a fresh Warning event for probe \
+        failures (D006) in shop, Deployment web at {at} UTC (last seen {last}; 2 Pods held).";
+
+    #[test]
+    fn an_event_closing_has_one_line_for_its_three_causes() {
+        use crate::end::{Closed, How, Recorded};
+        // The probe's series about `api-a` of `api`, last at 100, and a second Pod of `api` that
+        // stays. From 300 the Event is gone, or `api-a` is and `api-c` replaces it, or neither and
+        // the Event grows old.
+        let stays = || (pod("api-b", "Running", None), owner("Deployment", "api"));
+        /// A cause: its name and what each check sees.
+        type Cause = (&'static str, fn(i64) -> Seen);
+        let causes: [Cause; 3] = [
+            ("aged", |_| Seen {
+                pods: vec![api_pod(false)],
+                events: vec![(probe_series("e1", 100), None)],
+                ..Default::default()
+            }),
+            ("event deleted", |at| Seen {
+                pods: vec![api_pod(false)],
+                events: (at < 300)
+                    .then(|| (probe_series("e1", 100), None))
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            }),
+            ("pod deleted", |at| Seen {
+                pods: vec![if at < 300 {
+                    api_pod(false)
+                } else {
+                    (pod("api-c", "Running", None), owner("Deployment", "api"))
+                }],
+                events: vec![(probe_series("e1", 100), None)],
+                ..Default::default()
+            }),
+        ];
+        let clock = |time: Timestamp| time.strftime("%H:%M:%S").to_string();
+        let mut found = Vec::new();
+        for (cause, seen) in causes {
+            let seen = |at: i64| {
+                let mut seen = seen(at);
+                seen.pods.push(stays());
+                seen
+            };
+            let mut tracker = Tracker::new(SETTLE);
+            let (incidents, closings) = ticks(&mut tracker, (100, 900), seen);
+            assert_eq!(incidents.len(), 1, "{cause}");
+            let [(at, closing)] = closings.as_slice() else {
+                panic!("{cause}: {closings:?}");
+            };
+            assert_eq!(closing.key.detection, Detection::ProbeFailure, "{cause}");
+            found.push((cause, *at, closing.last_signal_at));
+            let entry =
+                crate::remediation::example_entry(Detection::ProbeFailure, "5d0c2b7e9a1f4c38");
+            let held = seen(*at)
+                .pods
+                .iter()
+                .filter(|(_, o)| o.name == "api")
+                .count();
+            let times = (closing.last_signal_at, t(*at));
+            let c = Closed::new(
+                &entry,
+                How::StoppedObserving,
+                times,
+                held,
+                Recorded::NotRead,
+            )
+            .expect("an event closes");
+            let line = crate::notification::closed_text(&c)
+                .replace(&clock(t(*at)), "{at}")
+                .replace(&clock(closing.last_signal_at), "{last}");
+            assert_eq!(line, EVENT_CLOSED_LINE, "{cause}");
+        }
+        // Grown old, the series is seen for 600 s; deleted, or its Pod deleted, it closes at the
+        // next tick, seconds after `last_seen`.
+        assert_eq!(
+            found,
+            [
+                ("aged", 705, t(700)),
+                ("event deleted", 300, t(295)),
+                ("pod deleted", 300, t(295)),
+            ]
+        );
+    }
+
     /// What a run of the checks below writes, from the incidents alone: each incident with the
     /// time of its check, every field (`Debug`), and its statement. The log line, the `Detected`
     /// Event and the messages are built from these and from records the tracker does not touch.

@@ -407,13 +407,22 @@ impl Proposal {
 /// queue in other modules, which can build a [`Proposal`] only from an entry.
 #[cfg(test)]
 pub(crate) fn example_entry(detection: Detection, fingerprint: &str) -> Entry {
-    use crate::incident_resource::{Facts, Missing, Object, Sample, Spec};
+    example_entry_at(detection, fingerprint, "2026-11-24T10:00:00Z")
+}
+
+/// [`example_entry`] first seen at `first_seen`, which settles a minute later; of any detection,
+/// with no Pod seen for one that sees none and the Deployment's revision for `D014`.
+#[cfg(test)]
+pub(crate) fn example_entry_at(detection: Detection, fingerprint: &str, first_seen: &str) -> Entry {
+    use crate::incident_resource::{Deployment, Facts, Missing, Object, Sample, Spec, sees_no_pod};
+    let pods_seen = usize::from(!sees_no_pod(detection));
     let at = |text: &str| text.parse::<Timestamp>().expect("a timestamp");
+    let first_seen = at(first_seen);
     let spec = Spec {
         detection,
         fingerprint: fingerprint.into(),
-        first_seen: at("2026-11-24T10:00:00Z"),
-        settled_at: at("2026-11-24T10:01:00Z"),
+        first_seen,
+        settled_at: first_seen + k8s_openapi::jiff::SignedDuration::from_secs(60),
         object: Object {
             api_version: "apps/v1".into(),
             kind: "Deployment".into(),
@@ -424,16 +433,19 @@ pub(crate) fn example_entry(detection: Detection, fingerprint: &str) -> Entry {
             reason: None,
             exit_code: None,
             container: None,
-            pods_seen: 1,
+            pods_seen,
             pods_seen_is_minimum: false,
             pods_now: 1,
         },
-        sample: Some(Sample {
+        sample: (pods_seen > 0).then(|| Sample {
             pod_name: "web-7d4b9c6f5d-abcde".into(),
             pod_uid: "00000000-0000-4000-8000-000000000001".into(),
             controller: None,
         }),
-        deployment: None,
+        deployment: (detection == Detection::RolloutStalled).then_some(Deployment {
+            generation: Some(1),
+            revision: Some(1),
+        }),
         regarding: None,
         missing: Missing::default(),
     };

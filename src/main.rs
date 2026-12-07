@@ -13,6 +13,14 @@ mod budget;
 mod check;
 mod context;
 mod detect;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the end messages are built with 0029's flags, not yet in the binary"
+    )
+)]
+mod end;
 mod events;
 mod explain;
 mod fact;
