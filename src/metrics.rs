@@ -161,6 +161,27 @@ pub const REMEDIATION_COUNTERS: [(&str, &str); 2] = [
     ),
 ];
 
+/// The counters of the end of an incident (docs/adr/0029-incident-end-report.md, point 6),
+/// rendered after the counters of the report of kurita's Remediations and, like them, only once a
+/// series was set: with 0029's flags each series is set at 0 at start, so that without them the
+/// exposition has no line of them.
+pub const END_COUNTERS: [(&str, &str); 3] = [
+    (
+        "kausa_incident_ends_total",
+        "Ends of incidents observed, by kind (closed, outcome) and result (stopped-observing, \
+         source-lost, no-incident; observed, not-observed, no-pods, not-checkable, source-lost).",
+    ),
+    (
+        "kausa_end_notifications_total",
+        "Notifications of type closed and outcome, by final outcome (sent, failed, dropped, \
+         capped); never counted in kausa_notifications_total.",
+    ),
+    (
+        "kausa_incident_ends_lost_total",
+        "Closings and checks dropped before they happened, by kind (closed, outcome).",
+    ),
+];
+
 /// The gauge of the report of kurita's Remediations (docs/adr/0028-incident-resource-and-remediation-report.md,
 /// point 10), rendered after the other gauges and only once set: `kausa run` sets it at 0 at
 /// start with `--report-remediations`.
@@ -349,7 +370,11 @@ impl Metrics {
                 out.push_str(&format!("{name} 0\n"));
             }
         }
-        for (name, help) in INCIDENT_COUNTERS.iter().chain(&REMEDIATION_COUNTERS) {
+        for (name, help) in INCIDENT_COUNTERS
+            .iter()
+            .chain(&REMEDIATION_COUNTERS)
+            .chain(&END_COUNTERS)
+        {
             // A counter never set is not rendered at all.
             let mut series = String::new();
             if push_series(&mut series, name, &counters) {
@@ -1620,6 +1645,31 @@ mod tests {
         ] {
             m.add(name, &labels, by);
         }
+        crate::end::start_counters(&m);
+        for (name, labels, by) in [
+            (
+                "kausa_incident_ends_total",
+                vec![("kind", "closed"), ("result", "stopped-observing")],
+                3,
+            ),
+            (
+                "kausa_incident_ends_total",
+                vec![("kind", "outcome"), ("result", "observed")],
+                1,
+            ),
+            (
+                "kausa_end_notifications_total",
+                vec![("type", "closed"), ("outcome", "sent")],
+                3,
+            ),
+            (
+                "kausa_end_notifications_total",
+                vec![("type", "outcome"), ("outcome", "sent")],
+                1,
+            ),
+        ] {
+            m.add(name, &labels, by);
+        }
         for (name, labels, value) in [
             ("kausa_budget_calls_remaining", vec![("window", "hour")], 3),
             ("kausa_budget_calls_remaining", vec![("window", "day")], 195),
@@ -1683,6 +1733,7 @@ mod tests {
             .iter()
             .chain(INCIDENT_COUNTERS.iter())
             .chain(REMEDIATION_COUNTERS.iter())
+            .chain(END_COUNTERS.iter())
             .chain(GAUGES.iter())
             .chain(REMEDIATION_GAUGES.iter())
         {

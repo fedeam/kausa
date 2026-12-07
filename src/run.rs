@@ -54,6 +54,7 @@ use crate::breaker::{Breaker, State as BreakerState};
 use crate::budget::{Allowance, Budget, Dedup, HOURLY_SPENT};
 use crate::context::Gathered;
 use crate::detect::{Detection, detect_event, detect_rollout};
+use crate::end;
 use crate::events::Writer;
 use crate::explain::{self, LogSource, Next, QUEUE_LIMIT, Settings, Shared, Work};
 use crate::fact;
@@ -65,7 +66,7 @@ use crate::leader::pure::{TIMINGS, Timings};
 use crate::leader::{self, KubeLease, LEASE_ERROR_PERIOD, LeaseApi, LeaseErrors, Lost, Term};
 use crate::log;
 use crate::metrics::{self, Metrics};
-use crate::notify::{Low, LowClass, LowOutcome, Notifier, Outbox, Outgoing};
+use crate::notify::{Low, LowOutcome, LowType, Notifier, Outbox, Outgoing};
 use crate::owner::{
     Hop, OwnerLookup, REFUSED, bounded_name, is_dns_label, is_dns_subdomain, top_owner,
 };
@@ -1553,15 +1554,24 @@ fn reports_remediations(reporter: Option<&Reporter<'_>>, outbox: Option<&Outbox<
             .is_some_and(|i| i.remediations().is_some())
 }
 
-/// Adds the outcomes of the lower classes since the last call to each class's counter: only the
-/// `remediation` class, whose messages exist only with `--report-remediations`.
+/// Adds the outcomes of the lower classes since the last call to each type's counter: the
+/// `remediation` messages exist only with `--report-remediations`, and the `closed` and `outcome`
+/// messages of docs/adr/0029-incident-end-report.md only with its flag, not yet in the binary, so
+/// with neither nothing is counted.
 fn count_low(outbox: &Outbox<'_>, metrics: &Metrics) {
-    for (class, outcome, count) in outbox.take_low_outcomes() {
-        match class {
-            LowClass::Remediation => {
+    for (kind, outcome, count) in outbox.take_low_outcomes() {
+        match kind {
+            LowType::Remediation => {
                 metrics.add(
                     remediations::NOTIFICATIONS,
                     &[("outcome", outcome.as_str())],
+                    count,
+                );
+            }
+            LowType::Closed | LowType::Outcome => {
+                metrics.add(
+                    end::NOTIFICATIONS,
+                    &[("type", kind.as_str()), ("outcome", outcome.as_str())],
                     count,
                 );
             }

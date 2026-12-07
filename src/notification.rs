@@ -181,13 +181,6 @@ pub fn remediation_telegram_body(r: &crate::remediation::Proposal, chat: &ChatId
 /// `src/end.rs`, and the functions of both are left out with `cfg(fuzzing)`, as those of
 /// `remediation` are.
 #[cfg(not(fuzzing))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the end messages are sent with 0029's flags, not yet in the binary"
-    )
-)]
 fn end_body(kind: &str, a: &crate::end::About, kausa_version: &str) -> Value {
     json!({
         "schema": SCHEMA,
@@ -209,13 +202,6 @@ fn end_body(kind: &str, a: &crate::end::About, kausa_version: &str) -> Value {
 /// `D012` and `D013`, and `remediation` holds the action, the result and the time only with
 /// `recorded` `yes`.
 #[cfg(not(fuzzing))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the end messages are sent with 0029's flags, not yet in the binary"
-    )
-)]
 pub fn closed_json_body(c: &crate::end::Closed, kausa_version: &str) -> Value {
     use crate::end::{RESULT_OF_RECORD, Recorded};
     use crate::incident_resource::time;
@@ -243,13 +229,6 @@ pub fn closed_json_body(c: &crate::end::Closed, kausa_version: &str) -> Value {
 
 /// The `json` body of an `outcome` message: these fields and nothing else.
 #[cfg(not(fuzzing))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the end messages are sent with 0029's flags, not yet in the binary"
-    )
-)]
 pub fn outcome_json_body(o: &crate::end::Ended, kausa_version: &str) -> Value {
     use crate::incident_resource::time;
     let mut body = end_body("outcome", o.about(), kausa_version);
@@ -267,13 +246,6 @@ pub fn outcome_json_body(o: &crate::end::Ended, kausa_version: &str) -> Value {
 
 /// `time` as `HH:MM:SS`, in UTC: the times of the end lines, all of one day or close to it.
 #[cfg(not(fuzzing))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the end messages are sent with 0029's flags, not yet in the binary"
-    )
-)]
 fn clock(time: k8s_openapi::jiff::Timestamp) -> String {
     time.strftime("%H:%M:%S").to_string()
 }
@@ -285,13 +257,6 @@ fn clock(time: k8s_openapi::jiff::Timestamp) -> String {
 /// kurita. Its values are fixed words, times and the names of kausa's own Incident, so it needs
 /// no cut; the kind and the name go through [`one_line`].
 #[cfg(not(fuzzing))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the end messages are sent with 0029's flags, not yet in the binary"
-    )
-)]
 pub fn closed_text(c: &crate::end::Closed) -> String {
     use crate::end::{Basis, How, Recorded};
     let a = c.about();
@@ -332,13 +297,6 @@ pub fn closed_text(c: &crate::end::Closed) -> String {
 /// whether kausa saw the typed change on every non-terminal Pod it holds of the owner, and never
 /// that anyone made it or what it caused.
 #[cfg(not(fuzzing))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the end messages are sent with 0029's flags, not yet in the binary"
-    )
-)]
 pub fn outcome_text(o: &crate::end::Ended) -> String {
     use crate::outcome::{Acting, Verdict};
     let a = o.about();
@@ -385,13 +343,6 @@ pub fn outcome_text(o: &crate::end::Ended) -> String {
 /// The `slack` body of a `closed` message: its line with a `JOINER` after every `@`, then
 /// escaped, as every `slack` body.
 #[cfg(not(fuzzing))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the end messages are sent with 0029's flags, not yet in the binary"
-    )
-)]
 pub fn closed_slack_body(c: &crate::end::Closed) -> Value {
     slack_json(join(closed_text(c), |c| c == '@'))
 }
@@ -399,39 +350,18 @@ pub fn closed_slack_body(c: &crate::end::Closed) -> Value {
 /// The `telegram` body of a `closed` message: its line with a `JOINER` after every `@` and every
 /// `/`, as every `telegram` body.
 #[cfg(not(fuzzing))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the end messages are sent with 0029's flags, not yet in the binary"
-    )
-)]
 pub fn closed_telegram_body(c: &crate::end::Closed, chat: &ChatId) -> Value {
     telegram_json(join(closed_text(c), |c| matches!(c, '@' | '/')), chat)
 }
 
 /// The `slack` body of an `outcome` message, as [`closed_slack_body`].
 #[cfg(not(fuzzing))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the end messages are sent with 0029's flags, not yet in the binary"
-    )
-)]
 pub fn outcome_slack_body(o: &crate::end::Ended) -> Value {
     slack_json(join(outcome_text(o), |c| c == '@'))
 }
 
 /// The `telegram` body of an `outcome` message, as [`closed_telegram_body`].
 #[cfg(not(fuzzing))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the end messages are sent with 0029's flags, not yet in the binary"
-    )
-)]
 pub fn outcome_telegram_body(o: &crate::end::Ended, chat: &ChatId) -> Value {
     telegram_json(join(outcome_text(o), |c| matches!(c, '@' | '/')), chat)
 }

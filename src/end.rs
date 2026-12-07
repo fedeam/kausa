@@ -13,6 +13,8 @@ use k8s_openapi::jiff::Timestamp;
 
 use crate::detect::Detection;
 use crate::incident_resource::table::{Accepted, Entry};
+use crate::metrics::Metrics;
+use crate::notify::{LowOutcome, LowType};
 use crate::outcome::{Acting, Verdict};
 use crate::remediation::Action;
 
@@ -20,6 +22,42 @@ use crate::remediation::Action;
 pub(crate) const RESULT_OF_RECORD: &str = "proposed";
 /// The most Pods `closed.pods_now` says.
 pub(crate) const MAX_PODS_NOW: usize = 1_000_000;
+
+/// The counters of `metrics::END_COUNTERS` (point 6), only with 0029's flags.
+pub(crate) const ENDS: &str = "kausa_incident_ends_total";
+pub(crate) const NOTIFICATIONS: &str = "kausa_end_notifications_total";
+pub(crate) const LOST: &str = "kausa_incident_ends_lost_total";
+/// The `result` of `kausa_incident_ends_total{kind="closed"}` for a closing that matched no
+/// Incident.
+pub(crate) const NO_INCIDENT: &str = "no-incident";
+/// The line of point 7, logged at most once an hour, of closings and checks dropped before they
+/// happened.
+pub(crate) const LOST_LINE: &str = "incident end lost";
+
+/// Sets each series of `metrics::END_COUNTERS` at 0, so that all are shown from the start (point
+/// 6): 3 + 5 results, 2 × 4 outcomes and 2 kinds lost, 18 series.
+pub(crate) fn start_counters(metrics: &Metrics) {
+    for result in How::ALL.map(How::as_str).into_iter().chain([NO_INCIDENT]) {
+        metrics.add(ENDS, &[("kind", "closed"), ("result", result)], 0);
+    }
+    for verdict in Verdict::ALL {
+        metrics.add(
+            ENDS,
+            &[("kind", "outcome"), ("result", verdict.as_str())],
+            0,
+        );
+    }
+    for kind in [LowType::Closed, LowType::Outcome] {
+        for outcome in LowOutcome::ALL {
+            metrics.add(
+                NOTIFICATIONS,
+                &[("type", kind.as_str()), ("outcome", outcome.as_str())],
+                0,
+            );
+        }
+        metrics.add(LOST, &[("kind", kind.as_str())], 0);
+    }
+}
 
 /// How an incident was closed (point 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +69,6 @@ pub(crate) enum How {
 }
 
 impl How {
-    #[cfg(test)]
     pub(crate) const ALL: [How; 2] = [How::StoppedObserving, How::SourceLost];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -299,6 +336,7 @@ mod tests {
 
     use super::*;
     use crate::incident_resource::DETECTIONS;
+    use crate::notify::LowClass;
     use crate::outcome::WINDOW_MINUTES;
     use crate::remediation::example_entry_at;
 
@@ -362,6 +400,15 @@ mod tests {
         texts.extend(Verdict::ALL.map(|v| v.as_str().to_owned()));
         texts.extend(Acting::ALL.map(|a| a.condition().to_owned()));
         texts.push(RESULT_OF_RECORD.to_owned());
+        // The queue's words for the end messages, the counters and the lines of point 6.
+        texts.extend(LowType::ALL.map(|t| t.as_str().to_owned()));
+        texts.extend(LowOutcome::ALL.map(|o| o.as_str().to_owned()));
+        texts.extend(LowClass::ALL.map(|c| c.dropped_line().to_owned()));
+        texts.extend(LowClass::ALL.map(|c| c.capped_line().to_owned()));
+        texts.extend([NO_INCIDENT, LOST_LINE].map(str::to_owned));
+        for (name, help) in crate::metrics::END_COUNTERS {
+            texts.extend([name, help].map(str::to_owned));
+        }
         for detection in DETECTIONS {
             texts.push(detection.id().to_owned());
             texts.push(detection.name().to_owned());
@@ -422,5 +469,36 @@ mod tests {
                 banned_in(text)
             );
         }
+    }
+
+    #[test]
+    fn the_counters_have_no_line_until_started_and_then_eighteen_at_zero() {
+        // 0029, point 6: all series start at 0 and are shown from the start, with its flags;
+        // without them, the exposition has none.
+        let m = Metrics::default();
+        let off = m.render();
+        for (name, _) in crate::metrics::END_COUNTERS {
+            assert!(!off.contains(name), "{name}");
+        }
+        start_counters(&m);
+        let on = m.render();
+        let series: Vec<&str> = on
+            .lines()
+            .filter(|l| {
+                [ENDS, NOTIFICATIONS, LOST]
+                    .iter()
+                    .any(|n| l.starts_with(&format!("{n}{{")))
+            })
+            .collect();
+        assert_eq!(series.len(), 3 + 5 + 2 * 4 + 2, "{on}");
+        assert!(series.iter().all(|l| l.ends_with("} 0")), "{series:?}");
+        for (name, _) in crate::metrics::END_COUNTERS {
+            assert!(on.contains(&format!("# TYPE {name} counter\n")), "{name}");
+        }
+        assert_eq!(
+            crate::metrics::END_COUNTERS.map(|(name, _)| name),
+            [ENDS, NOTIFICATIONS, LOST]
+        );
+        assert!(on.contains("kausa_incident_ends_total{kind=\"closed\",result=\"no-incident\"} 0"));
     }
 }

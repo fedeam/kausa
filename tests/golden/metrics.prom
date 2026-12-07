@@ -124,6 +124,30 @@ kausa_remediations_ignored_total{reason="invalid"} 0
 # TYPE kausa_remediation_notifications_total counter
 kausa_remediation_notifications_total{outcome="dropped"} 0
 kausa_remediation_notifications_total{outcome="sent"} 1
+# HELP kausa_incident_ends_total Ends of incidents observed, by kind (closed, outcome) and result (stopped-observing, source-lost, no-incident; observed, not-observed, no-pods, not-checkable, source-lost).
+# TYPE kausa_incident_ends_total counter
+kausa_incident_ends_total{kind="closed",result="no-incident"} 0
+kausa_incident_ends_total{kind="closed",result="source-lost"} 0
+kausa_incident_ends_total{kind="closed",result="stopped-observing"} 3
+kausa_incident_ends_total{kind="outcome",result="no-pods"} 0
+kausa_incident_ends_total{kind="outcome",result="not-checkable"} 0
+kausa_incident_ends_total{kind="outcome",result="not-observed"} 0
+kausa_incident_ends_total{kind="outcome",result="observed"} 1
+kausa_incident_ends_total{kind="outcome",result="source-lost"} 0
+# HELP kausa_end_notifications_total Notifications of type closed and outcome, by final outcome (sent, failed, dropped, capped); never counted in kausa_notifications_total.
+# TYPE kausa_end_notifications_total counter
+kausa_end_notifications_total{type="closed",outcome="capped"} 0
+kausa_end_notifications_total{type="closed",outcome="dropped"} 0
+kausa_end_notifications_total{type="closed",outcome="failed"} 0
+kausa_end_notifications_total{type="closed",outcome="sent"} 3
+kausa_end_notifications_total{type="outcome",outcome="capped"} 0
+kausa_end_notifications_total{type="outcome",outcome="dropped"} 0
+kausa_end_notifications_total{type="outcome",outcome="failed"} 0
+kausa_end_notifications_total{type="outcome",outcome="sent"} 1
+# HELP kausa_incident_ends_lost_total Closings and checks dropped before they happened, by kind (closed, outcome).
+# TYPE kausa_incident_ends_lost_total counter
+kausa_incident_ends_lost_total{kind="closed"} 0
+kausa_incident_ends_lost_total{kind="outcome"} 0
 # HELP kausa_leader 1 while this process acts (it holds the Lease, or runs without --leader-lease), 0 as a standby.
 # TYPE kausa_leader gauge
 kausa_leader 1

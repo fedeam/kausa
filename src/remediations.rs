@@ -677,7 +677,9 @@ mod tests {
         .expect("the log");
         assert_eq!(outbox.low_queue().len(), 1);
         assert!(reported(&incidents, FP));
-        let Low::Remediation(proposal) = &outbox.low_queue()[0];
+        let Low::Remediation(proposal) = &outbox.low_queue()[0] else {
+            panic!("a remediation");
+        };
         assert_eq!(proposal.action(), "rollout-undo");
         assert_eq!(proposal.fingerprint(), FP);
         // Nothing is counted as ignored.
@@ -857,7 +859,10 @@ mod tests {
         let fingerprints: Vec<String> = outbox
             .low_queue()
             .iter()
-            .map(|Low::Remediation(p)| p.fingerprint().to_owned())
+            .map(|item| match item {
+                Low::Remediation(p) => p.fingerprint().to_owned(),
+                other => panic!("a remediation, not {:?}", other.kind()),
+            })
             .collect();
         assert_eq!(fingerprints, [FP, OTHER_FP]);
         assert_eq!(ignored_count(&incidents, Reason::Duplicate), 2);
