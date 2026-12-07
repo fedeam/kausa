@@ -5,10 +5,14 @@
 //! Incidents this process created, and a reportable one queued as a `remediation` message of the
 //! lower class. Not `remediation.rs`, the pure parse and checks.
 //!
-//! A Remediation is untrusted. Each object is reduced as it is read, before it is whole in memory,
+//! A Remediation is untrusted. Its typed value is reduced as it is deserialized, never built whole,
 //! to the fields the parse reads ([`SHAPE`]), each a string of at most `owner::MAX_NAME_LEN`
 //! bytes, or `null`; nothing else of it is kept, and nothing of it is stored once its event is
-//! handled: no cache of the watch, no store (invariant 8 of ARCHITECTURE.md).
+//! handled: no cache of the watch, no store (invariant 8 of ARCHITECTURE.md). The raw bytes are
+//! another matter: the client buffers each watch event whole, as one line (kube-client's
+//! `LinesCodec::new()`, with no maximum length), and each list page whole, of at most
+//! `LIST_PAGE_SIZE` (50) records, before either is deserialized. kausa sets no byte bound on them;
+//! only the API server's own limit on an object's size does.
 //!
 //! The watch is not one of the watches kausa's readiness waits for, and it counts nothing in
 //! `kausa_watch_relists_total`, `kausa_watch_restarts_total` or `kausa_watch_errors_total`: a
