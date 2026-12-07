@@ -1674,6 +1674,8 @@ if [ "$REPLICAS" = 1 ]; then
     incident_where=(-A)
     incident_elsewhere=()
   fi
+  # Empty in the cluster scope: bash before 4.4, such as macOS's 3.2, takes "${a[@]}" of an empty
+  # array for an unbound variable under set -u, so the loops expand it as ${a[@]+"${a[@]}"}.
   # allowed, with a check and a place each given as one string ("verb resource [flag]", "-n ns"
   # or -A), split into words without globbing, so that no call leaves them unquoted.
   allowed_in() {
@@ -1705,7 +1707,7 @@ if [ "$REPLICAS" = 1 ]; then
         for where in "${incident_where[@]}"; do
           allowed_in "$check" "$where" || fail "kausa cannot $check $where with incidents on"
         done
-        places=("${incident_elsewhere[@]}")
+        places=(${incident_elsewhere[@]+"${incident_elsewhere[@]}"})
       else
         places=("${everywhere[@]}")
       fi
@@ -2341,7 +2343,7 @@ else:
       for where in "${incident_where[@]}"; do
         allowed_in "$check" "$where" || fail "kausa cannot $check $where with the report on"
       done
-      for where in "${incident_elsewhere[@]}"; do
+      for where in ${incident_elsewhere[@]+"${incident_elsewhere[@]}"}; do
         if allowed_in "$check" "$where"; then fail "kausa can $check $where with the report on"; fi
       done
     done
@@ -2349,7 +2351,7 @@ else:
       for where in "${incident_where[@]}"; do
         allowed_in "$check" "$where" || fail "kausa cannot $check $where with the report on"
       done
-      for where in "${incident_elsewhere[@]}"; do
+      for where in ${incident_elsewhere[@]+"${incident_elsewhere[@]}"}; do
         if allowed_in "$check" "$where"; then fail "kausa can $check $where with the report on"; fi
       done
     done
