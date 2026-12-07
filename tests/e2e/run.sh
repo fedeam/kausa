@@ -1675,7 +1675,8 @@ if [ "$REPLICAS" = 1 ]; then
     incident_elsewhere=()
   fi
   # Empty in the cluster scope: bash before 4.4, such as macOS's 3.2, takes "${a[@]}" of an empty
-  # array for an unbound variable under set -u, so the loops expand it as ${a[@]+"${a[@]}"}.
+  # array for an unbound variable under set -u, so the loops expand it, and incident_rows's places
+  # copied from it, as ${a[@]+"${a[@]}"}.
   # allowed, with a check and a place each given as one string ("verb resource [flag]", "-n ns"
   # or -A), split into words without globbing, so that no call leaves them unquoted.
   allowed_in() {
@@ -1711,7 +1712,7 @@ if [ "$REPLICAS" = 1 ]; then
       else
         places=("${everywhere[@]}")
       fi
-      for where in "${places[@]}"; do
+      for where in ${places[@]+"${places[@]}"}; do
         if allowed_in "$check" "$where"; then fail "kausa can $check $where with incidents $1"; fi
       done
     done
