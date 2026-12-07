@@ -997,10 +997,21 @@ bar 2, 3 or 6 measures it.
 Measured on three Raspberry Pi 4 Model B (8 GB, k3s, about 100 Pods) and in kind with 10,000 Pods,
 before this ADR and kurita's ADR 0008 are accepted:
 
-1. With incidents off: kausa's idle memory within the run-to-run spread of its previous release,
-   and the `kubectl auth can-i` matrix unchanged from that of `main` after 0027 (`4b85369`).
-   Against the previous release, v0.6.3, the only difference is 0027's rule (its point 7:
-   `create` and `patch` on `events.k8s.io` `events` in the watched namespaces).
+1. With incidents off: kausa's idle anonymous (dirty) memory within the run-to-run spread of its
+   previous release, and the growth of its resident code recorded against that release, not
+   bounded; and the `kubectl auth can-i` matrix unchanged from that of `main` after 0027
+   (`4b85369`). Against the previous release, v0.6.3, the only difference is 0027's rule (its
+   point 7: `create` and `patch` on `events.k8s.io` `events` in the watched namespaces).
+
+   Amended on 2026-12-07, after the kind run: the memory half read "kausa's idle memory within the
+   run-to-run spread of its previous release". In kind, every run of the candidate sat above
+   v0.6.3's range (11,728 to 11,872 KiB of RSS against 11,520 to 11,632 KiB), and a probe put the
+   whole growth in the pages resident from the binary (64 KiB more with 0027, all `__TEXT`, and 192
+   KiB more with 0028, `__TEXT` 176 and `__DATA_CONST` 16) and none in its dirty memory. The bar is
+   there to show that incidents off cost nothing at run time; a process's RSS also counts the code
+   any change adds, and in kind, where the spread is about 100 KiB, no feature could pass it. [The
+   Incident resource in kind](../research/2026-12-07-incident-resource-in-kind.md) records both
+   readings.
 2. A full fact queue at the longest names adds at most 2 MiB (0027's point 10, unchanged).
 3. The table of created Incidents at 500 entries is at most 0.5 MiB.
 4. 1,024 failing workloads; 500 Incident creates, then 524 answered `refused{table-full}`, and

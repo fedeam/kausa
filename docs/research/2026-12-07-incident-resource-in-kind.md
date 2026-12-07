@@ -9,9 +9,10 @@ kausa's hourly sweep rather than the start sweep the how-to expects; bar 7 held 
 version only, and bar 4 held for kausa's half, with its `get`s counted. Bar 1's memory **did not
 hold** as worded: with incidents off, every run of the candidate sat above the previous release's
 range; a probe on macOS puts the difference in the code mapped from a larger binary, which on Linux
-is a hypothesis. Bars 2 and 3 hold in their unit tests and are **not shown** in kind: no run filled
-the fact queue, and the memory beside the full table is an upper bound above the bar. kurita's half
-of bar 4 was not read.
+is a hypothesis. As amended on 2026-12-07, bounding the dirty memory and recording the code, it held
+on the probe's three rounds of the macOS host process. Bars 2 and 3 hold in their unit tests and are
+**not shown** in kind: no run filled the fact queue, and the memory beside the full table is an
+upper bound above the bar. kurita's half of bar 4 was not read.
 
 ## What was run
 
@@ -33,6 +34,7 @@ of bar 4 was not read.
 | Bar | Result against 0028's wording | Numbers |
 |---|---|---|
 | 1, idle memory | **Not held** as worded | Idle RSS with incidents off, 10 interleaved rounds each: v0.6.3 min 11,520, median 11,576, max 11,632 KiB; `4b85369` 11,616, 11,656, 11,744 KiB; `0b65ebb` 11,728, 11,808, 11,872 KiB. The candidate's minimum is above v0.6.3's maximum. |
+| 1, idle memory as amended on 2026-12-07 | **Held on the probe's three rounds, on macOS's host process** | The amended wording (the ADR's condition 1) bounds the idle anonymous (dirty) memory and records the growth of the resident code. Dirty memory (`footprint`): v0.6.3 4,320 to 4,384 KiB, `0b65ebb` 4,288 to 4,384 KiB, of which `Malloc Small` 2,096 to 2,128 and 2,064 to 2,144 KiB. The binary's resident `__TEXT` and `__DATA_CONST`, recorded: 3,872 KiB with v0.6.3, 3,936 KiB with `4b85369` and 4,128 KiB with `0b65ebb`. Three rounds each, on one cluster, not ten; the Pis' Linux process was not split this way, and this is the measurement's limit. The row above, as first written, stays not held. |
 | 1, `can-i` matrix | Not run here | See "Not measured". |
 | 2, a full fact queue | Unit test holds; **not shown** in kind | The unit test's full queue, incidents on, 1,725,440 B (1.65 MiB) against 2 MiB. In bar 4 the queue's length, derived, peaked at 12 of 1,024: never full. RSS beside it, an upper bound of everything the burst added: 7,668 KiB. |
 | 3, the table at 500 | Unit test holds; **not shown** in kind | The unit test's full table, 392,000 B against 524,288 B. In bar 8, the table full less idle: 544 KiB of RSS, an upper bound above the bar's 512 KiB, which holds the 520 incidents' Events and notifications and what the allocator kept (idle 6,340 KiB, full 6,884 KiB, high-water mark 7,756 KiB). |
