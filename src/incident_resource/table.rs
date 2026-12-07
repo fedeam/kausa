@@ -466,14 +466,13 @@ impl Table {
     /// Ends the current term: says how many of its entries had their closing not yet taken, the
     /// closings lost (docs/adr/0029-incident-end-report.md, point 7), and starts another term, so
     /// that none of them is counted again or closed. A `D008` entry is not counted: the tracker
-    /// never closes it. The outcome of every accepted record is taken, so that no check of it
-    /// starts in a later term: a check lives in its term. 0 for a table that keeps no marks.
+    /// never closes it. The outcome of every entry is taken, of an accepted record or of one
+    /// accepted later, so that no check of it starts in a later term: a check lives in its term.
+    /// 0 for a table that keeps no marks.
     pub(crate) fn end_term(&mut self) -> usize {
         let term = self.term;
         for end in &mut self.ends {
-            if end.action.is_some() {
-                end.flags |= OUTCOME_TAKEN;
-            }
+            end.flags |= OUTCOME_TAKEN;
         }
         let untaken = self
             .entries()

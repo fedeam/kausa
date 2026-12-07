@@ -1235,6 +1235,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_record_of_an_earlier_terms_incident_accepted_in_a_later_term_starts_no_check() {
+        use crate::detect::Detection::CrashLoop;
+        use crate::remediation::Action::RolloutUndo;
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (pod, top) = web_pod();
+        let pods = ByOwner::new([(&pod, &top)]);
+        let incidents = Incidents::new(client("http://192.0.2.1"), CHECKING, metrics());
+        incidents.table_mut().begin_term();
+        // Term 1 creates the Incident; no record of it is accepted before the term ends.
+        let entry = crate::remediation::example_entry(CrashLoop, FP);
+        let uid = entry.uid();
+        incidents
+            .table_mut()
+            .insert(entry, Instant::now())
+            .expect("room");
+        incidents.end_term(Instant::now()).expect("the lost line");
+        // Term 2 relists its Remediation, whose record is accepted: checks live in their term.
+        let (slot, _) = incidents.table().at(0).expect("the entry");
+        let record = crate::incident_resource::table::Accepted {
+            action: RolloutUndo,
+            proposed_at: 1_795_500_000,
+        };
+        assert!(incidents.table_mut().accept(slot, uid, record));
+        assert_eq!(incidents.table().accepted_open().count(), 0, "no outcome");
+        assert_eq!(incidents.start_checks(&pods, Instant::now()), []);
+        assert!(!incidents.checking());
+    }
+
+    #[test]
     fn a_check_starts_once_at_its_acceptance_and_ends_taking_its_outcome() {
         use crate::detect::Detection::CrashLoop;
         use crate::remediation::Action::{Inspect, RolloutUndo};

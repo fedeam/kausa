@@ -925,7 +925,8 @@ Where the text above is silent, the implementation chose as follows (status as o
   handling of the Remediation, from the Pods held at that moment.
 - **Actions with no outcome.** An action that has no outcome on its detection has its
   outcome taken at acceptance, so it is never checked. The end of a term takes the outcome of
-  every accepted record, so no check starts again in a later term.
+  every entry of the table, its record accepted or not, so no check starts in a later term, also
+  for a record accepted after the relist of a later term.
 - **The window.** No flag sets the window yet, so it defaults to 60 minutes.
 - **A moved entry.** The `outcome` count of `kausa_incident_ends_total` is skipped when
   the table slot no longer holds the check's entry.
