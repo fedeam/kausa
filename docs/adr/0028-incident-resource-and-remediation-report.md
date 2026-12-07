@@ -998,7 +998,9 @@ Measured on three Raspberry Pi 4 Model B (8 GB, k3s, about 100 Pods) and in kind
 before this ADR and kurita's ADR 0008 are accepted:
 
 1. With incidents off: kausa's idle memory within the run-to-run spread of its previous release,
-   and the `kubectl auth can-i` matrix unchanged.
+   and the `kubectl auth can-i` matrix unchanged from that of `main` after 0027 (`4b85369`).
+   Against the previous release, v0.6.3, the only difference is 0027's rule (its point 7:
+   `create` and `patch` on `events.k8s.io` `events` in the watched namespaces).
 2. A full fact queue at the longest names adds at most 2 MiB (0027's point 10, unchanged).
 3. The table of created Incidents at 500 entries is at most 0.5 MiB.
 4. 1,024 failing workloads; 500 Incident creates, then 524 answered `refused{table-full}`, and
