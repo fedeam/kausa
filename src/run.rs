@@ -1913,7 +1913,9 @@ impl State {
         let mut signals = collect_signals(&pods, &events, now, EVENT_FRESHNESS);
         let rollouts: Vec<_> = self.deployments.values().collect();
         signals.extend(rollout_signals(&rollouts, now));
-        tracker.tick(now, signals)
+        // Nothing consumes the closings yet (docs/adr/0029-incident-end-report.md, point 1).
+        let (incidents, _closings) = tracker.tick(now, signals);
+        incidents
     }
 
     /// The fact of `incident` for the fact slot, with `facts` from its statement. With
