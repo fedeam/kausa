@@ -813,6 +813,17 @@ What each principal gains:
   memory limit of 192 MiB (`resources.limits.memory`, `charts/kausa/values.yaml:179`), stays the
   upper bound bar 5 measures against. The exposure exists today with one, in `on_pod`; 0028 adds the
   second and this ADR the third. Bar 5 measures it.
+- **The `End` class of the notification queue (point 4), apart from bar 4:** it scales with the
+  hourly limit, not with the table, and a run of the table at 500 entries does not fill it, so it is
+  counted apart, as 0028 counted its counters and hour marks apart from its table. Measured on a
+  64-bit target: its cap keeps one `Instant` of 16 bytes per start in the last hour, at
+  `--notify-max-per-hour 3600` 3,600 × 16 = 57,600 bytes, allocated as 4,096 slots, 65,536 bytes,
+  since the `VecDeque` doubles and is never shrunk; at the default of 30, 32 slots, 512 bytes. The
+  queue's lower classes keep +176 bytes inline whether or not the class is used: its `Cap` (64),
+  two more rows of outcomes (2 × 32) and two hour marks (2 × 24). The 18 series of point 6: about
+  3 KiB with the map's nodes, of which 548 bytes are label strings, a hypothesis, not measured.
+  Queued end messages are boxed, so a queued message stays 152 bytes, and the boxes take at most 16
+  × 224 = 3,584 bytes, the queue's limit of `closed` messages.
 - **CPU:** with at least one check pending, one pass over the Pods kausa holds at each 5-second
   tick, with one map lookup and one comparison of the namespace per Pod: 10,000 of each a tick at
   10,000 Pods. Hashing applies only to the containers of Pods with a check. Not measured (bar 5).
