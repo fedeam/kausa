@@ -2336,7 +2336,10 @@ else:
     fi
   }
   # The can-i rows with the report on: list and watch remediations where the incidents grant
-  # holds and nowhere else, the incidents rows of incidents on, and every other "never" row.
+  # holds and nowhere else, the incidents rows of incidents on, and every other "never" row. Only
+  # with kurita's CustomResourceDefinition Established: without it, kubectl auth can-i cannot
+  # resolve remediations.kurita.fedeam.com, asks about a resource of that whole name in the core
+  # group, and answers no to every row about remediations, whatever the role grants.
   report_rows() {
     allowed_in "${granted[0]}" "${incident_where[0]}" ||
       fail "kausa cannot ${granted[0]} ${incident_where[0]}: its never rows would prove nothing"
@@ -2424,7 +2427,6 @@ print(json.dumps({"apiVersion": "kurita.fedeam.com/v1alpha1", "kind": "Remediati
     $0 == "--report-remediations" { ok = 1 } { two = prev; prev = $0 } END { exit !ok }' ||
     fail "--report-remediations does not follow the value of --incident-days"
   report_rules_are on
-  report_rows
   restarts=$(restart_count "$pod_name")
   kausa_metrics > "$WORK/metrics.txt"
   while read -r series; do
@@ -2446,13 +2448,15 @@ print(json.dumps({"apiVersion": "kurita.fedeam.com/v1alpha1", "kind": "Remediati
   # the longest retry wait, with no restart.
   k apply -f "$REMEDIATION_CRD" >/dev/null
   k wait --for=condition=Established "crd/$REMEDIATIONS" --timeout 60s >/dev/null
+  report_rows
   wait_metric_at_least kausa_remediation_source_ready 60 1 \
     "kausa_remediation_source_ready is not 1 a minute after kurita's resource was installed"
   if [ "$(kausa_pods | head -n 1)" != "$pod_name" ] ||
     [ "$(restart_count "$pod_name")" != "$restarts" ]; then
     fail "kausa restarted to see kurita's resource"
   fi
-  echo "kurita's resource installed: the gauge 1, no restart"
+  echo "kurita's resource installed: list and watch on remediations where the Incidents are and" \
+    "nowhere else, the gauge 1, no restart"
 
   # crasher's Incident of this process: the report is only about Incidents kausa created.
   started=$(k -n "$NAMESPACE" get "$pod" -o jsonpath='{.metadata.creationTimestamp}')
