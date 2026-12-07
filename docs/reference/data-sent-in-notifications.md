@@ -119,7 +119,9 @@ first that fails, and nothing of it is sent:
 
 A record that passes them with the action `none` (kurita found nothing to propose) is not sent and
 not counted. Any other is queued, and the Incident is marked once it is: **at most one
-`remediation` message per Incident**. A record that fails is logged as `remediation ignored`, with
+`remediation` message per Incident**. So delivery is at most once: a message dropped, capped or
+failed after it was queued is never queued again, not even at a relist, where its record counts as
+`duplicate`. A record that fails is logged as `remediation ignored`, with
 its reason and its namespace and name, each checked against its pattern first, at most once a
 minute per reason. A relist of the watch checks every record again, so a record already sent
 counts once more as `duplicate`, and one of an Incident kausa does not hold as `incident-unknown`.
