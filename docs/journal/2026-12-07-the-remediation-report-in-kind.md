@@ -68,3 +68,46 @@ Raspberry Pi 4, and make the baseline of 0028's condition 1 explicit.
   did not change: `serde_json` 1.0.154 has RUSTSEC-2026-0649 and RUSTSEC-2026-0650, published on
   2026-12-06 and fixed in 1.0.157, and `pin-project-lite` 0.2.17 is yanked. kausa parses the
   model's answers with `serde_json`, so the bump is a change of its own, ahead of this one.
+
+## Later the same day: 0028's conditions in kind
+
+### Request
+
+Run the kind half of 0028's conditions of acceptance at `0b65ebb`, with the node image
+`.github/workflows/e2e.yml` pins, and record it bar by bar, without changing kausa or the ADR.
+
+### What was done
+
+- **The runs**: bar 1 against v0.6.3 and `4b85369`, bars 4, 5 and 7, and bar 8 with `--refill`,
+  each on a fresh kind cluster, and the unit tests of bars 2 and 3. [The Incident resource in
+  kind](../research/2026-12-07-incident-resource-in-kind.md) holds the numbers, a probe of where
+  bar 1's memory goes, and what was not measured.
+- **Three faults of the measurement scripts**, each fixed in its own commit, with no measurement
+  weakened:
+  - Helm 3.16 renders for Kubernetes 1.31 unless told otherwise, and the chart requires 1.32, so
+    `measure-start.sh` and `measure-cel-cost.sh` stopped before their first round. They now
+    render the Incident CustomResourceDefinition for the API server's version (`94b690d`).
+  - Bar 4's parked Deployments kept the default `progressDeadlineSeconds` of 600, and creating
+    10,000 Pods took longer: 23 of them reported `ProgressDeadlineExceeded`, kausa's `D014`, and
+    took Incident slots, so the first run exited 0 without measuring the bar. They now wait 7,200
+    s (`63748af`), and bar 4 ran again.
+  - Bar 8's second phase ends more than an hour after restart 1, so the restarted process's
+    hourly sweep brought 1,000 Incidents back to 500 before restart 2, whose sweep deleted none.
+    The summary said only that restart 2's sweep logged nothing; it now prints that hourly sweep
+    (`9224362`). The run was not repeated: its log holds the line.
+
+### Decisions
+
+- None new. Bar 1 is recorded as not held by its wording; no bar is marked as passed, and 0028
+  stays proposed.
+
+### Follow-ups
+
+- Bar 1 is not held as worded, and what follows from it is the maintainer's decision; that the
+  difference is the binary's mapped code on Linux too is a hypothesis.
+- Bars 2 and 3 are not shown in kind: no run filled the fact queue, and the memory beside the
+  full table is an upper bound above 0.5 MiB.
+- kurita's half of bar 4 is not read: the script installs no kurita.
+- [Measure the Incident resource and the remediation report](../how-to/measure-incidents.md) still
+  says restart 2's sweep is bar 8's, which its defaults do not allow.
+- The relist of the Event watch at idle, once in bar 4, as on the Pis.
