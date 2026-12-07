@@ -254,9 +254,11 @@ changes a workload: `rollout-undo`, `raise-memory-limit` or `set-image-pull-poli
 
 - **Accepted** means the Remediation passed every check of 0028's point 6, whether its
   `remediation` message was then sent, capped or dropped. The first accepted record of an
-  Incident is kept, `none` included; a later one, which only a delete and a new create of the
-  fixed name can give, does not replace it and starts no second check. **This differs from 0028's
-  code at `dcd209a`, and this ADR changes it:** there a record of `none` that passes the checks
+  Incident is kept, `none` included. A later one comes from a delete and a new create of the fixed
+  name, or from a relist, which delivers the same record again; in either case the first
+  acceptance wins, and the later one does not replace it and starts no second check. **This
+  differs from 0028's code at `dcd209a`, and this ADR changes it:** there a record of `none` that
+  passes the checks
   marks nothing (`Outcome::Nothing`, `src/remediation.rs:31-33`), and the table entry's `reported`
   mark is set only when the `remediation` message was queued (`src/remediations.rs:459-463`), so a
   message dropped on arrival marks nothing either. With this ADR the acceptance is recorded in the
@@ -354,6 +356,10 @@ seconds each with an API server that does not answer. So:
   `ownerReference` or with no whole-number revision, makes the check `not-checkable`. A name the
   owner lookup refuses (0028's point 3: not a DNS-1123 subdomain of at most 253 characters, or in a
   namespace that is not a DNS-1123 label) is never listed and is a read that fails, with no request.
+  A non-terminal Pod whose controller reference is not a ReplicaSet, or that has none, adds no name:
+  it has no ReplicaSet whose revision could go into `B`. `C` treats it as decided false at every
+  tick (below), since no revision of it can be known, so it can hold the check from `observed` but
+  never give one; a set with no name at all is `not-checkable` at once.
   A check whose forced reads have not all ended 900 seconds after its acceptance is `not-checkable`
   then, with no `t_a`: 900 is above the 625 seconds the baselines of 500 checks of 4 ReplicaSets
   take with every `get` answered within 312.5 ms and the run loop's own work under 312.5 ms a tick,
