@@ -104,6 +104,7 @@ if [ "$CONFIGS" = yes ]; then
       "sweep Incidents this run did not create. Use a kind cluster kept for the bench"
   fi
   h template kausa charts/kausa --show-only templates/incident-crd.yaml \
+    --kube-version "$SERVER_VERSION" \
     --set incidents.enabled=true --set rbac.scope=cluster > "$WORK/incident-crd.yaml"
   k create -f "$WORK/incident-crd.yaml" >/dev/null
   on_exit "k delete crd $INCIDENT_CRD --wait=true >/dev/null"

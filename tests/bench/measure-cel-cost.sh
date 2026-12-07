@@ -50,6 +50,7 @@ bench_run_dir cel-cost
 
 INCIDENT_FILE=$WORK/incident-crd.yaml
 h template kausa charts/kausa --show-only templates/incident-crd.yaml \
+  --kube-version "$SERVER_VERSION" \
   --set incidents.enabled=true --set rbac.scope=cluster > "$INCIDENT_FILE"
 # The rendered chart is the repository's: a copy of it goes with the run.
 cp "$INCIDENT_FILE" "$RUN/incident-crd.yaml"

@@ -85,11 +85,14 @@ delete_namespaces() {
 
 # Creates the run's output directory, RUN, under tests/bench/runs/: named after the date, the
 # script ($1), the commit and the API server's version, which run.txt also holds. git ignores it.
+# The version stays in SERVER_VERSION, for the chart's renders: helm template does not ask the
+# cluster, and a Helm whose default is below the chart's kubeVersion refuses to render.
 bench_run_dir() {
   local commit version date
   commit=$(git rev-parse --short=12 HEAD)
   version=$(k version -o json | python3 -c \
     'import json, sys; print(json.load(sys.stdin)["serverVersion"]["gitVersion"])')
+  SERVER_VERSION=$version
   date=$(date -u +%Y-%m-%d)
   RUN=tests/bench/runs/$date-0028-$1-$commit-$version-$(date -u +%H%M%S)
   mkdir -p "$RUN"
