@@ -1017,7 +1017,8 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
     /// when the next term starts (docs/adr/0021-refill-the-call-budget.md). The queue, the records
     /// and the owner cache went with the controller, so their gauges read 0; the deduplication
     /// cache's gauge is left as it is. The breaker is kept too, and the endpoint is shown closed
-    /// while a standby (docs/adr/0020-check-the-endpoint.md).
+    /// while a standby (docs/adr/0020-check-the-endpoint.md). A standby runs no tick, so the
+    /// tick's gauges are cleared (docs/adr/0029-incident-end-report.md, point 6).
     fn step_down(&self, election: &Election<'_, L>, lost: Lost) -> io::Result<()> {
         self.term.close();
         let reason = match lost {
@@ -1033,6 +1034,7 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
         self.metrics.set_leading(false);
         show_endpoint(self.metrics, BreakerState::Closed);
         show_held(self.metrics, self.options.rollouts, [0; 3], 0);
+        self.metrics.clear_tick();
         if self.shared.is_some() {
             self.metrics.set_gauge(QUEUE_GAUGE, &[], 0);
         }
@@ -6517,6 +6519,65 @@ mod tests {
         // Off, neither is ever set: the exposition shows nothing of the tick.
         let (off, _, _) = exposition_after_a_tick(false);
         assert!(!off.contains("kausa_tick_"), "{off}");
+    }
+
+    #[test]
+    fn a_step_down_clears_the_tick_gauges() {
+        let options = options(true, 10);
+        let (metrics, term) = (Metrics::default(), Term::closed());
+        let shared = shared_of(&options, &metrics, &term);
+        // The client's buffer runs on the runtime that serves.
+        let rt = runtime();
+        let _guard = rt.enter();
+        let incidents = Incidents::new(
+            crate::incidents::tests::client("http://127.0.0.1:9"),
+            crate::incidents::Settings {
+                report_end: true,
+                outcome_window: crate::outcome::DEFAULT_WINDOW,
+                ..INCIDENTS
+            },
+            &metrics,
+        );
+        let reporter = Reporter {
+            writer: None,
+            outbox: None,
+            incidents: Some(&incidents),
+            metrics: &metrics,
+            term: &term,
+        };
+        let lease = FakeLease::new(None);
+        let cluster = FakeCluster::new(vec![pod("shop", "web-1")], Explains::Done);
+        let serving = Serving {
+            options: &options,
+            lease: Some(&lease),
+            cluster: &cluster,
+            shared: Some(&shared),
+            reporter: Some(&reporter),
+            outbox: None,
+            metrics: &metrics,
+            term: &term,
+            listener: None,
+            timings: T,
+            tick: TEST_TICK,
+        };
+        let result = rt.block_on(serving.serve(async {
+            assert!(
+                until(WAIT, || metrics
+                    .render()
+                    .contains("\nkausa_tick_last_start_timestamp_seconds "))
+                .await,
+                "a tick of the term set the gauges"
+            );
+            lease.renewing.set(true);
+            lease.write(Some(OTHER));
+            assert!(
+                until(WAIT, || counter(&metrics, TO_STANDBY) == 1).await,
+                "stepped down"
+            );
+            let text = metrics.render();
+            assert!(!text.contains("kausa_tick_"), "{text}");
+        }));
+        served(result);
     }
 
     #[test]

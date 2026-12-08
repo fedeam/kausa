@@ -193,7 +193,8 @@ pub const REMEDIATION_GAUGES: [(&str, &str); 1] = [(
 
 /// The gauges of the run loop's tick (docs/adr/0029-incident-end-report.md, point 6), rendered
 /// after the gauge of kurita's Remediations and only once set: `kausa run` sets both at the end of
-/// each tick, with `--report-end` only, so that with it off the exposition is unchanged. Two `f64`,
+/// each tick, with `--report-end` only, so that with it off the exposition is unchanged, and
+/// clears them at a step-down, until the next term's first tick. Two `f64`,
 /// not a histogram: bar 5 derives each time from one tick to the next from the start times, which
 /// it reads by scraping once a second.
 pub const TICK_GAUGES: [(&str, &str); 2] = [
@@ -351,6 +352,12 @@ impl Metrics {
     /// seconds.
     pub fn set_tick(&self, start: f64, took: f64) {
         self.tick.set(Some((start, took)));
+    }
+
+    /// Clears `TICK_GAUGES`, which are not rendered again until the next `set_tick`: a standby
+    /// runs no tick, so a step-down leaves no last tick of the term before it on show.
+    pub fn clear_tick(&self) {
+        self.tick.set(None);
     }
 
     pub fn inc(&self, name: &'static str, labels: &[(&str, &str)]) {
@@ -1745,6 +1752,23 @@ mod tests {
             m.observe(CALL_DURATION, &[("outcome", outcome)], seconds);
         }
         m
+    }
+
+    #[test]
+    fn a_cleared_tick_is_not_rendered_until_set_again() {
+        let m = Metrics::default();
+        m.set_tick(1_796_632_800.25, 0.0125);
+        assert!(
+            m.render()
+                .contains("\nkausa_tick_last_duration_seconds 0.0125\n")
+        );
+        m.clear_tick();
+        assert!(!m.render().contains("kausa_tick_"));
+        m.set_tick(1_796_632_805.25, 0.5);
+        assert!(
+            m.render()
+                .contains("\nkausa_tick_last_start_timestamp_seconds 1796632805.25\n")
+        );
     }
 
     #[test]

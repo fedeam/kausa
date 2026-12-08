@@ -120,6 +120,12 @@ any, or without the 500 creates in the audit log, the precondition is not met: i
 - the `get`s in that hour within the slot's bound, at most 16 started in any 5 seconds, starts
   at least 312.5 ms apart, and again after the loop was held.
 
+The start gauge is wall-clock time, the usual unit of a timestamp gauge, and the 5-second clause
+is a difference of two of them: a step of the node's clock during a run (an NTP correction, a
+suspended laptop) moves a difference by the step, so it invalidates that clause for the run,
+whatever it printed. The same holds for `bar5-held`, whose kausa reads the host's clock. A
+standby shows no tick gauge: kausa clears both at a step-down, until its next term's first tick.
+
 Recorded: r, the `get`s started per tick, and memory `before` and after the acceptance. kausa
 exposes no figure of the read slot's size: the summary records the RSS difference across the
 acceptance, which includes the table's 500 entries. The audit log cannot tell the read slot's
