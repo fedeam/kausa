@@ -759,7 +759,7 @@ What each principal gains:
   ReplicaSet's annotation, the limit and the policy from the Pod's spec, none from its status; that
   a write to `pods/status` cannot change the Pod's `ownerReferences` or its spec is under "Not
   verified".
-- **Nchanged:** kausa executes nothing, changes no workload, reads no Secret or ConfigMap, and
+- **Unchanged:** kausa executes nothing, changes no workload, reads no Secret or ConfigMap, and
   sends nothing new to the model.
 
 ### Costs, computed
