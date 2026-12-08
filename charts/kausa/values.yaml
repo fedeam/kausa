@@ -110,7 +110,8 @@ incidents:
   reportEnd: false
   # With reportEnd and reportRemediations both on, how long kausa looks for the change of each
   # reported remediation on the owner's Pods before it posts an outcome message (20-360 minutes).
-  # Ignored while either is off.
+  # Passed only while both are on, but checked whether they are on or off: a value out of range
+  # fails the install either way.
   outcomeWindowMinutes: 60
 # Post each settled incident (detected) and each new explanation (explained) to one webhook, as
 # JSON, a Slack message or a Telegram message (docs/adr/0015-notifications.md,
