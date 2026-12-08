@@ -612,6 +612,16 @@ end message, in any outcome, so its `capped` and `dropped` keep their meaning
 The queue cleared at the end of a term (`src/run.rs:1023-1030`) counts its end messages as `dropped`
 in their own counter, not in `kausa_notifications_total`.
 
+Two gauges of the tick, with `reportEnd` only, so that with every switch off the exposition stays
+the same byte for byte: `kausa_tick_last_start_timestamp_seconds`, the Unix time, with its
+fraction, at which the last tick started its work, and `kausa_tick_last_duration_seconds`, the
+seconds that work took; both are set at the end of each tick, and neither is shown before the
+first. They are what bar 5 reads, by scraping `/metrics` once a second: the duration as it is, and
+the time from one tick to the next as the difference of two successive start times, which a scrape
+every second sees, since the ticks are 5 seconds apart. Gauges, not a histogram: their bytes are
+fixed, two `f64`, where a histogram adds a series per bucket and still cannot give the time from
+one tick to the next.
+
 ### 7. Switches, restart and failover
 
 | Chart value | Flag | Default | Needs | Effect |
@@ -822,6 +832,8 @@ What each principal gains:
   queue's lower classes keep +176 bytes inline whether or not the class is used: its `Cap` (64),
   two more rows of outcomes (2 × 32) and two hour marks (2 × 24). The 18 series of point 6: about
   3 KiB with the map's nodes, of which 548 bytes are label strings, a hypothesis, not measured.
+  The two gauges of the tick: two `f64` in one `Option`, 24 bytes, whose names and help texts are
+  constants.
   Queued end messages are boxed, so a queued message stays 152 bytes, and the boxes take at most 16
   × 224 = 3,584 bytes, the queue's limit of `closed` messages.
 - **CPU:** with at least one check pending, one pass over the Pods kausa holds at each 5-second
@@ -855,7 +867,13 @@ before this ADR is accepted, and after 0028's bars:
    that hour are counted against its bound, starts at least 312.5 ms apart, also after the run loop
    was held, with r, the `get`s it starts per tick; the time from each tick to the next stays the
    tick's own while they run, with the API server answering and with its answers held past 5
-   seconds; and the read slot's size is recorded. Again with 32 checks of 4 ReplicaSets each
+   seconds; and the read slot's size is recorded. Both times are read from point 6's gauges of the
+   tick, scraped once a second: every `kausa_tick_last_duration_seconds` under 1 second, and every
+   difference of two successive `kausa_tick_last_start_timestamp_seconds` within 5 seconds ±
+   250 ms. The tolerance is under the read slot's spacing of 312.5 ms, so one `get` awaited in the
+   run loop would exceed it, and above the jitter of a loop that awaits none, a hypothesis until
+   the bar is run. Two scrapes more than 5 seconds apart may miss a tick, so the difference across
+   them cannot be judged, and the bar holds only with no such pair. Again with 32 checks of 4 ReplicaSets each
    awaiting its baseline and every answer held 2, 3 and 4 seconds, counting the `get`s per name:
    none is sent twice and every baseline completes; and a check whose baseline is not taken 900
    seconds after its acceptance ends `not-checkable`. And the peak memory with a ReplicaSet of about
