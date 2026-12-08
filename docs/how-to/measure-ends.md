@@ -111,9 +111,14 @@ It scrapes kausa's metrics once a second into `metrics-1hz.txt` and reads the `g
 
 Recorded: r, the `get`s started per tick, and memory `before` and after the acceptance. kausa
 exposes no figure of the read slot's size: the summary records the RSS difference across the
-acceptance, which includes the table's 500 entries. The audit log counts every `get` of a
-ReplicaSet, those of the owner lookup included; counting from the acceptance on leaves those of
-the incidents' detection out, a hypothesis.
+acceptance, which includes the table's 500 entries. The audit log cannot tell the read slot's
+`get`s from the owner lookups': both are the same metadata `get` of the same ReplicaSet by the
+same client, and the audit policy logs no header. Counting from the acceptance on leaves the
+detection's out; any later owner lookup stays in. The clauses stay sound for the read slot: its
+`get`s are a subset of those counted, and a subset has no more in the hour, no more in any 5
+seconds and no smaller spacing, so a PASS holds for it. A FAIL may come from an owner lookup;
+look up the names involved in `audit.jsonl` before taking it as the read slot's. r is an upper
+bound for the same reason.
 
 ```sh
 cargo build --locked --release

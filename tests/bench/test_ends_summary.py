@@ -185,5 +185,38 @@ class Deadline(Summary):
         self.assertEqual(status, 1, lines)
 
 
+class Bar5(unittest.TestCase):
+    """`bar5`: the gets of replicasets from the audit log, owner lookups and all."""
+
+    def judge(self, gets):
+        run = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
+        held = T0 + 300
+        ticks(os.path.join(run, "metrics-1hz.txt"), T0, T0 + 1200)
+        with open(os.path.join(run, "loop-held.txt"), "w", encoding="utf-8") as sink:
+            sink.write(f"stop {held} cont {held + 15}\n")
+        write_lines(os.path.join(run, "audit.jsonl"), [
+            {"verb": "get", "resource": "replicasets", "namespace": "bench0029-failing-0",
+             "name": f"rs-{i}", "received": datetime.datetime.fromtimestamp(
+                 at, datetime.timezone.utc).isoformat().replace("+00:00", "Z")}
+            for i, at in enumerate(gets)])
+        return summarize("bar5", run, "bench0029-failing-")
+
+    def reads(self):
+        return [T0 + 10 + i * 0.5 for i in range(1000)]
+
+    def test_reads_of_the_read_slot_pass(self):
+        status, lines = self.judge(self.reads())
+        self.assertEqual(status, 0, lines)
+        self.assertFalse([line for line in lines if "owner lookup, which" in line], lines)
+
+    def test_an_owner_lookup_beside_a_read_fails_with_its_note(self):
+        status, lines = self.judge(self.reads() + [T0 + 10.1])
+        self.assertEqual(status, 1, lines)
+        self.assertTrue([line for line in lines
+                         if line.startswith("FAIL: starts at least 312.5 ms apart (")], lines)
+        self.assertTrue([line for line in lines if "owner lookup, which" in line], lines)
+
+
 if __name__ == "__main__":
     unittest.main()

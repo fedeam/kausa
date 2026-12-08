@@ -321,7 +321,12 @@ def bar5(args):
     gets = [parse_time(e["received"]) for e in lines(os.path.join(run, "audit.jsonl"))
             if e.get("verb") == "get" and e.get("resource") == "replicasets"
             and (e.get("namespace") or "").startswith(args.prefix)]
-    record(f"gets of replicasets in that hour: {len(gets)}")
+    # The audit log cannot tell the read slot's gets from owner lookups, the same get of the same
+    # ReplicaSet: both are counted. The read slot's are a subset, so a PASS below holds for them,
+    # and r is an upper bound; a FAIL may come from an owner lookup.
+    record(f"gets of replicasets in that hour, owner lookups after the acceptance included: "
+           f"{len(gets)}")
+    judged = len(FAILED)
     clause(len(gets) <= PER_HOUR,
            f"the gets of replicasets are counted against its bound: {len(gets)} of at most "
            f"{PER_HOUR} in the hour")
@@ -340,8 +345,11 @@ def bar5(args):
            f"{'none' if gap is None else f'{gap * 1000:.1f} ms'})")
     r = per_tick(gets, tick_starts)
     if r:
-        record(f"r, the gets started per tick: max {max(r)}, mean {sum(r) / len(r):.2f} over "
-               f"{len(r)} ticks")
+        record(f"r, the gets started per tick, at most: max {max(r)}, mean "
+               f"{sum(r) / len(r):.2f} over {len(r)} ticks")
+    if len(FAILED) > judged:
+        record("a FAIL of the gets above may come from an owner lookup, which the audit log cannot tell from "
+               "a read of the read slot: look up its names in audit.jsonl")
     found = memory(os.path.join(run, "memory.txt"))
     for label, (rss, hwm) in found.items():
         record(f"memory {label}: rss {rss} KiB, hwm {hwm} KiB")
