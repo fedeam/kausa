@@ -1,0 +1,224 @@
+# Measure the end report
+
+Run `tests/bench/measure-ends.sh`, which measures in kind the "Conditions of acceptance" of [0029.
+Report when kausa stopped seeing an incident's failure, and whether the change of a proposed action
+was observed, never that the incident was resolved, off by
+default](../adr/0029-incident-end-report.md), and read each mode's output against the bar it
+answers.
+
+Status as of 2026-12-07: written and checked without a cluster (`bash -n`, `shellcheck`, `--help`
+and an unknown mode); no mode has run. Every fixture below that a bar's wording does not fix is a
+hypothesis until its mode has run, and so is the tolerance of bar 5's tick clauses.
+
+## What every mode shares
+
+The script follows [Measure the Incident resource and the remediation
+report](measure-incidents.md) ("What every script shares"), with these differences:
+
+- **The prefix is `bench0029`.** kausa is the release `kausa` in `bench0029-kausa`, with
+  `rbac.scope=cluster` unless a mode says otherwise. The run's directory is
+  `tests/bench/runs/<date>-0029-ends-<mode>-<commit>-<server version>-<time>/`.
+- **Kind only.** Every mode reads the kind node through Docker (kausa's memory, its process, the
+  audit log), so `--not-kind` is not taken.
+- **The end report is on.** Every mode but `bar5-held` installs kausa with
+  `incidents.enabled`, `incidents.reportRemediations`, `incidents.reportEnd` and
+  `incidents.outcomeWindowMinutes` at `--window`, and a webhook: the fake endpoint of
+  `tests/e2e/lib.sh` on the host, in the `json` format, with `notifications.maxPerHour=3600`
+  unless a mode says otherwise. Its URL and fake token go from a temporary directory into the
+  Secret `kausa-notify`; neither is printed.
+- **Remediations are written by the admin of the context**, the test principal of 0028's scripts,
+  against kurita's CustomResourceDefinition from `tests/e2e/fixtures/kurita-remediation-crd.yaml`:
+  one per Incident, named `kurita.<suffix of the Incident's name>`, `mode: proposed`,
+  `decider: table`, built by `tests/bench/ends_summary.py remediations` from the Incidents.
+- **Cluster-scoped objects** a mode creates when absent, and deletes on exit only then: kurita's
+  and kausa's CustomResourceDefinitions, and `bar8`'s RuntimeClass `bench0029-no-handler`.
+- **Finalizers.** `bar5-held` and `bar12` give Pods the finalizer `bench.example.com/hold`, and
+  `bar5-peak` pads ReplicaSets with finalizers. On exit, before the namespaces are deleted, the
+  script scales the Deployments of every `bench0029-*` namespace that holds one to 0 and removes
+  the finalizers.
+- **The output.** Every mode ends with `tests/bench/ends_summary.py`, which prints one
+  `PASS:` or `FAIL:` line per clause of the bar, worded as the bar is, and `RECORD:` lines for the
+  figures the bar asks to record; `summary.txt` keeps them, and the script's status is 1 when a
+  clause failed. Hooks are saved without their `authorization` header.
+
+Options: `--image` (kausa's image, every mode but `bar5-held`), `--tools-image` (an image with
+`sh`, `sleep`, `tail` and `dd`, required by `bar7`, `bar8`, `bar9`, `bar10` and `bar12`; both
+loaded into the cluster), `--binary` (`bar5-held`, default `target/release/kausa`), `--pods`
+(10000), `--checks` (500, at most 500), `--window` (20, from 20 to 360 minutes), `--holds`
+(`"2 3 4 6"`) and `--peak-bytes` (1500000). A repeated mode, an unknown argument or a value out of
+range exits 2 before anything is created.
+
+## Prepare a kind cluster
+
+As in [Measure the Incident resource and the remediation report](measure-incidents.md)
+("Prepare a kind cluster"); `measure-ends.sh kind-config` prints the same configuration, whose
+audit log `bar5` reads. Load the tools image too:
+
+```sh
+kind load docker-image "$TOOLS_IMAGE" --name bench
+export KAUSA_BENCH_CONTEXT=kind-bench
+```
+
+`TOOLS_IMAGE` is any image you trust with `sh`, `sleep`, `tail` and `dd` (a busybox image, for
+one), pinned by digest; the script pulls nothing. `bar5-held`, `bar5-peak` and `bar7`'s `D008`
+Job name `registry.k8s.io/pause:3.10` for Pods that no node is ever chosen for, so it is never
+pulled.
+
+## Bars 1 to 4 and 11
+
+The script has no mode for these; each is covered elsewhere, or not yet:
+
+- **Bar 1, every switch off:** idle memory from `measure-start.sh --configs`'s `-defaults` line
+  against the previous release's binary on the same cluster; the `kubectl auth can-i` matrix
+  from the kind end-to-end test, in CI. The logs, Events and messages byte-identical to the
+  previous release's, and the count before and after the correction for a Pod of another
+  namespace, have no script: `bar12` shows the count with this release only. A follow-up.
+- **Bar 2, the switches on:** the end-to-end test's `can-i` matrix runs with `incidents.enabled`
+  and `incidents.reportRemediations` on, not with `incidents.reportEnd`. The chart's roles do not
+  read `reportEnd` (0029's point 5; the renders of the chart with it on and off give the same
+  roles), so the matrix with it on is expected to be the same, a hypothesis until
+  `tests/e2e/run.sh` turns it on. A follow-up.
+- **Bar 3, a full fact queue with the switches on:** `measure-incidents.sh bar4`'s
+  `memory.txt`, which takes no chart values: the run with the switches on needs a way to pass
+  them. A follow-up.
+- **Bar 4, the table at 500 entries with pending checks:** no mode; a follow-up.
+- **Bar 11, the vocabulary test:** `cargo test --locked --all-features`, in CI.
+
+## Bar 5: the tick
+
+```sh
+tests/bench/measure-ends.sh bar5 --image kausa:bench
+```
+
+About 10,000 parked Pods and 500 failing Deployments (`thousands-of-pods.py --parked` and
+`--failing`), 500 `D005` Incidents, then 500 `rollout-undo` Remediations created at once, so
+that one tick accepts them. Twenty seconds later kausa's process is stopped for 15 seconds on the
+kind node (`SIGSTOP`, then `SIGCONT`): the run loop held. It waits for the 500 outcomes, at most
+`W` minutes and 10 more. One to two hours.
+
+It scrapes kausa's metrics once a second into `metrics-1hz.txt` and reads the `get`s of
+`replicasets` by kausa's ServiceAccount from the audit log, from the acceptance on, into
+`audit.jsonl`. The clauses:
+
+- every `kausa_tick_last_duration_seconds` under 1 second;
+- no two scrapes more than 5 seconds apart;
+- every difference of two successive `kausa_tick_last_start_timestamp_seconds` within 5 seconds
+  ± 250 ms, the stop excepted;
+- the `get`s in that hour within the slot's bound, at most 16 started in any 5 seconds, starts
+  at least 312.5 ms apart, and again after the loop was held.
+
+Recorded: r, the `get`s started per tick, and memory `before` and after the acceptance. kausa
+exposes no figure of the read slot's size: the summary records the RSS difference across the
+acceptance, which includes the table's 500 entries. The audit log counts every `get` of a
+ReplicaSet, those of the owner lookup included; counting from the acceptance on leaves those of
+the incidents' detection out, a hypothesis.
+
+```sh
+cargo build --locked --release
+tests/bench/measure-ends.sh bar5-held
+```
+
+`bar5-held` runs kausa on the host (`--binary`), behind `tests/bench/held_proxy.py`, which
+forwards everything to a `kubectl proxy` of the context and holds only `GET
+/apis/apps/v1/namespaces/<namespace>/replicasets/<name>`, each answer `--holds` seconds. All
+three listen on `127.0.0.1`; kausa's kubeconfig in the temporary directory has no credential.
+For each hold, in its own namespace: 32 Deployments of four revisions each (128 ReplicaSets, kept
+by a finalizer and a node no Pod gets), 32 Incidents, 32 `rollout-undo` Remediations. It reports
+counts and spacing only: the tick clauses as above, the `get`s per name, none sent twice, and
+every baseline completed with answers held under 5 seconds, or, at 6 seconds, every check ended
+`not-checkable` 900 seconds after its acceptance. About 25 minutes per hold.
+
+```sh
+tests/bench/measure-ends.sh bar5-peak --image kausa:bench
+```
+
+`bar5-peak` pads the ReplicaSets of three Deployments with finalizers to about `--peak-bytes` of
+metadata each before kausa reads them (`rs-sizes.txt`; a refused patch is recorded), then lets
+their Pods fail and accepts a `rollout-undo` check on each, so that the read slot, the fact slot
+and `on_pod` read them close together. The clause: `VmHWM` under the chart's
+`resources.limits.memory`. That the three reads overlap is a hypothesis; the summary records the
+memory, not the overlap.
+
+## Bar 6: 500 Incidents closing within one minute
+
+```sh
+tests/bench/measure-ends.sh bar6 --image kausa:bench
+```
+
+Twice, first with `incidents.reportEnd=false`, then after `helm upgrade` with it on: 500 failing
+Deployments, their Incidents, then all scaled to 0 within one minute, and 335 seconds and the
+drain. The clauses: no watch error, relist or restart; the `closed` messages received plus those
+counted `failed`, `capped` or `dropped` plus the closings counted `no-incident` equal 500; nothing
+counted lost; no Incident in two `closed` messages; the `detected` messages sent equal in both
+phases. About 1.5 hours.
+
+## Bar 7: one scenario per acting row
+
+```sh
+tests/bench/measure-ends.sh bar7 --image kausa:bench --tools-image "$TOOLS_IMAGE"
+```
+
+In `bench0029-acts`: `D001` (two revisions, the second exiting) undone by hand, left alone, and
+undone 10 seconds before its Remediation; `D003` (`tail /dev/zero` under a 16 MiB limit) raised by
+a rollout and by an in-place resize of the Pod; `D002` (an image that is not there with
+`imagePullPolicy: Never`) changed to `IfNotPresent`; `D014` (a rollout whose new Pods wait on a
+scheduling gate past a 20-second progress deadline) undone; an owner scaled to 0; `D009` (an
+`emptyDir` past its size limit) scaled to 0; `D008` (a Job past its deadline); `D011` (a
+`priorityClassName` that does not exist) scaled to 0. `acts.txt` holds each act's time and its
+rollout's seconds. The clauses are bar 7's, one per row. Which detection each fixture gives is a
+hypothesis until the run, and so is the resize's: the `resize` subresource needs Kubernetes 1.33
+or later. About 45 minutes.
+
+## Bar 8: a revoked Pods permission
+
+```sh
+tests/bench/measure-ends.sh bar8 --image kausa:bench --tools-image "$TOOLS_IMAGE"
+```
+
+kausa with `rbac.scope=namespaced` over `bench0029-revoked` and `bench0029-kept`; in the first,
+open `D001` (with a pending check), `D005`, `D006` (a readiness probe that fails), `D007` (a
+Secret that does not exist) and `D010` (a RuntimeClass whose handler does not exist). Then the
+script removes `pods` from the Role `kausa` there. The clauses: the state incidents, and `D006`,
+`D007` and `D010`, close with `source-lost`, and the pending check ends `source-lost`. About 20
+minutes.
+
+## Bar 9: killing the leader
+
+```sh
+tests/bench/measure-ends.sh bar9 --image kausa:bench --tools-image "$TOOLS_IMAGE"
+```
+
+Two replicas; an open `D001` with a pending check; the leader's process killed on the node. The
+new leader creates its own Incident; the Deployment is then undone by hand. The clauses: no
+`closed` and no `outcome` for the first Incident, and one `closed` for the new one more than 330
+and at most 335 seconds after its last signal. A message names no Incident: the summary tells
+them apart by `first_seen`. About 20 minutes.
+
+## Bar 10: 31 acting Remediations within an hour
+
+```sh
+tests/bench/measure-ends.sh bar10 --image kausa:bench --tools-image "$TOOLS_IMAGE"
+```
+
+`notifications.maxPerHour=30`; 31 `D001` Deployments `cap-00` to `cap-30`, their Incidents, then
+one Remediation a minute, at minutes 0 to 30, and no Pod changed. The clauses: 30 `outcome`
+messages sent and received, 1 counted `capped`, no change in the `detected` count, no `closed`.
+About an hour.
+
+## Bar 12: a Pod in another namespace
+
+```sh
+tests/bench/measure-ends.sh bar12 --image kausa:bench --tools-image "$TOOLS_IMAGE"
+```
+
+Two Deployments, `with` and `without`, in `bench0029-n`, and in `bench0029-m` a Pod whose
+controller `ownerReference` names `with` with its UID, Pending and kept by a finalizer (the garbage
+collector may delete it, its owner being in another namespace: a hypothesis). Both fail, get a
+check, and are undone by hand. The clauses: the same outcome, `pods_now` and `Pods now` for both.
+About 30 minutes.
+
+## On the Raspberry Pis
+
+Bar 6 is also to be run on the three Raspberry Pi 4; the script refuses a context that is not
+kind, because it reads kausa's memory and process through Docker. A run there needs those reads
+made optional, as `--not-kind` does for 0028's scripts: a follow-up.

@@ -178,6 +178,8 @@ checks](how-to/develop.md).
   report](how-to/measure-incidents.md): the scripts for 0028's conditions of acceptance and the
   API server probes of its "Not verified" section, what each creates and removes, and what each
   figure means against its bar.
+- [Measure the end report](how-to/measure-ends.md): `tests/bench/measure-ends.sh`'s modes for
+  0029's conditions of acceptance, which scripts cover bars 1 to 4, and what each mode prints.
 - [Install kausa with Helm](how-to/install-with-helm.md) and the [Helm
   chart](reference/helm-chart.md) values; [0010. Ship a static binary on distroless, with a Helm
   chart, built in CI and not published yet](adr/0010-packaging.md); [0011. Scan the code with
