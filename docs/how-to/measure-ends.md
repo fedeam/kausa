@@ -75,11 +75,10 @@ The script has no mode for these; each is covered elsewhere, or not yet:
   from the kind end-to-end test, in CI. The logs, Events and messages byte-identical to the
   previous release's, and the count before and after the correction for a Pod of another
   namespace, have no script: `bar12` shows the count with this release only. A follow-up.
-- **Bar 2, the switches on:** the end-to-end test's `can-i` matrix runs with `incidents.enabled`
-  and `incidents.reportRemediations` on, not with `incidents.reportEnd`. The chart's roles do not
-  read `reportEnd` (0029's point 5; the renders of the chart with it on and off give the same
-  roles), so the matrix with it on is expected to be the same, a hypothesis until
-  `tests/e2e/run.sh` turns it on. A follow-up.
+- **Bar 2, the switches on:** `tests/e2e/run.sh`, after its rows with `incidents.enabled` and
+  `incidents.reportRemediations` on, upgrades with `incidents.reportEnd` on too, checks that kausa
+  runs with `--report-end` and `--outcome-window-minutes 60`, and runs the same rows again: the
+  roles and the `can-i` matrix stay the remediation report's. Then it turns `reportEnd` off.
 - **Bar 3, a full fact queue with the switches on:** `measure-incidents.sh bar4`'s
   `memory.txt`, which takes no chart values: the run with the switches on needs a way to pass
   them. A follow-up.
