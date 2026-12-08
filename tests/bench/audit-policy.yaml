@@ -1,7 +1,9 @@
 # The API server's audit policy for the kind cluster of measure-incidents.sh
 # (docs/how-to/measure-incidents.md): one line per finished request (no RequestReceived stage) for
-# the resources ADR 0028's bar 4 times, at the Metadata level (no request or response body), and
-# nothing else. measure-incidents.sh kind-config prints the kind configuration that mounts it.
+# the resources ADR 0028's bar 4 times, and for the creates of kurita's Remediations, whose times
+# measure-ends.sh's bar5 reads (docs/how-to/measure-ends.md), at the Metadata level (no request or
+# response body), and nothing else. measure-incidents.sh kind-config prints the kind
+# configuration that mounts it.
 apiVersion: audit.k8s.io/v1
 kind: Policy
 omitStages: [RequestReceived]
@@ -17,4 +19,9 @@ rules:
         resources: [events]
       - group: ""
         resources: [events]
+  - level: Metadata
+    verbs: [create]
+    resources:
+      - group: kurita.fedeam.com
+        resources: [remediations]
   - level: None

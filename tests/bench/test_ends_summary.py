@@ -185,10 +185,17 @@ class Deadline(Summary):
         self.assertEqual(status, 1, lines)
 
 
-class Bar5(unittest.TestCase):
-    """`bar5`: the gets of replicasets from the audit log, owner lookups and all."""
+def rfc3339(unix):
+    """Unix seconds as the audit log's RFC 3339 time, to the microsecond."""
+    at = datetime.datetime.fromtimestamp(unix, datetime.timezone.utc)
+    return at.isoformat().replace("+00:00", "Z")
 
-    def judge(self, gets):
+
+class Bar5(unittest.TestCase):
+    """`bar5`: the gets of replicasets from the audit log, owner lookups and all, and the
+    precondition that one tick accepted the 500 checks."""
+
+    def judge(self, gets, made=None):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
         held = T0 + 300
@@ -197,10 +204,13 @@ class Bar5(unittest.TestCase):
             sink.write(f"stop {held} cont {held + 15}\n")
         write_lines(os.path.join(run, "audit.jsonl"), [
             {"verb": "get", "resource": "replicasets", "namespace": "bench0029-failing-0",
-             "name": f"rs-{i}", "received": datetime.datetime.fromtimestamp(
-                 at, datetime.timezone.utc).isoformat().replace("+00:00", "Z")}
-            for i, at in enumerate(gets)])
-        return summarize("bar5", run, "bench0029-failing-")
+             "name": f"rs-{i}", "received": rfc3339(at)} for i, at in enumerate(gets)])
+        # By default the 500 Remediations are created within 2 seconds of the tick at T0 + 5.
+        made = [T0 + 5.1 + i * 0.004 for i in range(500)] if made is None else made
+        write_lines(os.path.join(run, "creates.jsonl"), [
+            {"namespace": f"bench0029-failing-{i}", "name": f"kurita.{i}", "received": rfc3339(at)}
+            for i, at in enumerate(made)])
+        return summarize("bar5", run, "bench0029-failing-", "500")
 
     def reads(self):
         return [T0 + 10 + i * 0.5 for i in range(1000)]
@@ -216,6 +226,66 @@ class Bar5(unittest.TestCase):
         self.assertTrue([line for line in lines
                          if line.startswith("FAIL: starts at least 312.5 ms apart (")], lines)
         self.assertTrue([line for line in lines if "owner lookup, which" in line], lines)
+
+    def test_remediations_created_within_one_tick_pass_the_precondition(self):
+        status, lines = self.judge(self.reads())
+        self.assertIn("PASS: 500 checks accepted in one tick (their Remediations created over "
+                      "1.996 s, so accepted over 1 tick)", lines)
+        self.assertEqual(status, 0, lines)
+
+    def test_remediations_created_across_a_tick_leave_the_bar_unmet(self):
+        # 500 creates 20 ms apart take 10 seconds: the ticks at T0 + 10 and T0 + 15 start
+        # between them.
+        status, lines = self.judge(self.reads(), [T0 + 5.1 + i * 0.02 for i in range(500)])
+        self.assertIn("UNMET: 500 checks accepted in one tick (their Remediations created over "
+                      "9.980 s, so accepted over 3 ticks)", lines)
+        self.assertFalse([line for line in lines if line.startswith("PASS: ")], lines)
+        self.assertTrue([line for line in lines if line.startswith("UNMET: every ")], lines)
+        self.assertEqual(status, 1, lines)
+
+    def test_a_tick_a_moment_after_the_last_create_counts(self):
+        # The last create comes 0.5 s before the tick at T0 + 10, whose work may run first.
+        status, lines = self.judge(self.reads(), [T0 + 9.5 - i * 0.004 for i in range(500)])
+        self.assertTrue([line for line in lines if line.startswith("UNMET: 500 checks")], lines)
+        self.assertEqual(status, 1, lines)
+
+    def test_missing_creates_leave_the_bar_unmet(self):
+        status, lines = self.judge(self.reads(), [])
+        self.assertTrue([line for line in lines
+                         if line.startswith("UNMET: 500 checks accepted in one tick (0 creates")],
+                        lines)
+        self.assertEqual(status, 1, lines)
+
+
+class Creates(unittest.TestCase):
+    """`creates`: the creates of Remediations from the API server's audit log."""
+
+    def event(self, **change):
+        entry = {"stage": "ResponseComplete", "verb": "create",
+                 "objectRef": {"apiGroup": "kurita.fedeam.com", "resource": "remediations",
+                               "namespace": "bench0029-failing-0", "name": "kurita.a"},
+                 "responseStatus": {"code": 201}, "requestReceivedTimestamp": rfc3339(T0 + 10)}
+        entry.update(change)
+        return json.dumps(entry)
+
+    def test_only_created_remediations_of_the_prefix_since_the_start(self):
+        other = {"apiGroup": "kurita.fedeam.com", "resource": "remediations",
+                 "namespace": "bench0029-other", "name": "kurita.b"}
+        audit = "\n".join([
+            self.event(),
+            "not json",
+            self.event(stage="ResponseStarted"),
+            self.event(verb="list"),
+            self.event(objectRef=other),
+            self.event(responseStatus={"code": 409}),
+            self.event(requestReceivedTimestamp=rfc3339(T0 - 10)),
+        ]) + "\n"
+        done = subprocess.run([sys.executable, "-I", SUMMARY, "creates", rfc3339(T0),
+                               "bench0029-failing-"], input=audit, capture_output=True,
+                              text=True, check=True)
+        self.assertEqual([json.loads(line) for line in done.stdout.splitlines()],
+                         [{"namespace": "bench0029-failing-0", "name": "kurita.a",
+                           "received": rfc3339(T0 + 10)}])
 
 
 if __name__ == "__main__":

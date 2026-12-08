@@ -61,12 +61,13 @@ export KAUSA_BENCH_CONTEXT=kind-bench
 `tests/bench/runs/`, which git ignores, because it holds this checkout's absolute path. It mounts
 `tests/bench/audit-policy.yaml` into the node and turns on the audit log at
 `/var/log/kubernetes/kube-apiserver-audit.log`: one line per finished request, at the Metadata
-level (no bodies), for ReplicaSets, Incidents and Events only. kubeadm's `ClusterConfiguration`
-takes `extraArgs` as a list of name and value from `v1beta4` (Kubernetes 1.31 and later) and as a
-map before; the configuration writes the list, and which form the node image's kind writes is a
-hypothesis: if the cluster does not start, write the map. Delete the cluster afterwards: parked
-Pods and failed Jobs are deleted with their namespaces, but a fresh cluster keeps one run's
-leftovers out of the next.
+level (no bodies), for ReplicaSets, Incidents and Events, and for the creates of kurita's
+Remediations, which [Measure the end report](measure-ends.md) reads. kubeadm's
+`ClusterConfiguration` takes `extraArgs` as a list of name and value from `v1beta4` (Kubernetes
+1.31 and later) and as a map before; the configuration writes the list, and which form the node
+image's kind writes is a hypothesis: if the cluster does not start, write the map. Delete the
+cluster afterwards: parked Pods and failed Jobs are deleted with their namespaces, but a fresh
+cluster keeps one run's leftovers out of the next.
 
 The scripts also need `kubectl`, `helm`, `python3` (standard library only) and, on kind, `kind`
 and `docker` on the host. `measure-start.sh` runs on macOS only.

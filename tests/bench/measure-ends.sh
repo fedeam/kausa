@@ -13,8 +13,9 @@ Usage: KAUSA_BENCH_CONTEXT=<context> measure-ends.sh <mode> [--image <repository
 
 Modes:
   bar5        about 10,000 parked Pods and 500 failing Deployments, 500 rollout-undo
-              Remediations accepted in one tick, kausa stopped once for 15 seconds: the tick
-              gauges, the read slot's gets (from the API server's audit log), r per tick, memory
+              Remediations created at once, kausa stopped once for 15 seconds: the ticks their
+              acceptances spread over (from their creates in the audit log), the tick gauges,
+              the read slot's gets (from the audit log too), r per tick, memory
   bar5-held   kausa on the host (--binary) behind a proxy that holds every ReplicaSet get from
               the acceptance on --holds seconds; 32 checks of 4 ReplicaSets each awaiting their
               baselines: the tick gauges, the gets per name, the baselines; then 64 checks held
@@ -371,12 +372,16 @@ bar5() {
   record_memory after "$RUN/memory.txt"
   kausa_metrics > "$RUN/metrics-after.txt"
   if docker exec "$CLUSTER-control-plane" test -f "$AUDIT_LOG"; then
-    docker exec "$CLUSTER-control-plane" cat "$AUDIT_LOG" |
-      python3 tests/bench/incidents_summary.py audit "$since" "$SA_USER" > "$RUN/audit.jsonl"
+    docker exec "$CLUSTER-control-plane" cat "$AUDIT_LOG" > "$WORK/audit.log"
+    python3 tests/bench/incidents_summary.py audit "$since" "$SA_USER" \
+      < "$WORK/audit.log" > "$RUN/audit.jsonl"
+    # The creates of the Remediations, for bar 5's precondition that one tick accepts them.
+    $SUMMARY creates "$since" "$PREFIX-failing-" < "$WORK/audit.log" > "$RUN/creates.jsonl"
+    rm -f "$WORK/audit.log"
   else
     echo "no audit log at $AUDIT_LOG: create the cluster with 'measure-ends.sh kind-config'"
   fi
-  summarize bar5 "$RUN" "$PREFIX-failing-"
+  summarize bar5 "$RUN" "$PREFIX-failing-" "$CHECKS"
 }
 
 free_port() {

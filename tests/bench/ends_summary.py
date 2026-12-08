@@ -14,7 +14,11 @@ figures the bar records. Standard library only. A summary exits 1 when any claus
       (D005) and carry a finalizer, so that each revision's Pod, deleted by the rollout, stays
       Pending; revision N's Pod template differs by one annotation. Applying revisions 1 to 4 in
       turn leaves four ReplicaSets with one Pod each.
-  ends_summary.py bar5 <run directory> <namespace prefix>
+  ends_summary.py creates <since> <namespace prefix> < audit log
+      Prints one JSON line per Remediation created in a namespace that starts with the prefix
+      from <since> on, as the API server's audit log has it: the namespace, the name and the
+      time the create came.
+  ends_summary.py bar5 <run directory> <namespace prefix> <checks>
   ends_summary.py held <run directory> <hold seconds> <checks> <names per check>
   ends_summary.py deadline <run directory> <hold seconds> <checks> <names per check>
   ends_summary.py peak <run directory> <limit MiB>
@@ -43,11 +47,13 @@ PER_HOUR = 11520
 BASELINE_DEADLINE = 900
 
 FAILED = []
+# Set when a bar's precondition is not met: a clause that holds prints UNMET, not PASS.
+UNMET = []
 
 
 def clause(ok, text):
     """One PASS or FAIL line, worded as the bar's clause."""
-    print(("PASS: " if ok else "FAIL: ") + text)
+    print(("FAIL: " if not ok else "UNMET: " if UNMET else "PASS: ") + text)
     if not ok:
         FAILED.append(text)
 
@@ -312,10 +318,64 @@ def memory(path):
 # Summaries.
 
 
+def creates(args):
+    since = parse_time(args.since)
+    for line in sys.stdin:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        ref = event.get("objectRef") or {}
+        received = event.get("requestReceivedTimestamp")
+        if (event.get("stage") != "ResponseComplete" or event.get("verb") != "create"
+                or ref.get("apiGroup") != "kurita.fedeam.com"
+                or ref.get("resource") != "remediations"
+                or not (ref.get("namespace") or "").startswith(args.prefix)
+                or (event.get("responseStatus") or {}).get("code") != 201
+                or not received or parse_time(received) < since):
+            continue
+        print(json.dumps({"namespace": ref.get("namespace"), "name": ref.get("name"),
+                          "received": received}))
+
+
+# A check starts when kausa takes its Remediation from the watch, after its create: the watch's
+# delivery, a hypothesis, and at most the tick under way, which bar 5 bounds under 1 second.
+ACCEPT_LAG = 1.0
+
+
+def one_tick(run, checks):
+    """Bar 5's precondition, that the checks were accepted in one tick, from the creates of their
+    Remediations (creates.jsonl) and the tick starts the gauge gave (metrics-1hz.txt). The ticks
+    they spread over are those starting between the first create and a second after the last,
+    plus the one under way; with more than one, the precondition is not met."""
+    made = sorted(parse_time(e["received"]) for e in lines(os.path.join(run, "creates.jsonl")))
+    seen, _ = ticks(os.path.join(run, "metrics-1hz.txt"))
+    starts = sorted({start for _, start, _ in seen})
+    if len(made) != checks or not starts:
+        UNMET.append("one tick")
+        print(f"UNMET: {checks} checks accepted in one tick ({len(made)} creates of Remediations "
+              f"in creates.jsonl, {len(starts)} tick starts scraped)")
+        FAILED.append("one tick")
+        return
+    within = [s for s in starts if made[0] < s <= made[-1] + ACCEPT_LAG]
+    spread = len(within) + 1
+    text = (f"{checks} checks accepted in one tick (their Remediations created over "
+            f"{made[-1] - made[0]:.3f} s, so accepted over {spread} tick"
+            f"{'s' if spread > 1 else ''})")
+    if spread > 1:
+        UNMET.append("one tick")
+        FAILED.append("one tick")
+        print("UNMET: " + text)
+    else:
+        print("PASS: " + text)
+
+
 def bar5(args):
-    """audit.jsonl (kausa's requests), metrics-1hz.txt (the tick gauges), loop-held.txt (the
-    STOP and CONT times), memory.txt."""
+    """creates.jsonl (the creates of the Remediations), audit.jsonl (kausa's requests),
+    metrics-1hz.txt (the tick gauges), loop-held.txt (the STOP and CONT times), memory.txt.
+    With the checks accepted over more than one tick, every clause that holds prints UNMET."""
     run = args.run
+    one_tick(run, args.checks)
     spans = held_spans(os.path.join(run, "loop-held.txt"))
     tick_starts = tick_clauses(os.path.join(run, "metrics-1hz.txt"), spans)
     gets = [parse_time(e["received"]) for e in lines(os.path.join(run, "audit.jsonl"))
@@ -690,9 +750,14 @@ def main():
     p.add_argument("deployments", type=int)
     p.add_argument("revision", type=int)
     p.set_defaults(func=held_fixture)
+    p = sub.add_parser("creates")
+    p.add_argument("since")
+    p.add_argument("prefix")
+    p.set_defaults(func=creates)
     p = sub.add_parser("bar5")
     p.add_argument("run")
     p.add_argument("prefix")
+    p.add_argument("checks", type=int)
     p.set_defaults(func=bar5)
     p = sub.add_parser("held")
     p.add_argument("run")

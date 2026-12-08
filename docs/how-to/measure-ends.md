@@ -94,13 +94,24 @@ tests/bench/measure-ends.sh bar5 --image kausa:bench
 
 About 10,000 parked Pods and 500 failing Deployments (`thousands-of-pods.py --parked` and
 `--failing`), 500 `D005` Incidents, then 500 `rollout-undo` Remediations created at once, so
-that one tick accepts them. Twenty seconds later kausa's process is stopped for 15 seconds on the
-kind node (`SIGSTOP`, then `SIGCONT`): the run loop held. It waits for the 500 outcomes, at most
-`W` minutes and 10 more. One to two hours.
+that one tick accepts them, which the summary checks. Twenty seconds later kausa's process is
+stopped for 15 seconds on the kind node (`SIGSTOP`, then `SIGCONT`): the run loop held. It waits
+for the 500 outcomes, at most `W` minutes and 10 more. One to two hours.
 
 It scrapes kausa's metrics once a second into `metrics-1hz.txt` and reads the `get`s of
 `replicasets` by kausa's ServiceAccount from the audit log, from the acceptance on, into
-`audit.jsonl`. The clauses:
+`audit.jsonl`, and the creates of the Remediations into `creates.jsonl`; the cluster needs the
+audit policy of the current `measure-ends.sh kind-config`, which logs those creates.
+
+First, the bar's precondition, that one tick accepted the 500 checks. kubectl creates the
+List's items one request at a time, and kausa starts a check when it takes the Remediation from
+its watch, between ticks, so the creates can spread over several. kausa logs no acceptance: the
+summary counts the tick starts, from the gauge, after the first create and up to 1 second after
+the last, the time a create waits for its watch's delivery (a hypothesis) and for the tick under
+way (under 1 second, as bar 5 judges). With none, the checks were accepted in one tick. With
+any, or without the 500 creates in the audit log, the precondition is not met: it prints
+`UNMET`, every clause below that holds prints `UNMET` instead of `PASS`, and the summary exits
+1. The clauses:
 
 - every `kausa_tick_last_duration_seconds` under 1 second;
 - no two scrapes more than 5 seconds apart;
