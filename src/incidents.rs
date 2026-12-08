@@ -7,7 +7,8 @@
 //! Only with `--incidents`, which sets `Options.incidents`; its counts are the
 //! `kausa_incident*` counters of `metrics.rs`, which only then have a series.
 
-use std::cell::{Cell, RefCell};
+use std::borrow::Borrow;
+use std::cell::{Cell, LazyCell, RefCell};
 use std::io;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -259,10 +260,16 @@ impl<'a> Incidents<'a> {
     }
 
     /// Starts the check of each record accepted in this term that has none yet, from the Pods
-    /// `pods` held at `now`, the acceptance (point 2). A record whose action has no outcome on its
-    /// Incident's detection takes its outcome, so it is never looked at again; a check with no
-    /// single baseline ends at once, and is returned with its result.
-    pub(crate) fn start_checks(&self, pods: &ByOwner<'_>, now: Instant) -> Vec<(Slot, Verdict)> {
+    /// `pods` gives, those held at `now`, the acceptance (point 2). A record whose action has no
+    /// outcome on its Incident's detection takes its outcome, so it is never looked at again; a
+    /// check with no single baseline ends at once, and is returned with its result. `pods` is
+    /// called only when a check starts, so an item of the remediation watch that starts none, a
+    /// relist's included, does not group every held Pod.
+    pub(crate) fn start_checks<'p, P: Borrow<ByOwner<'p>>>(
+        &self,
+        pods: impl FnOnce() -> P,
+        now: Instant,
+    ) -> Vec<(Slot, Verdict)> {
         if !self.checks_outcomes() {
             return Vec::new();
         }
@@ -281,6 +288,7 @@ impl<'a> Incidents<'a> {
                 })
                 .collect()
         };
+        let pods = LazyCell::new(pods);
         let mut ended = Vec::new();
         for (slot, uid, acting) in starts {
             let Some(acting) = acting else {
@@ -298,7 +306,7 @@ impl<'a> Incidents<'a> {
                     uid: target.as_deref(),
                     container: table.container(slot, uid),
                 };
-                let held = pods.of(owner);
+                let held = (*pods).borrow().of(owner);
                 Check::accept(acting, owner, held, &self.keyed, now)
             };
             match started {
@@ -1235,6 +1243,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_held_pods_are_grouped_only_when_a_check_starts() {
+        use crate::detect::Detection::CrashLoop;
+        use crate::remediation::Action::{Inspect, RolloutUndo};
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (pod, top) = web_pod();
+        let t0 = Instant::now();
+        let incidents = Incidents::new(client("http://192.0.2.1"), CHECKING, metrics());
+        incidents.table_mut().begin_term();
+        let unread = || -> ByOwner<'static> { panic!("the Pods were grouped") };
+        // Nothing accepted, as on most items of a relist: no Pod is looked at.
+        assert_eq!(incidents.start_checks(unread, t0), []);
+        // An action with no outcome on the detection takes its outcome without them.
+        accepted(&incidents, 0, CrashLoop, Inspect);
+        assert_eq!(incidents.start_checks(unread, t0), []);
+        // A check that starts groups them once.
+        accepted(&incidents, 1, CrashLoop, RolloutUndo);
+        let calls = Cell::new(0);
+        let pods = || {
+            calls.set(calls.get() + 1);
+            ByOwner::new([(&pod, &top)])
+        };
+        assert_eq!(incidents.start_checks(pods, t0), []);
+        assert_eq!(calls.get(), 1);
+        // Its check pending, the next item groups nothing.
+        assert_eq!(incidents.start_checks(unread, t0), []);
+    }
+
+    #[test]
     fn a_record_of_an_earlier_terms_incident_accepted_in_a_later_term_starts_no_check() {
         use crate::detect::Detection::CrashLoop;
         use crate::remediation::Action::RolloutUndo;
@@ -1260,7 +1297,7 @@ pub(crate) mod tests {
         };
         assert!(incidents.table_mut().accept(slot, uid, record));
         assert_eq!(incidents.table().accepted_open().count(), 0, "no outcome");
-        assert_eq!(incidents.start_checks(&pods, Instant::now()), []);
+        assert_eq!(incidents.start_checks(|| &pods, Instant::now()), []);
         assert!(!incidents.checking());
     }
 
@@ -1277,11 +1314,11 @@ pub(crate) mod tests {
         incidents.table_mut().begin_term();
         // An action with no outcome on the detection takes the outcome; nothing starts.
         accepted(&incidents, 0, CrashLoop, Inspect);
-        assert_eq!(incidents.start_checks(&pods, t0), []);
+        assert_eq!(incidents.start_checks(|| &pods, t0), []);
         assert!(!incidents.checking());
         // No Pod to read: `not-checkable` at once, its outcome taken.
         let (none, _) = accepted(&incidents, 1, CrashLoop, RolloutUndo);
-        let ended = incidents.start_checks(&ByOwner::default(), t0);
+        let ended = incidents.start_checks(ByOwner::default, t0);
         assert_eq!(ended, [(none, Verdict::NotCheckable)]);
         assert!(
             incidents
@@ -1290,11 +1327,11 @@ pub(crate) mod tests {
         );
         // A check that starts, once.
         let (undo, _) = accepted(&incidents, 2, CrashLoop, RolloutUndo);
-        assert_eq!(incidents.start_checks(&pods, t0), []);
+        assert_eq!(incidents.start_checks(|| &pods, t0), []);
         assert!(incidents.checking());
         assert_eq!(incidents.table().accepted_open().count(), 1);
         assert_eq!(
-            incidents.start_checks(&pods, t0 + Duration::from_secs(5)),
+            incidents.start_checks(|| &pods, t0 + Duration::from_secs(5)),
             []
         );
         assert_eq!(incidents.checks.borrow().iter().flatten().count(), 1);
@@ -1306,7 +1343,7 @@ pub(crate) mod tests {
         assert_eq!(ended, [(undo, Verdict::NotCheckable)]);
         assert!(!incidents.checking());
         assert_eq!(incidents.table().accepted_open().count(), 0);
-        assert_eq!(incidents.start_checks(&pods, deadline), []);
+        assert_eq!(incidents.start_checks(|| &pods, deadline), []);
         // Without the remediation report, no check is kept, whatever the table holds.
         let settings = Settings {
             report_remediations: false,
@@ -1316,7 +1353,7 @@ pub(crate) mod tests {
         off.table_mut().begin_term();
         accepted(&off, 0, CrashLoop, RolloutUndo);
         assert!(!off.checks_outcomes());
-        assert_eq!(off.start_checks(&pods, t0), []);
+        assert_eq!(off.start_checks(|| &pods, t0), []);
         assert!(!off.checking());
     }
 
@@ -1339,7 +1376,7 @@ pub(crate) mod tests {
         let incidents = Incidents::new(client("http://192.0.2.1"), CHECKING, metrics());
         incidents.table_mut().begin_term();
         accepted(&incidents, 0, CrashLoop, RolloutUndo);
-        incidents.start_checks(&pods, t0);
+        incidents.start_checks(|| &pods, t0);
         assert!(incidents.checking());
         incidents.end_term(t0).expect("the log");
         assert_eq!(
@@ -1348,13 +1385,13 @@ pub(crate) mod tests {
         );
         assert!(!incidents.checking());
         incidents.table_mut().begin_term();
-        assert_eq!(incidents.start_checks(&pods, t0), []);
+        assert_eq!(incidents.start_checks(|| &pods, t0), []);
         assert!(!incidents.checking());
         // The entry dropped after 6 hours for a new one: its check is lost.
         let incidents = Incidents::new(client("http://192.0.2.1"), CHECKING, metrics());
         incidents.table_mut().begin_term();
         let (_, uid) = accepted(&incidents, 0, CrashLoop, RolloutUndo);
-        incidents.start_checks(&pods, t0);
+        incidents.start_checks(|| &pods, t0);
         for _ in 1..CAPACITY {
             let entry = crate::remediation::example_entry(CrashLoop, FP);
             incidents.table_mut().insert(entry, t0).expect("room");

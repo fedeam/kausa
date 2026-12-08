@@ -1392,7 +1392,7 @@ async fn lead<C: Cluster>(
                     // A check starts at its record's acceptance, from the Pods held then
                     // (docs/adr/0029-incident-end-report.md, point 2).
                     if let Some(incidents) = end_report {
-                        let ended = incidents.start_checks(&state.by_owner(), Instant::now());
+                        let ended = incidents.start_checks(|| state.by_owner(), Instant::now());
                         report_outcomes(incidents, ended, outbox, Timestamp::now())?;
                     }
                 }
@@ -9369,7 +9369,7 @@ mod tests {
                 incidents.table_mut().begin_term();
                 let (undo, _) = accepted(&incidents, 0, CrashLoop, RolloutUndo);
                 let t0 = tokio::time::Instant::now();
-                assert_eq!(incidents.start_checks(&pods, t0.into_std()), []);
+                assert_eq!(incidents.start_checks(|| &pods, t0.into_std()), []);
                 let lookup = HeldReads::holding(&[hold]);
                 let mut slot = ReadSlot::new();
                 let run_for = crate::outcome::BASELINE_DEADLINE + Duration::from_secs(5);
