@@ -124,8 +124,9 @@ forwards everything to a `kubectl proxy` of the context and holds only `GET
 three listen on `127.0.0.1`; kausa's kubeconfig in the temporary directory has no credential.
 For each hold, in its own namespace: 32 Deployments of four revisions each (128 ReplicaSets, kept
 by a finalizer and a node no Pod gets), 32 Incidents, 32 `rollout-undo` Remediations. It reports
-counts and spacing only: the tick clauses as above, the `get`s per name, none sent twice, and
-every baseline completed with answers held under 5 seconds, or, at 6 seconds, every check ended
+counts and spacing only: the tick clauses as above, the `get`s per name from the acceptance on
+(those before it are the owner lookups of the detection, which read the same ReplicaSets), none
+sent twice, and every baseline completed with answers held under 5 seconds, or, at 6 seconds, every check ended
 `not-checkable` 900 seconds after its acceptance. About 25 minutes per hold.
 
 ```sh

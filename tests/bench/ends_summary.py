@@ -352,16 +352,20 @@ def bar5(args):
 
 def held(args):
     """held-<hold>.jsonl (the proxy's log), kausa-held-<hold>.log, ticks-held-<hold>.txt and
-    accepted-held-<hold>.txt (the Unix time the Remediations were created)."""
+    accepted-held-<hold>.txt (the Unix time the Remediations were created). Only the gets that
+    came at or after that time are the read slot's: those before it are the owner lookups of the
+    detection, which read the same ReplicaSets."""
     run, hold = args.run, args.hold
     tag = f"held-{hold:g}"
     print(f"answers held {hold:g} s:")
     tick_clauses(os.path.join(run, f"ticks-{tag}.txt"))
-    gets = lines(os.path.join(run, f"{tag}.jsonl"))
+    with open(os.path.join(run, f"accepted-{tag}.txt"), encoding="utf-8") as source:
+        accepted = float(source.read().split()[0])
+    gets = [e for e in lines(os.path.join(run, f"{tag}.jsonl")) if e["received"] >= accepted]
     by_name = {}
     for entry in gets:
         by_name.setdefault(entry["name"], []).append(entry)
-    record(f"gets: {len(gets)}, names: {len(by_name)}, most per name: "
+    record(f"gets from the acceptance: {len(gets)}, names: {len(by_name)}, most per name: "
            f"{max((len(v) for v in by_name.values()), default=0)}")
     gap = spacing([e["received"] for e in gets])
     record(f"smallest start-to-start: {'none' if gap is None else f'{gap * 1000:.1f} ms'}")
@@ -390,7 +394,6 @@ def held(args):
                f"every baseline completes ({answered} of {expected} names answered 200; "
                f"{results.get('not-checkable', 0)} of {len(outcomes)} checks not-checkable)")
     else:
-        accepted = float(open(os.path.join(run, f"accepted-{tag}.txt")).read().split()[0])
         late = [parse_time((e.get("outcome") or {}).get("ended_at", "1970-01-01T00:00:00Z"))
                 - accepted for e in outcomes]
         ok = (len(outcomes) == args.checks
