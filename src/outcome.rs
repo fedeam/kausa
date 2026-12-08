@@ -28,10 +28,6 @@ use crate::record::{ContainerRecord, OwnerRef, PodRecord, Uid};
 use crate::remediation::Action;
 
 /// The minutes `W` may take, `incidents.outcomeWindowMinutes`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the window's flag comes with 0029's flags")
-)]
 pub(crate) const WINDOW_MINUTES: RangeInclusive<u64> = 20..=360;
 /// `W` by default, in minutes.
 pub(crate) const DEFAULT_WINDOW_MINUTES: u64 = 60;
@@ -49,10 +45,6 @@ pub(crate) const MAX_REPLICASETS: usize = 4;
 pub(crate) const MAX_NAMES: usize = 16;
 
 /// The window `W` of `minutes`, if `minutes` is within `WINDOW_MINUTES`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the window's flag comes with 0029's flags")
-)]
 pub(crate) fn window(minutes: u64) -> Option<Duration> {
     WINDOW_MINUTES
         .contains(&minutes)

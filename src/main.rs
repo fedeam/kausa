@@ -72,7 +72,7 @@ const MODEL_TIMEOUTS: std::ops::RangeInclusive<u64> = 10..=600;
 
 /// The flags of `kausa run` that `kausa check-endpoint` refuses by name: every flag of `run` but
 /// the six model flags they share ([`ModelFlags`]).
-const RUN_ONLY_FLAGS: [&str; 23] = [
+const RUN_ONLY_FLAGS: [&str; 25] = [
     "--settle-seconds",
     "--namespace",
     "--no-rollouts",
@@ -84,6 +84,8 @@ const RUN_ONLY_FLAGS: [&str; 23] = [
     "--incidents",
     "--incident-days",
     "--report-remediations",
+    "--report-end",
+    "--outcome-window-minutes",
     "--notify-url-file",
     "--notify-format",
     "--notify-telegram-chat-id",
@@ -141,6 +143,11 @@ const HELP: &str = concat!(
     "  --incident-days <N>    Delete Incidents older than N days (1-30, default 1)\n",
     "  --report-remediations  Post kurita's proposals for these Incidents to the\n",
     "                         webhook (needs --incidents and --notify-url-file)\n",
+    "  --report-end           Log when kausa stopped seeing an Incident's failure,\n",
+    "                         and post it to the webhook (needs --incidents)\n",
+    "  --outcome-window-minutes <N>  How long to look for the change of a reported\n",
+    "                         proposal (20-360, default 60; needs --report-end\n",
+    "                         and --report-remediations)\n",
     "  --notify-url-file <PATH>  Post each detection and each new explanation to the\n",
     "                            webhook whose URL is in this file\n",
     "  --notify-format <FORMAT>  json (default), slack or telegram\n",
@@ -185,7 +192,8 @@ const HELP: &str = concat!(
     "Incident objects, and, with --leader-lease, the spec of its one Lease, and\n",
     "sends nothing unredacted to the model. With --notify-url-file, only the\n",
     "documented fields of each detection, each new explanation and, with\n",
-    "--report-remediations, each proposal of kurita's it reports go to the webhook.\n",
+    "--report-remediations, each proposal of kurita's it reports and, with\n",
+    "--report-end, each end of an Incident it reports go to the webhook.\n",
     "\n",
     "Exit status: 0 on success or a clean stop, 1 when it cannot start or a watch\n",
     "ends (watch errors are logged and retried), 2 on a usage error or when stdout\n",
@@ -233,6 +241,8 @@ fn run_command(args: &[OsString]) -> ExitCode {
     let mut incidents = false;
     let mut incident_days: Option<u32> = None;
     let mut report_remediations = false;
+    let mut report_end = false;
+    let mut outcome_window: Option<u64> = None;
     let mut metrics_address: Option<String> = None;
     let mut namespaces: Vec<String> = Vec::new();
     let mut leader_lease: Option<(String, String)> = None;
@@ -368,9 +378,21 @@ fn run_command(args: &[OsString]) -> ExitCode {
                 },
                 Err(code) => return code,
             },
+            "--outcome-window-minutes" => match value() {
+                Ok(v) => match v.parse::<u64>() {
+                    Ok(n) if outcome::window(n).is_some() => outcome_window = Some(n),
+                    _ => {
+                        return usage_error(&format!(
+                            "--outcome-window-minutes takes a whole number of minutes from 20 to 360, not '{v}'"
+                        ));
+                    }
+                },
+                Err(code) => return code,
+            },
             "--history" => history = true,
             "--incidents" => incidents = true,
             "--report-remediations" => report_remediations = true,
+            "--report-end" => report_end = true,
             "--no-events" => no_events = true,
             "--no-rollouts" => no_rollouts = true,
             "--dry-run" => dry_run = true,
@@ -402,6 +424,13 @@ fn run_command(args: &[OsString]) -> ExitCode {
     }
     let notify = notify_flags.url_file.is_some();
     if let Err(message) = check_report(report_remediations, incidents, notify, dry_run) {
+        return usage_error(message);
+    }
+    let end = End {
+        report: report_end,
+        window: outcome_window,
+    };
+    if let Err(message) = check_end(&end, incidents, report_remediations, dry_run) {
         return usage_error(message);
     }
     let notifier = match check_notify(notify_flags, notify_max_per_hour.is_some(), dry_run) {
@@ -455,7 +484,7 @@ fn run_command(args: &[OsString]) -> ExitCode {
         notify,
         // docs/adr/0028-incident-resource-and-remediation-report.md, point 1: the gate's window is
         // --dedup-hours.
-        incidents: incident_settings(incidents, incident_days, report_remediations, &limits),
+        incidents: incident_settings(incidents, incident_days, report_remediations, &end, &limits),
     };
     match runtime.block_on(run::run(options)) {
         Ok(()) => ExitCode::SUCCESS,
@@ -588,6 +617,42 @@ fn check_report(
     }
     if !notify {
         return Err("--report-remediations needs --notify-url-file");
+    }
+    Ok(())
+}
+
+/// `--report-end` and `--outcome-window-minutes` as given
+/// (docs/adr/0029-incident-end-report.md, point 7).
+struct End {
+    report: bool,
+    window: Option<u64>,
+}
+
+/// Checks `--report-end` and `--outcome-window-minutes` against the other flags, in this order:
+/// `--report-end` is not used with `--dry-run` and needs `--incidents`; the window needs
+/// `--report-end` and `--report-remediations`, the outcome checks' two switches
+/// (docs/adr/0029-incident-end-report.md, point 7). Neither is ever silently off.
+fn check_end(
+    end: &End,
+    incidents: bool,
+    report_remediations: bool,
+    dry_run: bool,
+) -> Result<(), &'static str> {
+    if end.report {
+        if dry_run {
+            return Err("--report-end is not used with --dry-run: no Incident is written");
+        }
+        if !incidents {
+            return Err("--report-end needs --incidents");
+        }
+    }
+    if end.window.is_some() {
+        if !end.report {
+            return Err("--outcome-window-minutes needs --report-end");
+        }
+        if !report_remediations {
+            return Err("--outcome-window-minutes needs --report-remediations");
+        }
     }
     Ok(())
 }
@@ -739,15 +804,18 @@ fn incident_settings(
     incidents: bool,
     days: Option<u32>,
     report_remediations: bool,
+    end: &End,
     limits: &Limits,
 ) -> Option<incidents::Settings> {
     incidents.then(|| incidents::Settings {
         window: limits.dedup_ttl(),
         days: days.unwrap_or(DEFAULT_INCIDENT_DAYS),
         report_remediations,
-        // No flag sets it yet (docs/adr/0029-incident-end-report.md, point 7).
-        report_end: false,
-        outcome_window: crate::outcome::DEFAULT_WINDOW,
+        report_end: end.report,
+        outcome_window: end
+            .window
+            .and_then(outcome::window)
+            .unwrap_or(outcome::DEFAULT_WINDOW),
     })
 }
 
@@ -1017,15 +1085,24 @@ fn write_stdout(text: &str) -> ExitCode {
 mod tests {
     use super::*;
 
+    /// Both end flags not given.
+    const OFF: End = End {
+        report: false,
+        window: None,
+    };
+
     #[test]
     fn incidents_are_off_unless_the_switch_is_given() {
         let limits = Limits::default();
-        assert_eq!(incident_settings(false, None, false, &limits), None);
+        assert_eq!(incident_settings(false, None, false, &OFF, &limits), None);
         // The days alone never turn incidents on (the usage error comes first).
-        assert_eq!(incident_settings(false, Some(7), false, &limits), None);
+        assert_eq!(
+            incident_settings(false, Some(7), false, &OFF, &limits),
+            None
+        );
         let six_hours = std::time::Duration::from_secs(6 * 3600);
         assert_eq!(
-            incident_settings(true, None, false, &limits),
+            incident_settings(true, None, false, &OFF, &limits),
             Some(incidents::Settings {
                 window: six_hours,
                 days: 1,
@@ -1039,7 +1116,7 @@ mod tests {
             ..Limits::default()
         };
         assert_eq!(
-            incident_settings(true, Some(30), true, &twelve),
+            incident_settings(true, Some(30), true, &OFF, &twelve),
             Some(incidents::Settings {
                 window: std::time::Duration::from_secs(12 * 3600),
                 days: 30,
@@ -1047,6 +1124,76 @@ mod tests {
                 report_end: false,
                 outcome_window: crate::outcome::DEFAULT_WINDOW,
             })
+        );
+    }
+
+    #[test]
+    fn the_end_flags_set_the_end_report_and_its_window() {
+        let limits = Limits::default();
+        let settings = |end: &End| {
+            incident_settings(true, None, true, end, &limits)
+                .map(|s| (s.report_end, s.outcome_window))
+        };
+        let minutes = |n: u64| std::time::Duration::from_secs(n * 60);
+        assert_eq!(settings(&OFF), Some((false, minutes(60))));
+        let on = End {
+            report: true,
+            window: None,
+        };
+        assert_eq!(settings(&on), Some((true, minutes(60))));
+        for n in [20, 61, 360] {
+            let end = End {
+                report: true,
+                window: Some(n),
+            };
+            assert_eq!(settings(&end), Some((true, minutes(n))));
+        }
+        // Without --incidents nothing is reported (the usage error comes first).
+        assert_eq!(incident_settings(false, None, true, &on, &limits), None);
+    }
+
+    #[test]
+    fn check_end_refuses_in_order() {
+        let end = |report, window: Option<u64>| End { report, window };
+        for (incidents, report_remediations, dry_run) in [
+            (false, false, false),
+            (false, false, true),
+            (true, true, true),
+        ] {
+            assert_eq!(
+                check_end(&end(false, None), incidents, report_remediations, dry_run),
+                Ok(())
+            );
+        }
+        assert_eq!(check_end(&end(true, None), true, false, false), Ok(()));
+        assert_eq!(check_end(&end(true, Some(20)), true, true, false), Ok(()));
+        let dry_run = "--report-end is not used with --dry-run: no Incident is written";
+        assert_eq!(check_end(&end(true, None), true, true, true), Err(dry_run));
+        assert_eq!(
+            check_end(&end(true, Some(20)), false, false, true),
+            Err(dry_run)
+        );
+        let incidents = "--report-end needs --incidents";
+        assert_eq!(
+            check_end(&end(true, None), false, true, false),
+            Err(incidents)
+        );
+        assert_eq!(
+            check_end(&end(true, Some(20)), false, true, false),
+            Err(incidents)
+        );
+        let report_end = "--outcome-window-minutes needs --report-end";
+        assert_eq!(
+            check_end(&end(false, Some(60)), true, true, false),
+            Err(report_end)
+        );
+        assert_eq!(
+            check_end(&end(false, Some(60)), false, false, true),
+            Err(report_end)
+        );
+        assert_eq!(
+            check_end(&end(true, Some(60)), true, false, false),
+            Err("--outcome-window-minutes needs --report-remediations")
         );
     }
 
