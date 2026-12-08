@@ -348,8 +348,8 @@ def bar5(args):
         record(f"r, the gets started per tick, at most: max {max(r)}, mean "
                f"{sum(r) / len(r):.2f} over {len(r)} ticks")
     if len(FAILED) > judged:
-        record("a FAIL of the gets above may come from an owner lookup, which the audit log cannot tell from "
-               "a read of the read slot: look up its names in audit.jsonl")
+        record("a FAIL of the gets above may come from an owner lookup, which the audit log "
+               "cannot tell from a read of the read slot: look up its names in audit.jsonl")
     found = memory(os.path.join(run, "memory.txt"))
     for label, (rss, hwm) in found.items():
         record(f"memory {label}: rss {rss} KiB, hwm {hwm} KiB")
