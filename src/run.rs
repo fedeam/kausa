@@ -1403,7 +1403,7 @@ async fn lead<C: Cluster>(
                 }
             },
             _ = ticker.tick() => {
-                let now = Timestamp::now();
+                let (now, tick_at) = (Timestamp::now(), Instant::now());
                 state.prune_events(now);
                 let (ready, later): (Vec<_>, Vec<_>) =
                     delayed.drain(..).partition(|(at, _)| *at <= Instant::now());
@@ -1435,7 +1435,7 @@ async fn lead<C: Cluster>(
                 }
                 // Without the end report, the closings are dropped here.
                 if let Some(incidents) = end_report {
-                    close(&state, &closings, incidents, outbox, now)?;
+                    close(&state, &closings, incidents, outbox, (now, tick_at))?;
                     // The checks look after the tick's closings, at what the tick left, and then
                     // list what the read slot reads next.
                     if incidents.checking() {
@@ -1730,16 +1730,17 @@ fn owner_lookup_failed_fields(
 /// closed: `source-lost` when a watch that
 /// covers the Incident's namespace and counts for its detection dropped its records on a `403`
 /// after the last signal, `stopped-observing` otherwise. One that takes none is counted
-/// `no-incident`, and nothing else.
+/// `no-incident`, and nothing else. `now` and `at` are the tick's time on the wall clock and on
+/// the monotonic one, read together: the last signal's age is taken on the first, as
+/// `last_signal_at` is, and the drops' on the second.
 fn close(
     state: &State,
     closings: &[Closing],
     incidents: &Incidents<'_>,
     outbox: Option<&Outbox<'_>>,
-    now: Timestamp,
+    (now, at): (Timestamp, Instant),
 ) -> io::Result<()> {
     let metrics = incidents.metrics();
-    let at = Instant::now();
     for closing in closings {
         let taken = {
             let mut table = incidents.table_mut();
@@ -3242,7 +3243,7 @@ mod tests {
             std::slice::from_ref(&closing),
             &incidents,
             Some(&outbox),
-            now,
+            (now, Instant::now()),
         )
         .expect("the log");
         // Its `closed` message waits in the `End` class.
@@ -3254,7 +3255,7 @@ mod tests {
             std::slice::from_ref(&closing),
             &incidents,
             Some(&outbox),
-            now,
+            (now, Instant::now()),
         )
         .expect("the log");
         assert_eq!(outbox.low_queue().len(), 1);
@@ -3275,7 +3276,7 @@ mod tests {
             std::slice::from_ref(&closing),
             &incidents,
             None,
-            now,
+            (now, Instant::now()),
         )
         .expect("the log");
         assert_eq!(closed(metrics, "stopped-observing"), 1);
@@ -3289,11 +3290,44 @@ mod tests {
             std::slice::from_ref(&closing),
             &incidents,
             None,
-            now,
+            (now, Instant::now()),
         )
         .expect("the log");
         assert_eq!(closed(metrics, "source-lost"), 1);
         assert_eq!(closed(metrics, "stopped-observing"), 0);
+    }
+
+    #[test]
+    fn a_closing_takes_the_drops_age_at_the_ticks_instant() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let entry = crate::remediation::example_entry(Detection::CrashLoop, "5d0c2b7e9a1f4c38");
+        // The last signal was 15 minutes before the tick, on the wall clock.
+        let closing = closing_of(&entry, at("2026-11-24T10:05:00Z"));
+        let now = at("2026-11-24T10:20:00Z");
+        let incidents = ending(false, entry);
+        let metrics = incidents.metrics();
+        let mut state = State {
+            drops: drops_of(&["shop"]),
+            ..State::default()
+        };
+        // The Pods watch of its namespace dropped its records 16 minutes before the tick's
+        // instant: before the last signal, so it stopped observing, however late `close` runs.
+        let dropped = Instant::now();
+        state.drops.record(Kind::Pods, &ns("shop"), dropped);
+        let tick_at = dropped
+            .checked_add(Duration::from_secs(16 * 60))
+            .expect("a later instant");
+        close(
+            &state,
+            std::slice::from_ref(&closing),
+            &incidents,
+            None,
+            (now, tick_at),
+        )
+        .expect("the log");
+        assert_eq!(closed(metrics, "stopped-observing"), 1);
+        assert_eq!(closed(metrics, "source-lost"), 0);
     }
 
     #[test]
