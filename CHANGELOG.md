@@ -84,6 +84,23 @@ the request to the model provider; the only change in that request is `D013`'s n
   lines: `remediation ignored`, `remediation source missing`, `remediation dropped` and `remediation
   capped`. Off, kausa sends no request about Remediations, and its renders, role and metrics are
   unchanged.
+- **The end report, off by default** ([0029](docs/adr/0029-incident-end-report.md), proposed, not
+  measured): `--report-end` (the chart's `incidents.reportEnd`, false) logs `incident closed` when
+  kausa stopped seeing the failure of an Incident it created, and with a webhook posts one `closed`
+  message per Incident: how (`stopped-observing` or `source-lost`), on which basis, when it was last
+  seen and the Pods held now, never that the failure is resolved. With `--report-remediations` as
+  well, it checks within `--outcome-window-minutes` (the chart's `incidents.outcomeWindowMinutes`,
+  20 to 360, 60 by default) whether the change of a `rollout-undo`, `raise-memory-limit` or
+  `set-image-pull-policy` kurita proposed was seen on the owner's Pods, and logs and posts one
+  `outcome` message (`observed`, `not-observed`, `no-pods`, `not-checkable` or `source-lost`).
+  `--report-end` needs `--incidents` and is a usage error with `--dry-run`; the window needs both
+  switches; the chart refuses the same values. The two messages wait behind every other, never push
+  one out, and have their own `--notify-max-per-hour`; closings pending at a restart or a takeover
+  are counted lost, not sent. Metrics, with the switch only: `kausa_incident_ends_total` (`kind`,
+  `result`), `kausa_end_notifications_total` (`type`, `outcome`) and
+  `kausa_incident_ends_lost_total` (`kind`). Log lines: `incident closed`, `incident outcome`,
+  `incident end dropped`, `incident end capped` and `incident end lost`. No permission changes. Off,
+  its renders, role and metrics are unchanged.
 - Scripts in `tests/bench/` for the measurements 0028 asked before it was accepted:
   `measure-incidents.sh` (bars 4, 5 and 8, with an audit policy for kind), `measure-cel-cost.sh`
   (bar 7), `probe-api.sh` (the API server's answers its "Not verified" section relies on), and

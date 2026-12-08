@@ -449,7 +449,13 @@ of 16 by a burst, `kausa_notifications_total{outcome="capped"}` the `detected` m
 `--notify-max-per-hour`, and `kausa_notifications_retried_total` second attempts; none has an
 alert. None of them counts a `remediation` message (`--report-remediations`), which has its own
 counter, `kausa_remediation_notifications_total{outcome}`, and no alert: a writer of kurita's
-Remediations cannot make this alert fire or hide a failure behind its own.
+Remediations cannot make this alert fire or hide a failure behind its own. Nor do they count a
+`closed` or `outcome` message (`--report-end`), counted in
+`kausa_end_notifications_total{type, outcome}` instead, with no alert, so whoever writes Events or
+Remediations cannot change what this alert or `capped` and `dropped` mean ([0029. Report when
+kausa stopped seeing an incident's failure, and whether the change of a proposed action was
+observed, never that the incident was resolved, off by default](../adr/0029-incident-end-report.md),
+point 6).
 
 **When it does not fire:** without notifications; it resolves about an hour after the last
 failure.
@@ -474,7 +480,10 @@ statement (`kausa_fact_reasons_omitted_total`), whose rates nobody has measured,
 counters of the Incidents (`kausa_incidents_refused_total`, `kausa_incident_write_errors_total`,
 `kausa_incidents_deleted_total` and `kausa_incident_sweep_errors_total`, shown only with
 `--incidents`; [Incident resource](incident-resource.md#refusals-log-lines-and-counters)), whose
-rates nobody has measured either, the call
+rates nobody has measured either, the three counters of the end report
+(`kausa_incident_ends_total`, `kausa_end_notifications_total` and
+`kausa_incident_ends_lost_total`, shown only with `--report-end`), which count what kausa observed,
+not a fault, the call
 duration histogram (no latency objective exists), the record and cache gauges (no threshold has
 been measured) and `kausa_answer_redactions_total`, whose alert waits for a measured rate ([0022. Pass the model's
 answer through the pattern redaction rules before it is written anywhere, and redact the query of

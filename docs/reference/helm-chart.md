@@ -47,6 +47,12 @@ both off by default](../adr/0028-incident-resource-and-remediation-report.md), a
 scope ([The Incidents](#the-incidents)). In the code as of 2026-11-28, not released, and run in kind
 in both scopes on 2026-12-07, the value `incidents.reportRemediations` (0028's point 6), checked by
 the renders; with it `false` or missing the chart renders byte for byte what it rendered before it.
+In the code as of 2026-12-07, not released, not run in kind and not measured, the values
+`incidents.reportEnd` and `incidents.outcomeWindowMinutes` ([0029. Report when kausa stopped seeing
+an incident's failure, and whether the change of a proposed action was observed, never that the
+incident was resolved, off by default](../adr/0029-incident-end-report.md), proposed), checked by
+the renders; with `reportEnd` `false` or missing the chart renders byte for byte what it rendered
+before them.
 
 ## Objects
 
@@ -118,6 +124,8 @@ is not about the watched namespaces but about kausa's own Lease, and is the same
 | `incidents.installCRD` | `true` | Whether this release installs the Incident CustomResourceDefinition and its reader role. `false` when another release or a cluster administrator installs them |
 | `incidents.readers.aggregate` | `true` | The reader role, which lets `view`, `edit` and `admin` read Incidents; `false` leaves it out |
 | `incidents.reportRemediations` | `false` | With `incidents.enabled`, `notifications.enabled` and `dryRun` false (the chart refuses it otherwise): `--report-remediations` after the Incidents' arguments and a rule of `list` and `watch` on `remediations` in `kurita.fedeam.com`, last in `kausa.rules`, in each scope; kausa then posts what kurita proposed for each Incident to the webhook ([0028](../adr/0028-incident-resource-and-remediation-report.md)'s point 6, [Data sent in notifications](data-sent-in-notifications.md)). The chart installs no CustomResourceDefinition for Remediations: kurita does |
+| `incidents.reportEnd` | `false` | With `incidents.enabled` and `dryRun` false (the chart refuses it otherwise): `--report-end` after `--report-remediations`, or after the Incidents' arguments without it; kausa then logs when it stopped seeing an Incident's failure and, with notifications, posts it ([0029](../adr/0029-incident-end-report.md)'s point 7, [The `closed` and `outcome` messages](data-sent-in-notifications.md#the-closed-and-outcome-messages)). No rule, object or permission changes |
+| `incidents.outcomeWindowMinutes` | `60` | How long, in minutes from 20 to 360, kausa looks for the change of an action kurita proposed. Passed as `--outcome-window-minutes "<n>"` after `--report-end` only while `incidents.reportEnd` and `incidents.reportRemediations` are both on; checked whether they are on or off |
 | `notifications.enabled` | `false` | Post each new detection and explanation to one webhook ([Notifications](#notifications)): `--notify-url-file /var/run/secrets/kausa-notify/url --notify-format <format>`, and the Secret volume. With or without `model.endpoint`; not with `dryRun` |
 | `notifications.format` | `json` | `--notify-format`: `json`, `slack` or `telegram` |
 | `notifications.existingSecret` | `""` | Required when enabled: a Secret of yours in the release namespace that holds the webhook URL, mounted read-only at `/var/run/secrets/kausa-notify/` (mode 0440, group 65532) |
@@ -176,6 +184,10 @@ reason, and nothing is applied) in these cases, checked in this order, with thes
 | `incidents.reportRemediations` with `dryRun` | `incidents.reportRemediations is not used with dryRun: kausa writes no Incident and sends no message` |
 | `incidents.reportRemediations` without `incidents.enabled` | `incidents.reportRemediations needs incidents.enabled: a remediation is reported only for an Incident kausa created` |
 | `incidents.reportRemediations` without `notifications.enabled` | `incidents.reportRemediations needs notifications.enabled: a remediation is reported only to the webhook` |
+| `incidents.reportEnd` is anything but `true` or `false` (for example `yes`, `"true"` or `1`); a missing key or `null` is `false` | `incidents.reportEnd must be true or false, not '<value>'` |
+| `incidents.reportEnd` with `dryRun` | `incidents.reportEnd is not used with dryRun: kausa writes no Incident` |
+| `incidents.reportEnd` without `incidents.enabled` | `incidents.reportEnd needs incidents.enabled: an end is reported only for an Incident kausa created` |
+| `incidents.outcomeWindowMinutes` is not a whole number from 20 to 360, whether the end report is on or off (for example `19`, `361`, `0`, `-1`, `60.5`, `abc`, `1h` or `0060`); a missing key is `60` | `incidents.outcomeWindowMinutes must be a whole number of minutes from 20 to 360, not '<value>'` |
 | Notifications without `existingSecret` | `notifications.existingSecret is required with notifications.enabled: the Secret that holds the webhook URL` |
 | Notifications with another format | `notifications.format must be json, slack or telegram, not '<value>'` |
 | `telegram` without a chat id | `notifications.telegramChatId is required with notifications.format=telegram` |
@@ -385,7 +397,8 @@ that a cluster administrator installs it.
 
 ## The Incidents
 
-Four helpers in `templates/_helpers.tpl` decide what the Incidents render:
+Six helpers in `templates/_helpers.tpl` decide what the Incidents render, and a seventh gives the
+outcome window:
 
 | Helper | Gives `true` when | Renders |
 |---|---|---|
@@ -393,13 +406,15 @@ Four helpers in `templates/_helpers.tpl` decide what the Incidents render:
 | `kausa.incidentDays` | (gives the days as a string, `1` when missing) | The value of `--incident-days` and of the `incidents.days` check |
 | `kausa.installsIncidentCRD` | `kausa.writesIncidents` and `incidents.installCRD` | `templates/incident-crd.yaml`, and with `incidents.readers.aggregate`, `templates/incident-reader.yaml` |
 | `kausa.reportsRemediations` | `incidents.reportRemediations` is `true`, with `kausa.writesIncidents` and `kausa.notifies` | `--report-remediations` after `--incident-days`, before the notifications' arguments, and the `remediations` rule, after the `incidents` rule |
+| `kausa.reportsEnd` | `incidents.reportEnd` is `true`, with `kausa.writesIncidents` | `--report-end` after `--report-remediations` (or `--incident-days`), before the notifications' arguments |
+| `kausa.checksOutcomes` | `kausa.reportsEnd` and `kausa.reportsRemediations` | `--outcome-window-minutes "<n>"` after `--report-end`, the value from `kausa.outcomeWindowMinutes` (`60` when missing) |
 
 The rule, the flags and the CustomResourceDefinition come from the same helper, so no value grants
 the rule to a kausa that does not use it, or the reverse; with `dryRun`, kausa would refuse
 `--incidents`, so the chart renders none of them. `incidents` is read nil-safely, like `history`: a
 release whose stored values have no `incidents` map, or `--set incidents=null`, renders as
 `enabled: false`, `days: 1`, `installCRD: true`, `readers.aggregate: true` and
-`reportRemediations: false`. The NetworkPolicy does not change: Incidents and Remediations go to
+`reportRemediations: false`, `reportEnd: false` and `outcomeWindowMinutes: 60`. The NetworkPolicy does not change: Incidents and Remediations go to
 and come from the API server only, and a `remediation` message goes to the webhook the
 notifications' NetworkPolicy already allows. `NOTES.txt` gains a paragraph only while the
 release writes Incidents, as for the history: how to read them, per scope, and that uninstalling
@@ -414,6 +429,10 @@ chart ships no Remediation CustomResourceDefinition and no role to read Remediat
 else: kurita, a separate project, installs it. Until it exists, kausa logs `remediation source
 missing` at most once an hour, keeps `kausa_remediation_source_ready` at 0 and keeps trying;
 nothing else waits for it ([Command line](command-line.md)). `NOTES.txt` does not change.
+`incidents.reportEnd` and `incidents.outcomeWindowMinutes` add only their arguments, and no rule,
+object or NetworkPolicy changes; the chart refuses first the values kausa would refuse, and passes
+`--outcome-window-minutes` only while kausa takes it, so a window with the switches off needs only
+the range check.
 
 **With the defaults, nothing changes.** `tests/golden/chart-default-cluster.yaml` and
 `tests/golden/chart-default-namespaced.yaml` are the default renders of each scope from before the
@@ -459,7 +478,9 @@ remediation report (off rendering as without the key and naming no remediations,
 the rule after the `incidents` rule and `--report-remediations` after the `--incident-days`
 value), and
 `tests/chart/render.sh` runs a longer set of the same checks (helm only, no cluster), with the
-`incidents.days` and `incidents.reportRemediations` refusals and the default-render goldens,
+`incidents.days`, `incidents.reportRemediations`, `incidents.reportEnd` and
+`incidents.outcomeWindowMinutes` refusals, the end report on and off in both scopes, and the
+default-render goldens,
 including a comparison of the cluster-scope rules with the v0.1.0 chart's: equal with `rollouts:
 false`, and with only the `deployments` rule more by default.
 

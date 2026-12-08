@@ -166,7 +166,10 @@ accepted ADR, and most should never change.
    Remediation's action id and `proposedAt`, which, after the checks of 0028, are sent as a
    `remediation` message's action and time, and the namespace and name of a dropped Remediation,
    logged after their patterns are checked; the other fields the checks read are only compared
-   with the table of created Incidents. The
+   with the table of created Incidents. With `--report-end`, the same action id and `proposedAt`
+   also choose the outcome check and are reported as its action and time, in the `closed` and
+   `outcome` messages; nothing else read from a Remediation is used
+   ([0029](docs/adr/0029-incident-end-report.md), point 9). The
    `metadata.uid` of the answer to kausa's own create of an Incident is the one exception: it is
    parsed as a UID and kept, as 16 bytes, only in the table of created Incidents, never logged, sent
    or reused otherwise; the rest of that answer is read under a cap of 64 KiB and dropped
@@ -213,7 +216,11 @@ accepted ADR, and most should never change.
     fingerprint), and a Remediation's action id, which must be in
     `ALLOWED` for that detection, and `proposedAt`, cut to the second; never a Remediation's
     reason, parameters, preconditions, decider or any name in it
-    ([0028](docs/adr/0028-incident-resource-and-remediation-report.md), points 6 and 8).
+    ([0028](docs/adr/0028-incident-resource-and-remediation-report.md), points 6 and 8). A
+    `closed` or `outcome` message carries the same Incident's fields, fixed words, times, a count
+    of Pods, a window in seconds and that action id and time; never a container name, a revision,
+    a memory limit, a pull policy or anything a check compared
+    ([0029](docs/adr/0029-incident-end-report.md), point 4).
 12. **A fact statement holds only what kausa read or fixed in its binary**: a detection's name and
     id, a container name that is a DNS label (checked by kausa), a reason that is in the compiled
     list, integers (exit code, two counts, a revision), and fixed words; its bytes are letters,
@@ -222,7 +229,9 @@ accepted ADR, and most should never change.
     wrote. Changing what it may hold needs an ADR
     ([0027](docs/adr/0027-fact-statement-for-the-detections.md)). An Incident holds only what a
     fact statement may hold and the typed values of 0028's schema; changing what it may hold needs
-    an ADR ([0028](docs/adr/0028-incident-resource-and-remediation-report.md), point 8).
+    an ADR ([0028](docs/adr/0028-incident-resource-and-remediation-report.md), point 8). The end
+    of an incident is stated only in the closed vocabulary of 0029; changing it needs an ADR
+    ([0029](docs/adr/0029-incident-end-report.md), points 4 and 8).
 
 ## How each kind of change goes
 

@@ -42,6 +42,15 @@ API, and the kubelet, not kausa, reads the Secret that holds the webhook URL ([0
 explanation to one optional webhook, as JSON, Slack or Telegram](../adr/0015-notifications.md)).
 The kind test checks that the `kubectl auth can-i` lists stay the same with notifications on.
 
+The end report (`--report-end` and `--outcome-window-minutes`, the chart's `incidents.reportEnd`
+and `incidents.outcomeWindowMinutes`; proposed, not released as of 2026-12-07) adds no row and
+changes no row, in either scope ([0029. Report when kausa stopped seeing an incident's failure, and
+whether the change of a proposed action was observed, never that the incident was resolved, off by
+default](../adr/0029-incident-end-report.md), point 5): it reads the Pods, Events and Deployments
+kausa already watches and the ReplicaSets it already reads with a metadata `get` (more often
+while a `rollout-undo` check waits), writes nothing to the API server, and `incidents/status` keeps
+no verb.
+
 ## Granted
 
 | API group | Resource | Verbs | Why |

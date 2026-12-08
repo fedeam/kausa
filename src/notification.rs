@@ -1930,6 +1930,29 @@ mod tests {
     }
 
     #[test]
+    fn the_reference_page_holds_the_end_bodies_and_lines() {
+        let page = include_str!("../docs/reference/data-sent-in-notifications.md");
+        for golden in [GOLDEN_CLOSED_JSON, GOLDEN_OUTCOME_JSON] {
+            let block = format!("```json\n{}\n```", golden.trim_end());
+            assert!(page.contains(&block), "the page lacks:\n{block}");
+        }
+        // The closed example, a closing of the `event` basis with no count of Pods, and the
+        // outcome example.
+        let event = GOLDEN_END_LINES
+            .lines()
+            .find(|l| l.contains("(D012)") && l.contains("kurita proposed"))
+            .expect("a D012 line with a record");
+        for text in [
+            closed_text(&closed_example()),
+            event.to_owned(),
+            outcome_text(&outcome_example()),
+        ] {
+            let block = format!("```text\n{text}\n```");
+            assert!(page.contains(&block), "the page lacks:\n{block}");
+        }
+    }
+
+    #[test]
     fn the_end_bodies_of_slack_and_telegram_carry_the_line() {
         let chat = ChatId::Id(-1001234567890);
         let line = closed_text(&closed_example());

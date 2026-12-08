@@ -14,6 +14,10 @@ with `--leader-lease` (the chart's `replicaCount: 2`), a merge patch of the `spe
 With `--report-remediations` as well (off by default; in the code as of 2026-11-28, not released),
 it reads kurita's Remediations and posts what kurita proposed for each of its Incidents; it never
 acts on one.
+With `--report-end` (off by default; in the code as of 2026-12-07, proposed in 0029, not released
+and not measured), it also logs and posts when it stopped seeing an Incident's failure and, with
+the remediation report, whether the change of kurita's proposed action was seen; never that the
+failure is resolved.
 
 Status as of 2026-11-24: **in development** (pre-alpha). The four implementation weekends of v0.1
 are done: `kausa run` watches Pods and Warning events, groups failures by
