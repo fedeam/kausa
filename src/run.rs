@@ -1463,6 +1463,12 @@ async fn lead<C: Cluster>(
                 {
                     metrics.set_gauge(DEDUP_GAUGE, &[], shared.dedup.borrow().count() as u64);
                 }
+                // The tick's start and duration, with the end report only: bar 5 of
+                // docs/adr/0029-incident-end-report.md reads them.
+                if end_report.is_some() {
+                    let start = now.as_microsecond() as f64 / 1e6;
+                    metrics.set_tick(start, tick_at.elapsed().as_secs_f64());
+                }
             }
         }
     }
@@ -6422,6 +6428,95 @@ mod tests {
             // The stop of a standby loses nothing more.
             assert_eq!(lost(&metrics), 1, "taken: {taken}");
         }
+    }
+
+    /// The exposition after at least one tick that held the fake cluster's one Pod, with
+    /// incidents on and the end report as `report_end` says.
+    fn exposition_after_a_tick(report_end: bool) -> (String, f64, f64) {
+        let options = options(true, 10);
+        let (metrics, term) = (Metrics::default(), Term::closed());
+        let shared = shared_of(&options, &metrics, &term);
+        // The client's buffer runs on the runtime that serves.
+        let rt = runtime();
+        let _guard = rt.enter();
+        let incidents = Incidents::new(
+            crate::incidents::tests::client("http://127.0.0.1:9"),
+            crate::incidents::Settings {
+                report_end,
+                outcome_window: crate::outcome::DEFAULT_WINDOW,
+                ..INCIDENTS
+            },
+            &metrics,
+        );
+        let reporter = Reporter {
+            writer: None,
+            outbox: None,
+            incidents: Some(&incidents),
+            metrics: &metrics,
+            term: &term,
+        };
+        let cluster = FakeCluster::new(vec![pod("shop", "web-1")], Explains::Done);
+        let serving = Serving {
+            options: &options,
+            lease: None::<&FakeLease>,
+            cluster: &cluster,
+            shared: Some(&shared),
+            reporter: Some(&reporter),
+            outbox: None,
+            metrics: &metrics,
+            term: &term,
+            listener: None,
+            timings: T,
+            tick: TEST_TICK,
+        };
+        let unix = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("after 1970")
+                .as_secs_f64()
+        };
+        let before = unix();
+        let result = rt.block_on(serving.serve(async {
+            // A tick ran once the Pod is counted: the start shows 0 records.
+            assert!(
+                until(WAIT, || metrics
+                    .render()
+                    .contains("\nkausa_records{kind=\"pods\"} 1\n"))
+                .await,
+                "a tick held the Pod"
+            );
+        }));
+        served(result);
+        (metrics.render(), before, unix())
+    }
+
+    #[test]
+    fn the_tick_gauges_are_shown_only_with_the_end_report() {
+        let value = |text: &str, name: &str| -> Option<f64> {
+            text.lines()
+                .find_map(|line| line.strip_prefix(&format!("{name} ")))
+                .map(|v| v.parse().expect("a number"))
+        };
+        let [(start_name, start_help), (took_name, took_help)] = crate::metrics::TICK_GAUGES;
+        let (on, before, after) = exposition_after_a_tick(true);
+        for (name, help) in [(start_name, start_help), (took_name, took_help)] {
+            assert!(
+                on.contains(&format!(
+                    "# HELP {name} {help}\n# TYPE {name} gauge\n{name} "
+                )),
+                "{on}"
+            );
+        }
+        let start = value(&on, start_name).expect("the start");
+        let took = value(&on, took_name).expect("the duration");
+        assert!(
+            before <= start && start <= after,
+            "{before} {start} {after}"
+        );
+        assert!((0.0..=after - before).contains(&took), "{took}");
+        // Off, neither is ever set: the exposition shows nothing of the tick.
+        let (off, _, _) = exposition_after_a_tick(false);
+        assert!(!off.contains("kausa_tick_"), "{off}");
     }
 
     #[test]

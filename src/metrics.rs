@@ -191,6 +191,23 @@ pub const REMEDIATION_GAUGES: [(&str, &str); 1] = [(
      failure, 0 while one fails (the resource is not installed or not allowed) and on a standby.",
 )];
 
+/// The gauges of the run loop's tick (docs/adr/0029-incident-end-report.md, point 6), rendered
+/// after the gauge of kurita's Remediations and only once set: `kausa run` sets both at the end of
+/// each tick, with `--report-end` only, so that with it off the exposition is unchanged. Two `f64`,
+/// not a histogram: bar 5 derives each time from one tick to the next from the start times, which
+/// it reads by scraping once a second.
+pub const TICK_GAUGES: [(&str, &str); 2] = [
+    (
+        "kausa_tick_last_start_timestamp_seconds",
+        "Unix time at which the last tick of the run loop started; with --report-end only.",
+    ),
+    (
+        "kausa_tick_last_duration_seconds",
+        "Seconds the last tick of the run loop took, from its start to the end of its work; with \
+         --report-end only.",
+    ),
+];
+
 /// The gauges kausa exports, with their help text, rendered after the counters
 /// (docs/adr/0019-high-availability.md). `kausa_leader` is always rendered; the budget and queue
 /// gauges (docs/adr/0021-refill-the-call-budget.md) and the endpoint gauges
@@ -274,6 +291,8 @@ pub struct Metrics {
     ready: Cell<bool>,
     /// Whether this process acts: it holds the Lease, or runs without --leader-lease.
     leading: Cell<bool>,
+    /// The last tick's start, in Unix seconds, and its duration in seconds: `TICK_GAUGES`.
+    tick: Cell<Option<(f64, f64)>>,
 }
 
 impl Default for Metrics {
@@ -285,6 +304,7 @@ impl Default for Metrics {
             histograms: RefCell::default(),
             ready: Cell::new(false),
             leading: Cell::new(true),
+            tick: Cell::new(None),
         }
     }
 }
@@ -325,6 +345,12 @@ impl Metrics {
         }
         series.sum += value;
         series.count += 1;
+    }
+
+    /// Sets `TICK_GAUGES`: the last tick started at `start`, in Unix seconds, and took `took`
+    /// seconds.
+    pub fn set_tick(&self, start: f64, took: f64) {
+        self.tick.set(Some((start, took)));
     }
 
     pub fn inc(&self, name: &'static str, labels: &[(&str, &str)]) {
@@ -404,6 +430,14 @@ impl Metrics {
             if push_series(&mut series, name, &gauges) {
                 out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} gauge\n"));
                 out.push_str(&series);
+            }
+        }
+        // Never set: not rendered at all.
+        if let Some((start, took)) = self.tick.get() {
+            for ((name, help), value) in TICK_GAUGES.iter().zip([start, took]) {
+                out.push_str(&format!(
+                    "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}\n"
+                ));
             }
         }
         let histograms = self.histograms.borrow();
@@ -1696,6 +1730,7 @@ mod tests {
         ] {
             m.set_gauge(name, &labels, value);
         }
+        m.set_tick(1_796_632_800.25, 0.0125);
         m.set_leading(true);
         for (outcome, seconds) in [
             ("ok", 0.5),
@@ -1736,6 +1771,7 @@ mod tests {
             .chain(END_COUNTERS.iter())
             .chain(GAUGES.iter())
             .chain(REMEDIATION_GAUGES.iter())
+            .chain(TICK_GAUGES.iter())
         {
             assert!(
                 golden.contains(&format!("\n{name}{{")) || golden.contains(&format!("\n{name} ")),

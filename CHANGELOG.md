@@ -97,8 +97,9 @@ the request to the model provider; the only change in that request is `D013`'s n
   switches; the chart refuses the same values. The two messages wait behind every other, never push
   one out, and have their own `--notify-max-per-hour`; closings pending at a restart or a takeover
   are counted lost, not sent. Metrics, with the switch only: `kausa_incident_ends_total` (`kind`,
-  `result`), `kausa_end_notifications_total` (`type`, `outcome`) and
-  `kausa_incident_ends_lost_total` (`kind`). Log lines: `incident closed`, `incident outcome`,
+  `result`), `kausa_end_notifications_total` (`type`, `outcome`),
+  `kausa_incident_ends_lost_total` (`kind`) and the gauges `kausa_tick_last_start_timestamp_seconds`
+  and `kausa_tick_last_duration_seconds`. Log lines: `incident closed`, `incident outcome`,
   `incident end dropped`, `incident end capped` and `incident end lost`. No permission changes. Off,
   its renders, role and metrics are unchanged.
 - Scripts in `tests/bench/` for the measurements 0028 asked before it was accepted:

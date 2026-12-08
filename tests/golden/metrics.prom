@@ -183,6 +183,12 @@ kausa_dedup_cache_entries 5
 # HELP kausa_remediation_source_ready 1 once every watch of kurita's Remediations has listed in this term since its last failure, 0 while one fails (the resource is not installed or not allowed) and on a standby.
 # TYPE kausa_remediation_source_ready gauge
 kausa_remediation_source_ready 1
+# HELP kausa_tick_last_start_timestamp_seconds Unix time at which the last tick of the run loop started; with --report-end only.
+# TYPE kausa_tick_last_start_timestamp_seconds gauge
+kausa_tick_last_start_timestamp_seconds 1796632800.25
+# HELP kausa_tick_last_duration_seconds Seconds the last tick of the run loop took, from its start to the end of its work; with --report-end only.
+# TYPE kausa_tick_last_duration_seconds gauge
+kausa_tick_last_duration_seconds 0.0125
 # HELP kausa_model_call_duration_seconds Duration of the calls to the model endpoint, by outcome (ok, error, invalid).
 # TYPE kausa_model_call_duration_seconds histogram
 kausa_model_call_duration_seconds_bucket{outcome="error",le="0.5"} 1
