@@ -1,11 +1,12 @@
 # shellcheck shell=bash disable=SC2034
-# The helpers of the measurement scripts of ADR 0028 (docs/how-to/measure-incidents.md): sourced
-# from the repository root by measure-start.sh, measure-incidents.sh, measure-cel-cost.sh and
-# probe-api.sh, never run. It sources tests/e2e/lib.sh for k, h, fail, start_endpoint, the
-# readers of kausa's log and metrics and restart_kausa, and replaces what does not fit a
-# measurement: the context comes from KAUSA_BENCH_CONTEXT and never from the kubeconfig's
-# current context, everything created lives in namespaces named PREFIX-*, and the cleanup
-# removes what the script created instead of deleting the cluster.
+# The helpers of the measurement scripts of ADR 0028 (docs/how-to/measure-incidents.md) and ADR
+# 0029 (docs/how-to/measure-ends.md): sourced from the repository root by measure-start.sh,
+# measure-incidents.sh, measure-cel-cost.sh, probe-api.sh and measure-ends.sh, never run. It
+# sources tests/e2e/lib.sh for k, h, fail, start_endpoint, the readers of kausa's log and metrics
+# and restart_kausa, and replaces what does not fit a measurement: the context comes from
+# KAUSA_BENCH_CONTEXT and never from the kubeconfig's current context, everything created lives in
+# namespaces named PREFIX-*, and the cleanup removes what the script created instead of deleting
+# the cluster.
 
 . tests/e2e/lib.sh
 
@@ -85,6 +86,7 @@ delete_namespaces() {
 
 # Creates the run's output directory, RUN, under tests/bench/runs/: named after the date, the
 # script ($1), the commit and the API server's version, which run.txt also holds. git ignores it.
+# The ADR's number in the name is BENCH_ADR's, 0028 when unset.
 # The version stays in SERVER_VERSION, for the chart's renders: helm template does not ask the
 # cluster, and a Helm whose default is below the chart's kubeVersion refuses to render.
 bench_run_dir() {
@@ -94,7 +96,7 @@ bench_run_dir() {
     'import json, sys; print(json.load(sys.stdin)["serverVersion"]["gitVersion"])')
   SERVER_VERSION=$version
   date=$(date -u +%Y-%m-%d)
-  RUN=tests/bench/runs/$date-0028-$1-$commit-$version-$(date -u +%H%M%S)
+  RUN=tests/bench/runs/$date-${BENCH_ADR:-0028}-$1-$commit-$version-$(date -u +%H%M%S)
   mkdir -p "$RUN"
   {
     echo "script: $1"

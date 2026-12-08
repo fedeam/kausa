@@ -1,0 +1,779 @@
+#!/bin/bash
+# ADR 0029's bars 5 to 10 and 12 (docs/adr/0029-incident-end-report.md, "Conditions of
+# acceptance"), measured in a kind cluster: docs/how-to/measure-ends.md says what each mode needs,
+# creates and prints, and which scripts cover bars 1 to 3. Every mode ends with one PASS or FAIL
+# line per clause of its bar, worded as the bar is, from tests/bench/ends_summary.py.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: KAUSA_BENCH_CONTEXT=<context> measure-ends.sh <mode> [--image <repository:tag>]
+         [--tools-image <repository:tag>] [options]
+       measure-ends.sh kind-config
+
+Modes:
+  bar5        about 10,000 parked Pods and 500 failing Deployments, 500 rollout-undo
+              Remediations accepted in one tick, kausa stopped once for 15 seconds: the tick
+              gauges, the read slot's gets (from the API server's audit log), r per tick, memory
+  bar5-held   kausa on the host (--binary) behind a proxy that holds every ReplicaSet get
+              --holds seconds; 32 checks of 4 ReplicaSets each awaiting their baselines: the
+              tick gauges, the gets per name, the baselines; counts and spacing only
+  bar5-peak   3 checks whose ReplicaSets carry about --peak-bytes of metadata: peak memory
+              against the chart's limit
+  bar6        500 Incidents closing within one minute, with reportEnd off and then on
+  bar7        the acting rows, W at --window: D001 undone, left alone and undone before its
+              Remediation; D003 by a rollout and by an in-place resize; D002; D014; scaled to 0;
+              D009; D008; D011
+  bar8        a revoked Pods permission in a listed namespace, with open D001, D005, D006, D007
+              and D010 incidents and a pending check
+  bar9        killing the leader of two replicas during an open D001 with a pending check
+  bar10       31 acting Remediations within an hour, one a minute, against a bound of 30
+  bar12       a Pod in another namespace whose controller ownerReference names a Deployment of
+              an Incident
+  kind-config print the kind cluster configuration that turns on the audit log bar5 reads (the
+              one of measure-incidents.sh); keep it under tests/bench/runs/, which git ignores
+
+Options:
+  --image I        kausa's image, loaded into the cluster (every mode but bar5-held)
+  --tools-image I  an image with sh, sleep, tail and dd, loaded into the cluster (bar7, bar8,
+                   bar9, bar10, bar12)
+  --binary PATH    bar5-held: kausa's release binary (default target/release/kausa)
+  --pods N         bar5: parked Pods, rounded up to 60 a step (default 10000)
+  --checks N       bar5: failing Deployments and Remediations, at most 500 (default 500)
+  --window M       the outcome window in minutes, 20 to 360 (default 20)
+  --holds "S ..."  bar5-held: the seconds each run holds the gets, 1 to 60 (default "2 3 4 6")
+  --peak-bytes N   bar5-peak: the metadata bytes each ReplicaSet is padded to (default 1500000)
+
+Everything created lives in namespaces named bench0029-*, besides the CustomResourceDefinitions
+and the RuntimeClass a mode creates when absent, which it deletes on exit; the run's files go to
+one directory under tests/bench/runs/.
+EOF
+}
+
+MODE=""
+IMAGE=""
+TOOLS=""
+BINARY=target/release/kausa
+PODS=10000
+CHECKS=500
+WINDOW=20
+HOLDS="2 3 4 6"
+PEAK_BYTES=1500000
+number() { [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo "$1 needs a positive number" >&2; exit 2; }; }
+while [ $# -gt 0 ]; do
+  case $1 in
+    -h | --help) usage; exit 0 ;;
+    --image) IMAGE=${2:-}; shift ;;
+    --tools-image) TOOLS=${2:-}; shift ;;
+    --binary) BINARY=${2:-}; shift ;;
+    --pods) number "$1" "${2:-}"; PODS=$2; shift ;;
+    --checks) number "$1" "${2:-}"; CHECKS=$2; shift ;;
+    --window) number "$1" "${2:-}"; WINDOW=$2; shift ;;
+    --holds) HOLDS=${2:-}; shift ;;
+    --peak-bytes) number "$1" "${2:-}"; PEAK_BYTES=$2; shift ;;
+    bar5 | bar5-held | bar5-peak | bar6 | bar7 | bar8 | bar9 | bar10 | bar12 | kind-config)
+      [ -z "$MODE" ] || { usage >&2; exit 2; }
+      MODE=$1
+      ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  shift
+done
+[ -n "$MODE" ] || { usage >&2; exit 2; }
+[ "$CHECKS" -le 500 ] || { echo "--checks takes at most 500, the table's size" >&2; exit 2; }
+[ "$WINDOW" -ge 20 ] && [ "$WINDOW" -le 360 ] ||
+  { echo "--window takes 20 to 360 minutes" >&2; exit 2; }
+for hold in $HOLDS; do
+  [[ $hold =~ ^[1-9][0-9]?$ ]] && [ "$hold" -le 60 ] ||
+    { echo "--holds takes whole seconds, 1 to 60" >&2; exit 2; }
+done
+[ -n "$HOLDS" ] || { echo "--holds takes at least one number" >&2; exit 2; }
+
+cd "$(dirname "$0")/../.."
+
+if [ "$MODE" = kind-config ]; then
+  exec tests/bench/measure-incidents.sh kind-config
+fi
+
+if [ "$MODE" != bar5-held ]; then
+  [ -n "$IMAGE" ] || { echo "--image is required" >&2; exit 2; }
+  [[ $IMAGE == *:* ]] || { echo "--image takes repository:tag" >&2; exit 2; }
+fi
+case $MODE in
+  bar7 | bar8 | bar9 | bar10 | bar12)
+    [ -n "$TOOLS" ] || { echo "--tools-image is required by $MODE" >&2; exit 2; }
+    [[ $TOOLS == *:* ]] || { echo "--tools-image takes repository:tag" >&2; exit 2; }
+    ;;
+esac
+if [ "$MODE" = bar5-held ]; then
+  [ -x "$BINARY" ] || { echo "no executable kausa at $BINARY" >&2; exit 2; }
+fi
+
+. tests/bench/bench-lib.sh
+PREFIX=bench0029
+NAMESPACE=$PREFIX-kausa
+BENCH_ADR=0029
+trap bench_cleanup EXIT
+bench_context
+[ "$ON_KIND" = yes ] || fail "$MODE reads the kind node through Docker: it runs on kind only"
+echo "prefix: every namespace this run creates is named $PREFIX-*"
+no_leftovers
+bench_run_dir "ends-$MODE"
+on_exit 'delete_namespaces'
+# Runs before the namespaces are deleted: the Pods and ReplicaSets some modes hold by a
+# finalizer would keep them terminating.
+on_exit 'release_finalizers'
+
+AUDIT_LOG=/var/log/kubernetes/kube-apiserver-audit.log
+SA_USER=system:serviceaccount:$NAMESPACE:kausa
+INCIDENTS=incidents.kausa.fedeam.com
+REMEDIATIONS=remediations.kurita.fedeam.com
+SUMMARY="python3 -I tests/bench/ends_summary.py"
+GOOD='["sleep", "3600"]'
+BAD='["sh", "-c", "exit 1"]'
+# The end report's own metrics and those its bars read, scraped once a second.
+SCRAPED='^kausa_(tick_last_|incident_ends|end_notifications|notifications_total|watch_|records)'
+
+# Removes the finalizers this script gives Pods and ReplicaSets in PREFIX-* namespaces, after
+# scaling their Deployments to 0 so that none is created again.
+release_finalizers() {
+  k get pods,replicasets -A -o json 2>/dev/null | python3 -I -c '
+import json, sys
+prefix = sys.argv[1]
+for item in json.load(sys.stdin)["items"]:
+    meta = item["metadata"]
+    if meta["namespace"].startswith(prefix) and meta.get("finalizers"):
+        print(meta["namespace"], item["kind"].lower() + "/" + meta["name"])
+' "$PREFIX-" > "$WORK/held.txt" || return 0
+  local ns object
+  awk '{ print $1 }' "$WORK/held.txt" | sort -u | while read -r ns; do
+    k -n "$ns" scale deploy --all --replicas=0 >/dev/null 2>&1
+  done
+  while read -r ns object; do
+    k -n "$ns" patch "$object" --type=merge -p '{"metadata":{"finalizers":null}}' \
+      >/dev/null 2>&1
+  done < "$WORK/held.txt"
+}
+
+# Creates a cluster-scoped object from stdin when absent, and deletes it on exit only then.
+create_owned() {
+  local kind=$1 name=$2
+  if ! k get "$kind" "$name" >/dev/null 2>&1; then
+    k create -f - >/dev/null
+    on_exit "k delete $kind $name --wait=false >/dev/null 2>&1"
+  else
+    cat >/dev/null
+  fi
+}
+
+# kurita's Remediation CRD (the fixture of tests/e2e/run.sh) and kausa's Incident CRD from the
+# chart, for a kausa the chart does not install.
+remediation_crd() {
+  create_owned crd "$REMEDIATIONS" < tests/e2e/fixtures/kurita-remediation-crd.yaml
+  k wait --for condition=established --timeout=60s "crd/$REMEDIATIONS" >/dev/null
+}
+incident_crd() {
+  h template "$RELEASE" charts/kausa --kube-version "$SERVER_VERSION" \
+    --set incidents.enabled=true --show-only templates/incident-crd.yaml |
+    create_owned crd "$INCIDENTS"
+  k wait --for condition=established --timeout=60s "crd/$INCIDENTS" >/dev/null
+}
+
+# Installs kausa with the end report, the remediation report and a webhook (the fake endpoint
+# of tests/e2e/lib.sh, on the host), and the helm arguments given; later ones override.
+ends_install() {
+  start_endpoint
+  k create namespace "$NAMESPACE" >/dev/null
+  # The webhook's URL and fake token go from files in WORK into the Secret, never to the output.
+  k -n "$NAMESPACE" create secret generic kausa-notify --from-file=url="$WORK/notify-url" \
+    --from-file=token="$WORK/notify-token" >/dev/null
+  remediation_crd
+  install_kausa "$IMAGE" --set incidents.enabled=true --set incidents.reportRemediations=true \
+    --set incidents.reportEnd=true --set incidents.outcomeWindowMinutes="$WINDOW" \
+    --set notifications.enabled=true --set notifications.format=json \
+    --set notifications.existingSecret=kausa-notify --set notifications.tokenKey=token \
+    --set notifications.allowHttp=true --set notifications.maxPerHour=3600 "$@"
+}
+
+# The number of Incidents in the namespaces whose names start with $1.
+incidents_in() {
+  k get "$INCIDENTS" -A --no-headers 2>/dev/null | awk -v p="$1" 'index($1, p) == 1' | wc -l |
+    tr -d ' '
+}
+
+# Waits up to $3 seconds for $2 Incidents in the namespaces named $1*; returns 1 otherwise.
+wait_incidents() {
+  local deadline=$((SECONDS + $3))
+  until [ "$(incidents_in "$1")" -ge "$2" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 5
+  done
+}
+
+# Writes, as the admin (the test principal of 0028's scripts), one Remediation proposing $2 for
+# each Incident in the namespaces named $1*, with the options of ends_summary.py after them.
+remediate() {
+  local prefix=$1 action=$2
+  shift 2
+  k get "$INCIDENTS" -A -o json |
+    $SUMMARY remediations "$prefix" "$action" "$(utc_now)" "$@" | k create -f - >/dev/null
+}
+
+# The number of kausa's log lines in file $1 whose msg is $2.
+logged() {
+  python3 -I -c '
+import json, sys
+n = 0
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        n += json.loads(line).get("msg") == sys.argv[2]
+    except (ValueError, AttributeError):
+        pass
+print(n)
+' "$1" "$2"
+}
+
+# Waits up to $3 seconds for $2 log lines whose msg is $1, saving the log of Pod $5 (the
+# Deployment's when empty) to $4 every 30 seconds; returns 1 when they did not come.
+wait_logged() {
+  local deadline=$((SECONDS + $3))
+  while :; do
+    save_log "${5:-}" "$4"
+    [ "$(logged "$4" "$1")" -ge "$2" ] && return 0
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 30
+  done
+}
+
+# The hooks received from line $1 on, without their authorization header, into $2.
+hooks_copy() {
+  tail -n +"$1" "$WORK/hooks.jsonl" | python3 -I -c '
+import json, sys
+for line in sys.stdin:
+    entry = json.loads(line)
+    entry.pop("authorization", None)
+    print(json.dumps(entry))
+' > "$2"
+}
+
+# A Deployment $1 in namespace $2 of one replica running command $4 (JSON) in container app,
+# its Pod template marked revision $3; $5 and $6 are extra lines of the Pod spec (6 spaces in)
+# and of the container (10 spaces in). maxSurge 0 and maxUnavailable 1: a rollout deletes the old
+# Pod first. IMAGE_OF overrides the tools image, PROGRESS the progress deadline.
+deploy_manifest() {
+  cat <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: $1, namespace: $2}
+spec:
+  replicas: ${REPLICAS_OF:-1}
+  progressDeadlineSeconds: ${PROGRESS:-600}
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+  selector: {matchLabels: {app: $1}}
+  template:
+    metadata:
+      labels: {app: $1}
+      annotations: {bench.example.com/revision: "$3"}
+    spec:
+      terminationGracePeriodSeconds: 0
+${5:-}
+      containers:
+        - name: app
+          image: ${IMAGE_OF:-$TOOLS}
+          command: $4
+${6:-}
+EOF
+}
+
+# Deployment $1 in namespace $2: a healthy revision 1, rolled out, then revision 2 with command
+# $3 (BAD by default) and the extra lines $4 and $5, as deploy_manifest takes them.
+two_revisions() {
+  deploy_manifest "$1" "$2" 1 "$GOOD" | k apply -f - >/dev/null
+  k -n "$2" rollout status "deploy/$1" --timeout 180s >/dev/null
+  deploy_manifest "$1" "$2" 2 "${3:-$BAD}" "${4:-}" "${5:-}" | k apply -f - >/dev/null
+}
+
+# Rolls Deployment $1 in namespace $2 back by hand, appending "$3 <unix time> <seconds the
+# rollout took>" to RUN/acts.txt.
+undo() {
+  local at
+  at=$(date +%s)
+  k -n "$2" rollout undo "deploy/$1" >/dev/null
+  k -n "$2" rollout status "deploy/$1" --timeout 300s >/dev/null || true
+  echo "$3 $at $(($(date +%s) - at))" >> "$RUN/acts.txt"
+}
+
+# The Incidents of namespace $1 as "<object> <detection> <firstSeen>" lines.
+incident_lines() {
+  k -n "$1" get "$INCIDENTS" -o json | python3 -I -c '
+import json, sys
+for i in json.load(sys.stdin)["items"]:
+    print(i["spec"]["object"]["name"], i["spec"]["detection"], i["spec"]["firstSeen"])
+'
+}
+
+# Waits up to $3 seconds for an Incident about object $2 in namespace $1; returns 1 otherwise.
+wait_incident_of() {
+  local deadline=$((SECONDS + $3))
+  until incident_lines "$1" | awk -v o="$2" '$1 == o { f = 1 } END { exit !f }'; do
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 5
+  done
+}
+
+# Holds kausa's process for $1 seconds with SIGSTOP and SIGCONT on the kind node, appending
+# "stop <unix> cont <unix>" to RUN/loop-held.txt.
+hold_loop() {
+  local pid stop
+  pid=$(node_pids "$(kausa_pod)" | head -n 1)
+  [ -n "$pid" ] || fail "no kausa process on the node"
+  on_exit "node_signal CONT $pid 2>/dev/null"
+  stop=$(date +%s)
+  node_signal STOP "$pid"
+  sleep "$1"
+  node_signal CONT "$pid"
+  echo "stop $stop cont $(date +%s)" >> "$RUN/loop-held.txt"
+}
+
+# Prints the summary of the mode and keeps it in RUN/summary.txt; the script's status is its.
+summarize() {
+  local status=0
+  $SUMMARY "$@" | tee "$RUN/summary.txt" || status=$?
+  return "$status"
+}
+
+bar5() {
+  local step deployments since
+  ends_install
+  step=60
+  deployments=$(((PODS + step - 1) / step))
+  echo "creating $((deployments * step)) parked Pods and $CHECKS failing Deployments"
+  python3 tests/bench/thousands-of-pods.py --prefix "$PREFIX" --parked 20 "$deployments" 3 |
+    k create -f - >/dev/null
+  python3 tests/bench/thousands-of-pods.py --prefix "$PREFIX" --failing "$CHECKS" |
+    k create -f - >/dev/null
+  wait_incidents "$PREFIX-failing-" "$CHECKS" 2400 ||
+    fail "fewer than $CHECKS Incidents after 40 minutes"
+  # Let the parked Pods settle in kausa's watches before anything is measured.
+  sleep 60
+  scrape_metrics "$RUN/metrics-1hz.txt" "$SCRAPED"
+  record_memory before "$RUN/memory.txt"
+  since=$(utc_now)
+  echo "creating $CHECKS rollout-undo Remediations at once"
+  remediate "$PREFIX-failing-" rollout-undo
+  sleep 20
+  record_memory accepted "$RUN/memory.txt"
+  # The run loop held once while the read slot is busy: its later starts must keep their spacing.
+  hold_loop 15
+  wait_logged "incident outcome" "$CHECKS" $((WINDOW * 60 + 600)) "$RUN/kausa.log" ||
+    echo "WARNING: fewer than $CHECKS outcomes; the figures are partial"
+  record_memory after "$RUN/memory.txt"
+  kausa_metrics > "$RUN/metrics-after.txt"
+  if docker exec "$CLUSTER-control-plane" test -f "$AUDIT_LOG"; then
+    docker exec "$CLUSTER-control-plane" cat "$AUDIT_LOG" |
+      python3 tests/bench/incidents_summary.py audit "$since" "$SA_USER" > "$RUN/audit.jsonl"
+  else
+    echo "no audit log at $AUDIT_LOG: create the cluster with 'measure-ends.sh kind-config'"
+  fi
+  summarize bar5 "$RUN" "$PREFIX-failing-"
+}
+
+free_port() {
+  python3 -I -c '
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])'
+}
+
+# One run of bar5-held, answers held $1 seconds: kubectl proxy, the delaying proxy and kausa on
+# the host, all on 127.0.0.1, then 32 checks of four ReplicaSets each.
+held_run() {
+  local hold=$1 ns=$PREFIX-held-$1 tag=held-$1 kport hport mport rev pids=()
+  kport=$(free_port)
+  hport=$(free_port)
+  mport=$(free_port)
+  kubectl --context "$CONTEXT" proxy --address=127.0.0.1 --port="$kport" \
+    > "$WORK/kubectl-proxy.log" 2>&1 &
+  pids+=($!)
+  python3 -I tests/bench/held_proxy.py --port "$hport" --upstream-port "$kport" \
+    --hold "$hold" --log "$RUN/$tag.jsonl" 2> "$WORK/held-proxy.log" &
+  pids+=($!)
+  on_exit "kill ${pids[*]} 2>/dev/null"
+  # No credential: the proxy in front holds the context's.
+  cat > "$WORK/kubeconfig" <<EOF
+apiVersion: v1
+kind: Config
+clusters: [{name: held, cluster: {server: "http://127.0.0.1:$hport"}}]
+users: [{name: none, user: {}}]
+contexts: [{name: held, context: {cluster: held, user: none}}]
+current-context: held
+EOF
+  k create namespace "$ns" >/dev/null
+  echo "$tag: 32 Deployments of four revisions in $ns"
+  for rev in 1 2 3 4; do
+    $SUMMARY held-fixture "$ns" 32 "$rev" | k apply -f - >/dev/null
+    for _ in $(seq 1 60); do
+      [ "$(k -n "$ns" get replicasets --no-headers 2>/dev/null | wc -l)" -ge $((32 * rev)) ] &&
+        break
+      sleep 2
+    done
+  done
+  KUBECONFIG=$WORK/kubeconfig "$BINARY" run --incidents --report-end --report-remediations \
+    --outcome-window-minutes "$WINDOW" --notify-url-file "$WORK/notify-url-host" \
+    --notify-token-file "$WORK/notify-token" --notify-allow-http --notify-max-per-hour 3600 \
+    --namespace "$ns" --metrics-address "127.0.0.1:$mport" > "$RUN/kausa-$tag.log" 2>&1 &
+  pids+=($!)
+  on_exit "kill ${pids[*]} 2>/dev/null"
+  (
+    while :; do
+      now=$(date +%s)
+      curl -fsS --max-time 2 "http://127.0.0.1:$mport/metrics" 2>/dev/null |
+        awk -v t="$now" '$1 ~ /^kausa_tick_last_/ { print t, $0 }'
+      sleep 1
+    done
+  ) >> "$RUN/ticks-$tag.txt" &
+  pids+=($!)
+  on_exit "kill ${pids[*]} 2>/dev/null"
+  wait_incidents "$ns" 32 900 || fail "$tag: fewer than 32 Incidents after 15 minutes"
+  remediate "$ns" rollout-undo
+  date +%s > "$RUN/accepted-$tag.txt"
+  local deadline=$((SECONDS + WINDOW * 60 + 120))
+  until [ "$(logged "$RUN/kausa-$tag.log" "incident outcome")" -ge 32 ]; do
+    [ "$SECONDS" -lt "$deadline" ] || { echo "WARNING: $tag: fewer than 32 outcomes"; break; }
+    sleep 30
+  done
+  kill "${pids[@]}" 2>/dev/null || true
+}
+
+bar5_held() {
+  "$BINARY" --help 2>/dev/null | grep -q -- --report-end ||
+    fail "$BINARY has no --report-end: build it with cargo build --locked --release"
+  start_endpoint
+  echo "http://127.0.0.1:$PORT$HOOK_PATH" > "$WORK/notify-url-host"
+  remediation_crd
+  incident_crd
+  local hold status=0
+  for hold in $HOLDS; do held_run "$hold"; done
+  : > "$RUN/summary.txt"
+  for hold in $HOLDS; do
+    $SUMMARY held "$RUN" "$hold" 32 4 | tee -a "$RUN/summary.txt" || status=1
+  done
+  return "$status"
+}
+
+# The bytes of ReplicaSet $2's metadata in namespace $1, as JSON.
+rs_bytes() {
+  k -n "$1" get rs "$2" -o json |
+    python3 -I -c 'import json, sys; print(len(json.dumps(json.load(sys.stdin)["metadata"])))'
+}
+
+bar5_peak() {
+  local ns=$PREFIX-peak i rs count size limit
+  limit=$(awk '$1 == "limits:" { l = 1 } l && $1 == "memory:" { print $2; exit }' \
+    charts/kausa/values.yaml)
+  [[ $limit =~ ^[0-9]+Mi$ ]] || fail "the chart's memory limit is $limit, not in Mi"
+  ends_install
+  k create namespace "$ns" >/dev/null
+  # Zero replicas first, so that kausa reads no ReplicaSet before it is padded.
+  for i in 0 1 2; do
+    REPLICAS_OF=0 IMAGE_OF=registry.k8s.io/pause:3.10 deploy_manifest "peak-$i" "$ns" 1 '[]' \
+      '      nodeSelector: {bench.example.com/no-such-node: "true"}' | k apply -f - >/dev/null
+  done
+  sleep 10
+  : > "$RUN/rs-sizes.txt"
+  for rs in $(k -n "$ns" get rs -o name); do
+    count=0 size=0
+    while [ "$size" -lt "$PEAK_BYTES" ]; do
+      count=$((count + 1000))
+      python3 -I -c '
+import json, sys
+names = ["bench.example.com/pad-%05d-%s" % (i, "x" * 50) for i in range(int(sys.argv[1]))]
+print(json.dumps({"metadata": {"finalizers": names}}))' "$count" > "$WORK/pad.json"
+      k -n "$ns" patch "$rs" --type=merge --patch-file "$WORK/pad.json" >/dev/null ||
+        { echo "RECORD: $rs refused at $count finalizers"; break; }
+      size=$(rs_bytes "$ns" "${rs#*/}")
+    done
+    echo "${rs#*/}=$size" >> "$RUN/rs-sizes.txt"
+  done
+  record_memory idle "$RUN/memory.txt"
+  k -n "$ns" scale deploy --all --replicas=1 >/dev/null
+  wait_incidents "$ns" 3 600 || fail "fewer than 3 Incidents in $ns after 10 minutes"
+  remediate "$ns" rollout-undo
+  sleep 60
+  record_memory peak "$RUN/memory.txt"
+  save_log "" "$RUN/kausa.log"
+  summarize peak "$RUN" "${limit%Mi}"
+}
+
+# Deletes the namespaces named $1*, waiting at most 300 seconds.
+delete_prefixed() {
+  local names=()
+  read -r -d '' -a names < <(k get namespaces -o name | grep "^namespace/$1") || true
+  [ ${#names[@]} -gt 0 ] || return 0
+  k delete --wait=true --timeout=300s "${names[@]}" >/dev/null
+}
+
+# One phase of bar6, reportEnd $1: 500 failing Deployments, scaled to 0 within one minute once
+# their Incidents exist, then 335 seconds and the drain.
+bar6_phase() {
+  local phase=$1 ns lines
+  kausa_metrics > "$RUN/metrics-$phase-before.txt"
+  lines=$(($(wc -l < "$WORK/hooks.jsonl") + 1))
+  python3 tests/bench/thousands-of-pods.py --prefix "$PREFIX-$phase" --failing 500 |
+    k create -f - >/dev/null
+  wait_incidents "$PREFIX-$phase-failing-" 500 2400 ||
+    fail "$phase: fewer than 500 Incidents after 40 minutes"
+  sleep 30
+  echo "$phase: scaling the 500 Deployments to 0"
+  for ns in $(k get namespaces -o name | sed -n "s|^namespace/\($PREFIX-$phase-failing-.*\)|\1|p")
+  do
+    k -n "$ns" scale deploy --all --replicas=0 >/dev/null
+  done
+  local deadline=$((SECONDS + 1200))
+  sleep 335
+  while [ "$phase" = on ] && [ "$SECONDS" -lt "$deadline" ]; do
+    kausa_metrics > "$WORK/m.txt"
+    [ $(($(metric_sum kausa_incident_ends_total "$WORK/m.txt" 'kind="closed"') -
+      $(metric_sum kausa_incident_ends_total "$RUN/metrics-$phase-before.txt" \
+        'kind="closed"'))) -ge 500 ] && break
+    sleep 10
+  done
+  # The queue drains.
+  sleep 60
+  kausa_metrics > "$RUN/metrics-$phase-after.txt"
+  hooks_copy "$lines" "$RUN/hooks-$phase.jsonl"
+}
+
+bar6() {
+  ends_install --set incidents.reportEnd=false
+  bar6_phase off
+  delete_prefixed "$PREFIX-off-"
+  h upgrade "$RELEASE" charts/kausa -n "$NAMESPACE" --reuse-values \
+    --set incidents.reportEnd=true >/dev/null
+  k -n "$NAMESPACE" rollout status deploy/kausa --timeout 180s >/dev/null
+  wait_ready
+  bar6_phase on
+  save_log "" "$RUN/kausa.log"
+  summarize bar6 "$RUN" 500
+}
+
+bar7() {
+  local ns=$PREFIX-acts name
+  ends_install
+  k create namespace "$ns" >/dev/null
+  : > "$RUN/acts.txt"
+  for name in undone alone undone-early scaled; do two_revisions "$name" "$ns"; done
+  PROGRESS=20 two_revisions stalled "$ns" "$GOOD" \
+    '      schedulingGates: [{name: bench.example.com/hold}]'
+  for name in raised resized; do
+    deploy_manifest "$name" "$ns" 1 '["tail", "/dev/zero"]' "" \
+      '          resources: {requests: {memory: 16Mi}, limits: {memory: 16Mi}}' |
+      k apply -f - >/dev/null
+  done
+  IMAGE_OF=bench.example.com/none:1 deploy_manifest pull-policy "$ns" 1 "$GOOD" "" \
+    '          imagePullPolicy: Never' | k apply -f - >/dev/null
+  deploy_manifest evicted "$ns" 1 \
+    '["sh", "-c", "dd if=/dev/zero of=/scratch/fill bs=1M count=64; sleep 3600"]' \
+    '      volumes: [{name: scratch, emptyDir: {sizeLimit: 1Mi}}]' \
+    '          volumeMounts: [{name: scratch, mountPath: /scratch}]' | k apply -f - >/dev/null
+  deploy_manifest refused "$ns" 1 "$GOOD" "      priorityClassName: $PREFIX-no-such-class" |
+    k apply -f - >/dev/null
+  cat <<EOF | k apply -f - >/dev/null
+apiVersion: batch/v1
+kind: Job
+metadata: {name: failed-job, namespace: $ns}
+spec:
+  activeDeadlineSeconds: 1
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector: {bench.example.com/no-such-node: "true"}
+      containers: [{name: app, image: registry.k8s.io/pause:3.10}]
+EOF
+  for name in undone alone undone-early scaled stalled raised resized pull-policy evicted; do
+    wait_incident_of "$ns" "$name" 900 || echo "WARNING: no Incident about $name"
+  done
+  # Rolled back by hand more than 5 seconds before its Remediation is accepted.
+  undo undone-early "$ns" undone-early
+  sleep 10
+  remediate "$ns" rollout-undo --objects undone,alone,undone-early,scaled,stalled
+  remediate "$ns" raise-memory-limit --objects raised,resized --from-bytes 16777216
+  remediate "$ns" set-image-pull-policy --objects pull-policy
+  # Two ticks, so that every check is accepted before the acts.
+  sleep 15
+  undo undone "$ns" undone
+  undo stalled "$ns" stalled
+  local app=/spec/template/spec/containers/0
+  k -n "$ns" patch deploy raised --type=json \
+    -p "[{\"op\":\"replace\",\"path\":\"$app/resources/limits/memory\",\"value\":\"32Mi\"}]" \
+    >/dev/null
+  k -n "$ns" get pods -l app=resized -o name | while read -r pod; do
+    k -n "$ns" patch "$pod" --subresource resize --type=merge -p \
+      '{"spec":{"containers":[{"name":"app","resources":{"limits":{"memory":"32Mi"}}}]}}' \
+      >/dev/null || echo "WARNING: the resize of $pod was refused"
+  done
+  k -n "$ns" patch deploy pull-policy --type=json \
+    -p "[{\"op\":\"replace\",\"path\":\"$app/imagePullPolicy\",\"value\":\"IfNotPresent\"}]" \
+    >/dev/null
+  k -n "$ns" scale deploy scaled evicted refused --replicas=0 >/dev/null
+  # The window, then D009's ten minutes of recent state and its 335 seconds, and D011's 605.
+  wait_logged "incident outcome" 8 $((WINDOW * 60 + 300)) "$RUN/kausa.log" || true
+  wait_logged "incident closed" 2 900 "$RUN/kausa.log" || true
+  sleep 60
+  save_log "" "$RUN/kausa.log"
+  summarize bar7 "$RUN"
+}
+
+bar8() {
+  local ns=$PREFIX-revoked kept=$PREFIX-kept
+  ends_install --set rbac.scope=namespaced --set "rbac.namespaces={$ns,$kept}"
+  k create namespace "$ns" >/dev/null
+  k create namespace "$kept" >/dev/null
+  printf 'apiVersion: node.k8s.io/v1\nkind: RuntimeClass\nmetadata: {name: %s}\nhandler: %s\n' \
+    "$PREFIX-no-handler" no-such-handler | create_owned runtimeclass "$PREFIX-no-handler"
+  two_revisions crash "$ns"
+  deploy_manifest unschedulable "$ns" 1 "$GOOD" \
+    '      nodeSelector: {bench.example.com/no-such-node: "true"}' | k apply -f - >/dev/null
+  deploy_manifest probe "$ns" 1 "$GOOD" "" \
+    '          readinessProbe: {exec: {command: ["false"]}, periodSeconds: 2}' |
+    k apply -f - >/dev/null
+  deploy_manifest mount "$ns" 1 "$GOOD" \
+    '      volumes: [{name: missing, secret: {secretName: bench-no-such-secret}}]' \
+    '          volumeMounts: [{name: missing, mountPath: /missing}]' | k apply -f - >/dev/null
+  deploy_manifest sandbox "$ns" 1 "$GOOD" "      runtimeClassName: $PREFIX-no-handler" |
+    k apply -f - >/dev/null
+  for name in crash unschedulable probe mount sandbox; do
+    wait_incident_of "$ns" "$name" 900 || echo "WARNING: no Incident about $name"
+  done
+  remediate "$ns" rollout-undo --objects crash
+  sleep 15
+  incident_lines "$ns" | awk '{ print $1, $2 }' > "$RUN/opened.txt"
+  echo "revoking kausa's Pods permission in $ns"
+  k -n "$ns" get role kausa -o json | python3 -I -c '
+import json, sys
+role = json.load(sys.stdin)
+for rule in role["rules"]:
+    rule["resources"] = [r for r in rule.get("resources", []) if r != "pods"]
+role["rules"] = [r for r in role["rules"] if r["resources"]]
+role["metadata"] = {"name": role["metadata"]["name"], "namespace": role["metadata"]["namespace"]}
+print(json.dumps(role))
+' | k replace -f - >/dev/null
+  wait_logged "incident closed" "$(wc -l < "$RUN/opened.txt")" 300 "$RUN/kausa.log" || true
+  sleep 30
+  save_log "" "$RUN/kausa.log"
+  summarize bar8 "$RUN" "$ns"
+}
+
+bar9() {
+  local ns=$PREFIX-leader first pid
+  # kausa_metrics then reads the Lease holder's Pod.
+  REPLICAS=2
+  ends_install --set replicaCount=2
+  wait_pair 180 "no leader and standby within 180 seconds"
+  k create namespace "$ns" >/dev/null
+  two_revisions crash "$ns"
+  wait_incident_of "$ns" crash 900 || fail "no Incident about crash"
+  first=$(incident_lines "$ns" | awk '$1 == "crash" { print $3; exit }')
+  remediate "$ns" rollout-undo
+  sleep 15
+  echo "killing the leader, $leader"
+  pid=$(node_pids "$leader" | head -n 1)
+  [ -n "$pid" ] || fail "no process of the leader $leader on the node"
+  node_signal KILL "$pid"
+  wait_other_holder "$leader" 120 || fail "no new leader within 120 seconds"
+  echo "new leader: $new_holder, after $took seconds"
+  local deadline=$((SECONDS + 900))
+  until incident_lines "$ns" | awk -v f="$first" '$1 == "crash" && $3 != f { n = 1 }
+    END { exit !n }'; do
+    [ "$SECONDS" -lt "$deadline" ] || fail "the new leader created no Incident of its own"
+    sleep 5
+  done
+  undo crash "$ns" crash
+  wait_logged "incident closed" 1 900 "$RUN/kausa-$new_holder.log" "$new_holder" || true
+  k -n "$NAMESPACE" logs "$leader" --previous > "$RUN/kausa-$leader-killed.log" 2>/dev/null || true
+  k -n "$NAMESPACE" logs "$leader" > "$RUN/kausa-$leader.log" 2>/dev/null || true
+  hooks_copy 1 "$RUN/hooks.jsonl"
+  summarize bar9 "$RUN" "$first" crash
+}
+
+bar10() {
+  local ns=$PREFIX-cap i start lines
+  ends_install --set notifications.maxPerHour=30
+  k create namespace "$ns" >/dev/null
+  for i in $(seq -w 0 30); do two_revisions "cap-$i" "$ns" & done
+  wait
+  wait_incidents "$ns" 31 900 || fail "fewer than 31 Incidents after 15 minutes"
+  sleep 60
+  kausa_metrics > "$RUN/metrics-before.txt"
+  lines=$(($(wc -l < "$WORK/hooks.jsonl") + 1))
+  start=$(date +%s)
+  echo "31 rollout-undo Remediations, one a minute"
+  for i in $(seq -w 0 30); do
+    remediate "$ns" rollout-undo --objects "cap-$i"
+    while [ "$(date +%s)" -lt $((start + (10#$i + 1) * 60)) ]; do sleep 1; done
+  done
+  while [ "$(date +%s)" -lt $((start + 52 * 60)) ]; do
+    save_log "" "$RUN/kausa.log"
+    [ "$(logged "$RUN/kausa.log" "incident outcome")" -ge 31 ] && break
+    sleep 30
+  done
+  sleep 30
+  kausa_metrics > "$RUN/metrics-after.txt"
+  save_log "" "$RUN/kausa.log"
+  hooks_copy "$lines" "$RUN/hooks.jsonl"
+  summarize bar10 "$RUN" 31
+}
+
+bar12() {
+  local n=$PREFIX-n m=$PREFIX-m uid
+  ends_install
+  k create namespace "$n" >/dev/null
+  k create namespace "$m" >/dev/null
+  deploy_manifest with "$n" 1 "$GOOD" | k apply -f - >/dev/null
+  deploy_manifest without "$n" 1 "$GOOD" | k apply -f - >/dev/null
+  k -n "$n" rollout status deploy/with --timeout 180s >/dev/null
+  uid=$(k -n "$n" get deploy with -o jsonpath='{.metadata.uid}')
+  # Pending for good, and kept by a finalizer when the garbage collector deletes it for its owner
+  # in another namespace.
+  cat <<EOF | k create -f - >/dev/null
+apiVersion: v1
+kind: Pod
+metadata:
+  name: stray
+  namespace: $m
+  finalizers: [bench.example.com/hold]
+  ownerReferences:
+    - {apiVersion: apps/v1, kind: Deployment, name: with, uid: $uid, controller: true}
+spec:
+  nodeSelector: {bench.example.com/no-such-node: "true"}
+  containers: [{name: app, image: $TOOLS, command: $GOOD}]
+EOF
+  two_revisions with "$n"
+  two_revisions without "$n"
+  wait_incident_of "$n" with 900 || fail "no Incident about with"
+  wait_incident_of "$n" without 900 || fail "no Incident about without"
+  remediate "$n" rollout-undo
+  sleep 15
+  undo with "$n" with
+  undo without "$n" without
+  wait_logged "incident closed" 2 $((WINDOW * 60 + 300)) "$RUN/kausa.log" || true
+  k -n "$m" get pod stray -o json > "$RUN/stray.json" 2>/dev/null || true
+  k -n "$n" get "$INCIDENTS" -o json > "$RUN/incidents.json"
+  k -n "$n" get events.events.k8s.io -o json > "$RUN/events.json"
+  save_log "" "$RUN/kausa.log"
+  summarize bar12 "$RUN" with without
+}
+
+case $MODE in
+  bar5) bar5 ;;
+  bar5-held) bar5_held ;;
+  bar5-peak) bar5_peak ;;
+  bar6) bar6 ;;
+  bar7) bar7 ;;
+  bar8) bar8 ;;
+  bar9) bar9 ;;
+  bar10) bar10 ;;
+  bar12) bar12 ;;
+esac

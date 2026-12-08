@@ -1,0 +1,681 @@
+"""Writes the objects of measure-ends.sh (docs/how-to/measure-ends.md) and reads what it saved,
+printing one PASS or FAIL line per clause of ADR 0029's bars, worded as the bar is, and the
+figures the bar records. Standard library only. A summary exits 1 when any clause fails.
+
+  ends_summary.py remediations <namespace prefix> <action> <proposedAt> [--objects A,B]
+        [--from-bytes N] < Incident List
+      Prints a List of one Remediation per Incident in a namespace that starts with the prefix
+      (and, with --objects, whose object is one of those names), as kurita's schema
+      (tests/e2e/fixtures/kurita-remediation-crd.yaml) takes it, proposing <action>
+      (rollout-undo, raise-memory-limit or set-image-pull-policy) at <proposedAt>, for the
+      container named app.
+  ends_summary.py held-fixture <namespace> <deployments> <revision>
+      Prints <deployments> Deployments held-NN of one replica whose Pods cannot be scheduled
+      (D005) and carry a finalizer, so that each revision's Pod, deleted by the rollout, stays
+      Pending; revision N's Pod template differs by one annotation. Applying revisions 1 to 4 in
+      turn leaves four ReplicaSets with one Pod each.
+  ends_summary.py bar5 <run directory> <namespace prefix>
+  ends_summary.py held <run directory> <hold seconds> <checks> <names per check>
+  ends_summary.py peak <run directory> <limit MiB>
+  ends_summary.py bar6 <run directory> <incidents>
+  ends_summary.py bar7 <run directory>
+  ends_summary.py bar8 <run directory> <namespace>
+  ends_summary.py bar9 <run directory> <first Incident's firstSeen> <deployment>
+  ends_summary.py bar10 <run directory> <remediations>
+  ends_summary.py bar12 <run directory> <with> <without>
+      The summaries; each one's inputs are named in its function.
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import sys
+
+# 0029's bounds: the run loop's tick, the tolerance of bar 5, the read slot's spacing and cap,
+# the baseline deadline.
+TICK = 5.0
+TOLERANCE = 0.25
+SPACING = 0.3125
+PER_TICK = 16
+PER_HOUR = 11520
+BASELINE_DEADLINE = 900
+
+FAILED = []
+
+
+def clause(ok, text):
+    """One PASS or FAIL line, worded as the bar's clause."""
+    print(("PASS: " if ok else "FAIL: ") + text)
+    if not ok:
+        FAILED.append(text)
+
+
+def record(text):
+    print("RECORD: " + text)
+
+
+def parse_time(text):
+    """An RFC 3339 time with any number of fractional digits, as Unix seconds."""
+    text = text.replace("Z", "+00:00")
+    if "." in text:
+        head, tail = text.split(".", 1)
+        digits = tail[: len(tail) - len(tail.lstrip("0123456789"))]
+        zone = tail[len(digits) :]
+        text = f"{head}.{(digits + '000000')[:6]}{zone}"
+    return datetime.datetime.fromisoformat(text).timestamp()
+
+
+def lines(path):
+    """The JSON objects of a JSON-lines file, the lines that are not one skipped."""
+    if not os.path.exists(path):
+        return []
+    found = []
+    with open(path, encoding="utf-8") as source:
+        for line in source:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                found.append(entry)
+    return found
+
+
+def logged(path, msg):
+    """kausa's log lines of `msg`."""
+    return [entry for entry in lines(path) if entry.get("msg") == msg]
+
+
+def bodies(path, kind):
+    """The bodies of type `kind` the fake webhook answered 200, from its hook log."""
+    found = []
+    for entry in lines(path):
+        try:
+            body = json.loads(entry.get("body") or "{}")
+        except ValueError:
+            continue
+        if entry.get("status") == 200 and isinstance(body, dict) and body.get("type") == kind:
+            found.append(body)
+    return found
+
+
+def metrics(path):
+    """Series to value, from a /metrics file."""
+    values = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as source:
+            for line in source:
+                if line.startswith("#") or not line.strip():
+                    continue
+                name, _, value = line.rpartition(" ")
+                try:
+                    values[name.strip()] = float(value)
+                except ValueError:
+                    pass
+    return values
+
+
+def total(values, name, *labels):
+    """The sum of the series of `name` whose labels hold every one of `labels`."""
+    return int(
+        sum(
+            value
+            for series, value in values.items()
+            if (series == name or series.startswith(name + "{"))
+            and all(label in series for label in labels)
+        )
+    )
+
+
+def name_of(entry):
+    """The object name of a log line or body of the end report."""
+    return (entry.get("object") or {}).get("name", "")
+
+
+# Writers.
+
+
+def remediations(args):
+    listed = json.load(sys.stdin).get("items") or []
+    wanted = set(args.objects.split(",")) if args.objects else None
+    items = []
+    for incident in listed:
+        meta, spec = incident["metadata"], incident["spec"]
+        if not meta["namespace"].startswith(args.prefix):
+            continue
+        if wanted is not None and spec["object"]["name"] not in wanted:
+            continue
+        name = meta["name"]
+        record_ = {
+            "incident": {"name": name, "uid": meta["uid"], "detection": spec["detection"],
+                         "fingerprint": spec["fingerprint"]},
+            "target": dict(spec["object"]), "action": args.action, "mode": "proposed",
+            "proposedAt": args.proposed_at, "preconditions": [], "decider": "table",
+        }
+        if args.action == "rollout-undo":
+            record_["rolloutUndo"] = {"fromRevision": 2, "toRevision": 1, "differs": ["other"]}
+        elif args.action == "raise-memory-limit":
+            record_["raiseMemoryLimit"] = {"container": "app", "fromBytes": args.from_bytes}
+        else:
+            record_["setImagePullPolicy"] = {"container": "app", "from": "Never"}
+        items.append({
+            "apiVersion": "kurita.fedeam.com/v1alpha1", "kind": "Remediation",
+            "metadata": {"name": "kurita." + name[len("kausa."):], "namespace": meta["namespace"]},
+            "spec": record_,
+        })
+    print(json.dumps({"apiVersion": "v1", "kind": "List", "items": items}))
+
+
+def held_fixture(args):
+    items = []
+    for i in range(args.deployments):
+        name = f"held-{i:02d}"
+        items.append({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": name, "namespace": args.namespace},
+            "spec": {
+                "replicas": 1, "revisionHistoryLimit": 10, "progressDeadlineSeconds": 7200,
+                "strategy": {"type": "RollingUpdate",
+                             "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1}},
+                "selector": {"matchLabels": {"app": name}},
+                "template": {
+                    "metadata": {
+                        "labels": {"app": name},
+                        "annotations": {"bench.example.com/revision": str(args.revision)},
+                        "finalizers": ["bench.example.com/hold"],
+                    },
+                    "spec": {
+                        "nodeSelector": {"bench.example.com/no-such-node": "true"},
+                        "containers": [{"name": "app", "image": "registry.k8s.io/pause:3.10"}],
+                    },
+                },
+            },
+        })
+    print(json.dumps({"apiVersion": "v1", "kind": "List", "items": items}))
+
+
+# Readers shared by the summaries.
+
+
+def ticks(path):
+    """The tick gauges scraped once a second: a list of (scrape time, start, duration), and the
+    scrape times. The file holds `<unix time> <series> <value>` lines from scrape_metrics."""
+    by_time = {}
+    with open(path, encoding="utf-8") if os.path.exists(path) else open(os.devnull) as source:
+        for line in source:
+            parts = line.split()
+            if len(parts) != 3:
+                continue
+            at, series, value = int(parts[0]), parts[1], float(parts[2])
+            entry = by_time.setdefault(at, {})
+            if series == "kausa_tick_last_start_timestamp_seconds":
+                entry["start"] = value
+            elif series == "kausa_tick_last_duration_seconds":
+                entry["took"] = value
+    seen = [(at, e["start"], e["took"]) for at, e in sorted(by_time.items())
+            if "start" in e and "took" in e]
+    return seen, sorted(by_time)
+
+
+def tick_clauses(path, skip=()):
+    """Bar 5's two tick clauses from the scraped gauges, leaving out the spans in `skip`
+    (pairs of Unix times during which the run loop was held on purpose)."""
+    seen, scraped = ticks(path)
+
+    def skipped(a, b):
+        return any(a < end and b > begin for begin, end in skip)
+
+    if not seen:
+        clause(False, "the tick gauges were scraped (no kausa_tick_last_* line in " + path + ")")
+        return []
+    durations = [took for at, _, took in seen if not skipped(at, at)]
+    worst = max(durations) if durations else float("nan")
+    clause(bool(durations) and worst < 1.0,
+           f"every kausa_tick_last_duration_seconds under 1 second (max {worst:.4f} s over "
+           f"{len(durations)} scrapes)")
+    wide = [(a, b) for a, b in zip(scraped, scraped[1:]) if b - a > TICK and not skipped(a, b)]
+    clause(not wide,
+           "no two successive scrapes more than 5 seconds apart, so every difference is judged "
+           f"({len(wide)} such pairs{', first at ' + str(wide[0][0]) if wide else ''})")
+    starts = []
+    for at, start, _ in seen:
+        if not starts or start != starts[-1][1]:
+            starts.append((at, start))
+    gaps = [(b_at, b - a) for (_, a), (b_at, b) in zip(starts, starts[1:])
+            if not skipped(b - TICK - 1, b_at)]
+    off = [(at, gap) for at, gap in gaps if abs(gap - TICK) > TOLERANCE]
+    low = min((g for _, g in gaps), default=float("nan"))
+    high = max((g for _, g in gaps), default=float("nan"))
+    clause(bool(gaps) and not off,
+           "every difference of two successive kausa_tick_last_start_timestamp_seconds within "
+           f"5 seconds ± 250 ms ({len(gaps)} differences, {low:.4f} to {high:.4f} s, "
+           f"{len(off)} outside)")
+    return [start for _, start in starts]
+
+
+def spacing(starts):
+    """The smallest difference of two successive times, or None."""
+    starts = sorted(starts)
+    return min((b - a for a, b in zip(starts, starts[1:])), default=None)
+
+
+def most_in_five(starts):
+    """The most times in any half-open 5 seconds."""
+    starts, most, low = sorted(starts), 0, 0
+    for high, at in enumerate(starts):
+        while at - starts[low] >= TICK:
+            low += 1
+        most = max(most, high - low + 1)
+    return most
+
+
+def per_tick(gets, tick_starts):
+    """r: the gets started in each tick, from one tick's start to the next one's."""
+    counts, i = [], 0
+    gets = sorted(gets)
+    for a, b in zip(tick_starts, tick_starts[1:]):
+        n = 0
+        while i < len(gets) and gets[i] < b:
+            if gets[i] >= a:
+                n += 1
+            i += 1
+        counts.append(n)
+    return counts
+
+
+def held_spans(path):
+    """The spans the run loop was held on purpose, from lines `stop <unix> cont <unix>`."""
+    spans = []
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as source:
+            for line in source:
+                parts = line.split()
+                if len(parts) == 4 and parts[0] == "stop" and parts[2] == "cont":
+                    spans.append((float(parts[1]), float(parts[3]) + TICK + 1))
+    return spans
+
+
+def memory(path):
+    """label -> (rss KiB, hwm KiB) from record_memory's lines."""
+    found = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as source:
+            for line in source:
+                parts = dict(p.split("=", 1) for p in line.split()[1:] if "=" in p)
+                if line.split() and parts.get("rss_kib", "").isdigit():
+                    found[line.split()[0]] = (int(parts["rss_kib"]), int(parts["hwm_kib"]))
+    return found
+
+
+# Summaries.
+
+
+def bar5(args):
+    """audit.jsonl (kausa's requests), metrics-1hz.txt (the tick gauges), loop-held.txt (the
+    STOP and CONT times), memory.txt."""
+    run = args.run
+    spans = held_spans(os.path.join(run, "loop-held.txt"))
+    tick_starts = tick_clauses(os.path.join(run, "metrics-1hz.txt"), spans)
+    gets = [parse_time(e["received"]) for e in lines(os.path.join(run, "audit.jsonl"))
+            if e.get("verb") == "get" and e.get("resource") == "replicasets"
+            and (e.get("namespace") or "").startswith(args.prefix)]
+    record(f"gets of replicasets in that hour: {len(gets)}")
+    clause(len(gets) <= PER_HOUR,
+           f"the gets of replicasets are counted against its bound: {len(gets)} of at most "
+           f"{PER_HOUR} in the hour")
+    most = most_in_five(gets)
+    clause(most <= PER_TICK,
+           f"at most 16 started in any half-open 5 seconds (most: {most})")
+    gap = spacing(gets)
+    clause(gap is None or gap >= SPACING,
+           f"starts at least 312.5 ms apart (smallest: "
+           f"{'none' if gap is None else f'{gap * 1000:.1f} ms'})")
+    after = [t for t in gets if any(end - TICK - 1 <= t <= end + 60 for _, end in spans)]
+    gap = spacing(after)
+    clause(bool(spans) and (gap is None or gap >= SPACING),
+           "starts at least 312.5 ms apart also after the run loop was held "
+           f"({len(after)} gets in the 60 s after it; smallest: "
+           f"{'none' if gap is None else f'{gap * 1000:.1f} ms'})")
+    r = per_tick(gets, tick_starts)
+    if r:
+        record(f"r, the gets started per tick: max {max(r)}, mean {sum(r) / len(r):.2f} over "
+               f"{len(r)} ticks")
+    found = memory(os.path.join(run, "memory.txt"))
+    for label, (rss, hwm) in found.items():
+        record(f"memory {label}: rss {rss} KiB, hwm {hwm} KiB")
+    if "accepted" in found and "before" in found:
+        record("the read slot's size: kausa exposes no figure of it; the RSS difference from "
+               f"before to after the acceptance is {found['accepted'][0] - found['before'][0]} "
+               "KiB, the table's 500 entries included (0029's Costs compute 4,608 bytes)")
+
+
+def held(args):
+    """held-<hold>.jsonl (the proxy's log), kausa-held-<hold>.log, ticks-held-<hold>.txt and
+    accepted-held-<hold>.txt (the Unix time the Remediations were created)."""
+    run, hold = args.run, args.hold
+    tag = f"held-{hold:g}"
+    print(f"answers held {hold:g} s:")
+    tick_clauses(os.path.join(run, f"ticks-{tag}.txt"))
+    gets = lines(os.path.join(run, f"{tag}.jsonl"))
+    by_name = {}
+    for entry in gets:
+        by_name.setdefault(entry["name"], []).append(entry)
+    record(f"gets: {len(gets)}, names: {len(by_name)}, most per name: "
+           f"{max((len(v) for v in by_name.values()), default=0)}")
+    gap = spacing([e["received"] for e in gets])
+    record(f"smallest start-to-start: {'none' if gap is None else f'{gap * 1000:.1f} ms'}")
+    overlapping = [n for n, v in by_name.items()
+                   if any(b["received"] < a["answered"] for a, b in
+                          zip(sorted(v, key=lambda e: e["received"]),
+                              sorted(v, key=lambda e: e["received"])[1:]))]
+    expected = args.checks * args.names
+    firsts = sorted(min(e["received"] for e in v) for v in by_name.values())
+    last_first = firsts[-1] if len(firsts) >= expected else float("inf")
+    again = [n for n, v in by_name.items()
+             if sum(1 for e in v if e["received"] <= last_first) > 1]
+    clause(not overlapping and not again,
+           f"none is sent twice ({len(again)} names read again before all {expected} were read "
+           f"once, {len(overlapping)} sent while their last get was in flight)")
+    outcomes = [e for e in logged(os.path.join(run, f"kausa-{tag}.log"), "incident outcome")]
+    results = {}
+    for entry in outcomes:
+        result = (entry.get("outcome") or {}).get("result", "")
+        results[result] = results.get(result, 0) + 1
+    record(f"outcomes: {json.dumps(results, sort_keys=True)}")
+    if hold < 5:
+        answered = sum(1 for v in by_name.values() if any(e["status"] == 200 for e in v))
+        clause(answered >= expected and results.get("not-checkable", 0) == 0
+               and len(outcomes) == args.checks,
+               f"every baseline completes ({answered} of {expected} names answered 200; "
+               f"{results.get('not-checkable', 0)} of {len(outcomes)} checks not-checkable)")
+    else:
+        accepted = float(open(os.path.join(run, f"accepted-{tag}.txt")).read().split()[0])
+        late = [parse_time((e.get("outcome") or {}).get("ended_at", "1970-01-01T00:00:00Z"))
+                - accepted for e in outcomes]
+        ok = (len(outcomes) == args.checks
+              and results.get("not-checkable", 0) == args.checks
+              and all(BASELINE_DEADLINE - 2 <= s <= BASELINE_DEADLINE + TICK + 2 for s in late))
+        clause(ok,
+               "a check whose baseline is not taken 900 seconds after its acceptance ends "
+               f"not-checkable ({results.get('not-checkable', 0)} of {args.checks}, ended "
+               f"{min(late, default=0):.0f} to {max(late, default=0):.0f} s after acceptance)")
+
+
+def peak(args):
+    """memory.txt, rs-sizes.txt (the metadata bytes of each padded ReplicaSet)."""
+    found = memory(os.path.join(args.run, "memory.txt"))
+    for label, (rss, hwm) in found.items():
+        record(f"memory {label}: rss {rss} KiB, hwm {hwm} KiB")
+    with open(os.path.join(args.run, "rs-sizes.txt"), encoding="utf-8") as source:
+        record("metadata bytes of the padded ReplicaSets: " + " ".join(source.read().split()))
+    hwm = max((h for _, h in found.values()), default=0)
+    clause(0 < hwm < args.limit * 1024,
+           f"the peak memory with a ReplicaSet of about 1.5 MiB of metadata as one check's, read "
+           f"by the read slot, the fact slot and on_pod, against the chart's limit: VmHWM "
+           f"{hwm} KiB under {args.limit} MiB")
+
+
+def bar6(args):
+    """metrics-{off,on}-{before,after}.txt and hooks-{off,on}.jsonl."""
+    run, n = args.run, args.incidents
+    m = {f"{p}-{w}": metrics(os.path.join(run, f"metrics-{p}-{w}.txt"))
+         for p in ("off", "on") for w in ("before", "after")}
+
+    def delta(phase, name, *labels):
+        return total(m[f"{phase}-after"], name, *labels) - total(m[f"{phase}-before"], name,
+                                                                 *labels)
+
+    for phase in ("off", "on"):
+        moved = {w: delta(phase, f"kausa_watch_{w}_total") for w in ("errors", "relists",
+                                                                    "restarts")}
+        clause(not any(moved.values()),
+               f"reportEnd {phase}: no watch error, relist or restart ({moved})")
+    closed = bodies(os.path.join(run, "hooks-on.jsonl"), "closed")
+    counted = {o: delta("on", "kausa_end_notifications_total", 'type="closed"',
+                        f'outcome="{o}"') for o in ("failed", "capped", "dropped")}
+    no_incident = delta("on", "kausa_incident_ends_total", 'kind="closed"',
+                        'result="no-incident"')
+    dropped = delta("on", "kausa_incident_ends_total", 'kind="closed"')
+    whole = len(closed) + sum(counted.values()) + no_incident
+    clause(whole == n and dropped == n,
+           f"the closed messages received ({len(closed)}), plus those counted failed, capped or "
+           f"dropped ({counted}), plus the closings counted no-incident ({no_incident}), equal "
+           f"the {n} emitted incidents the tracker dropped ({whole}; closings counted: {dropped})")
+    lost = delta("on", "kausa_incident_ends_lost_total")
+    clause(lost == 0, f"nothing is counted lost ({lost})")
+    keys = [(b["object"]["namespace"], b["object"]["name"], b["fingerprint"],
+             b.get("first_seen")) for b in closed]
+    clause(len(keys) == len(set(keys)),
+           f"no Incident is in two closed messages ({len(keys) - len(set(keys))} repeated)")
+    off = delta("off", "kausa_notifications_total", 'outcome="sent"')
+    on = delta("on", "kausa_notifications_total", 'outcome="sent"')
+    clause(off == on,
+           f"the detected messages sent in that hour ({on}) equal those of the same scenario with "
+           f"reportEnd off ({off})")
+
+
+def ends_of(run, log="kausa.log"):
+    path = os.path.join(run, log)
+    return logged(path, "incident closed"), logged(path, "incident outcome")
+
+
+def bar7(args):
+    """kausa.log, acts.txt (`<object> <unix time of the act> <seconds the rollout took>`)."""
+    closed, outcomes = ends_of(args.run)
+    acts = {}
+    with open(os.path.join(args.run, "acts.txt"), encoding="utf-8") as source:
+        for line in source:
+            parts = line.split()
+            if len(parts) == 3:
+                acts[parts[0]] = (float(parts[1]), float(parts[2]))
+
+    def result(name):
+        found = [(e.get("outcome") or {}) for e in outcomes if name_of(e) == name]
+        return (found[0].get("result", "none"), found[0].get("ended_at")) if found else (
+            "none", None)
+
+    got, ended = result("undone")
+    at, took = acts.get("undone", (0.0, 0.0))
+    late = parse_time(ended) - at if ended else float("inf")
+    clause(got == "observed" and late <= 600 + TICK + took,
+           f"D001 undone by hand gives observed ({got}), with an ended_at at most 600 seconds plus "
+           f"one tick plus the rollout's time ({took:.0f} s) after the undo ({late:.0f} s)")
+    for name, text, want in (
+        ("alone", "D001 left alone gives not-observed", "not-observed"),
+        ("undone-early", "D001 rolled back more than 5 seconds before its Remediation is accepted "
+         "gives not-observed, not observed", "not-observed"),
+        ("raised", "D003 raised by a rollout gives observed", "observed"),
+        ("resized", "D003 raised by an in-place resize gives observed", "observed"),
+        ("pull-policy", "D002 with its policy changed gives observed", "observed"),
+        ("stalled", "D014 undone gives observed", "observed"),
+        ("scaled", "the owner scaled to 0 gives no-pods", "no-pods"),
+    ):
+        got = result(name)[0]
+        clause(got == want, f"{text} ({got})")
+    evicted = [e for e in closed if name_of(e) == "evicted"]
+    clause(len(evicted) == 1 and (evicted[0].get("closed") or {}).get("basis") == "recent-state"
+           and result("evicted")[0] == "none",
+           f"D009 closes with recent-state and no outcome ({len(evicted)} closed, basis "
+           f"{[(e.get('closed') or {}).get('basis') for e in evicted]}, outcome "
+           f"{result('evicted')[0]})")
+    job = [e for e in closed if name_of(e) == "failed-job"]
+    clause(not job, f"D008 gives no closed ({len(job)})")
+    # D011 is about the ReplicaSet, named after its Deployment and a hash.
+    refused = [e for e in closed if name_of(e).startswith("refused-")]
+    clause(len(refused) == 1 and (refused[0].get("closed") or {}).get("basis") == "event",
+           f"D011 on a ReplicaSet whose Event stops gives basis: event "
+           f"({[(e.get('closed') or {}).get('basis') for e in refused]})")
+
+
+def bar8(args):
+    """kausa.log, opened.txt (`<object> <detection>` of the incidents open at the revocation)."""
+    closed, outcomes = ends_of(args.run)
+    with open(os.path.join(args.run, "opened.txt"), encoding="utf-8") as source:
+        opened = [tuple(line.split()) for line in source if len(line.split()) == 2]
+    mine = [e for e in closed if (e.get("object") or {}).get("namespace") == args.namespace]
+    how = {(name_of(e), (e.get("detection") or {}).get("id")): (e.get("closed") or {}).get("how")
+           for e in mine}
+    state = [o for o in opened if o[1] in ("D001", "D002", "D003", "D004", "D005", "D014")]
+    other = [o for o in opened if o[1] in ("D006", "D007", "D010")]
+    clause(bool(state) and all(how.get(o) == "source-lost" for o in state),
+           "a revoked Pods permission in a listed namespace closes its open state incidents with "
+           f"source-lost ({ {o[1]: how.get(o) for o in state} })")
+    clause(bool(other) and all(how.get(o) == "source-lost" for o in other),
+           "and its open D006, D007 and D010 incidents, with source-lost "
+           f"({ {o[1]: how.get(o) for o in other} })")
+    pending = [(e.get("outcome") or {}).get("result") for e in outcomes
+               if (e.get("object") or {}).get("namespace") == args.namespace]
+    clause(bool(pending) and all(r == "source-lost" for r in pending),
+           f"and its pending checks end source-lost ({pending})")
+
+
+def bar9(args):
+    """kausa-*.log (every kausa Pod's log, the killed leader's included), hooks.jsonl."""
+    run = args.run
+    logs = [f for f in sorted(os.listdir(run)) if f.startswith("kausa-") and f.endswith(".log")]
+    closed, outcomes = [], []
+    for log in logs:
+        c, o = ends_of(run, log)
+        closed += c
+        outcomes += o
+
+    # A message names no Incident: the first one is told by its object and its first_seen.
+    first = [e for e in closed + outcomes
+             if name_of(e) == args.deployment and e.get("first_seen") == args.first_seen]
+    hooked = [b for kind in ("closed", "outcome")
+              for b in bodies(os.path.join(run, "hooks.jsonl"), kind)]
+    clause(not first,
+           f"killing the leader during an open D001 with a pending check gives no closed and no "
+           f"outcome for that Incident ({len(first)} log lines)")
+    mine = [e for e in closed
+            if name_of(e) == args.deployment and e.get("first_seen") != args.first_seen]
+    late = [parse_time(e["closed"]["at"]) - parse_time(e["closed"]["last_seen"]) for e in mine]
+    clause(len(mine) == 1 and 330 < late[0] <= 335,
+           f"more than 330 and at most 335 seconds after its last signal the new Incident gets one "
+           f"closed ({len(mine)} closed, {late} s; {len(hooked)} closed or outcome bodies "
+           "received)")
+
+
+def bar10(args):
+    """metrics-before.txt and metrics-after.txt around the hour, hooks.jsonl."""
+    run = args.run
+    before = metrics(os.path.join(run, "metrics-before.txt"))
+    after = metrics(os.path.join(run, "metrics-after.txt"))
+
+    def delta(name, *labels):
+        return total(after, name, *labels) - total(before, name, *labels)
+
+    sent = delta("kausa_end_notifications_total", 'type="outcome"', 'outcome="sent"')
+    capped = delta("kausa_end_notifications_total", 'type="outcome"', 'outcome="capped"')
+    received = len(bodies(os.path.join(run, "hooks.jsonl"), "outcome"))
+    clause(sent == args.remediations - 1 and received == sent,
+           f"{args.remediations} acting Remediations within an hour give "
+           f"{args.remediations - 1} outcome messages ({sent} sent, {received} received)")
+    clause(capped == 1, f"and 1 counted capped ({capped})")
+    detected = delta("kausa_notifications_total")
+    clause(detected == 0, f"and change no detected count ({detected})")
+    closings = delta("kausa_incident_ends_total", 'kind="closed"')
+    clause(closings == 0, f"no closed takes the bound ({closings} closings)")
+
+
+def bar12(args):
+    """incidents.json (the Incidents of the namespace), events.json (its Detected Events),
+    kausa.log."""
+    run = args.run
+    incidents = json.load(open(os.path.join(run, "incidents.json"), encoding="utf-8"))["items"]
+    pods = {i["spec"]["object"]["name"]: (i["spec"].get("facts") or {}).get("podsNow")
+            for i in incidents}
+    events = json.load(open(os.path.join(run, "events.json"), encoding="utf-8"))["items"]
+    notes = {}
+    for event in events:
+        name = (event.get("regarding") or event.get("involvedObject") or {}).get("name")
+        found = re.search(r"Pods now: ([0-9]+)\.", event.get("note") or event.get("message") or "")
+        if name and found and (event.get("reason") == "Detected"):
+            notes[name] = int(found.group(1))
+    closed, outcomes = ends_of(run)
+
+    def end(entries, name, key, field):
+        found = [(e.get(key) or {}).get(field) for e in entries if name_of(e) == name]
+        return found[0] if found else "none"
+
+    a, b = args.with_pod, args.without
+    record(f"podsNow: {pods.get(a)} and {pods.get(b)}; Pods now: {notes.get(a)!r} and "
+           f"{notes.get(b)!r}")
+    clause(end(outcomes, a, "outcome", "result") == end(outcomes, b, "outcome", "result") != "none",
+           "a Pod in another listed namespace M whose controller ownerReference names the "
+           "Deployment of an Incident in N, with its UID, changes nothing in N's outcome check "
+           f"({end(outcomes, a, 'outcome', 'result')} and {end(outcomes, b, 'outcome', 'result')})")
+    clause(end(closed, a, "closed", "pods_now") == end(closed, b, "closed", "pods_now") != "none",
+           f"in its pods_now ({end(closed, a, 'closed', 'pods_now')} and "
+           f"{end(closed, b, 'closed', 'pods_now')})")
+    clause(notes.get(a) is not None and notes.get(a) == notes.get(b)
+           and pods.get(a) == pods.get(b),
+           "or in its Pods now (the Detected Events' lines and the Incidents' podsNow)")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0],
+                                     formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog=__doc__.split("\n\n", 1)[1])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("remediations")
+    p.add_argument("prefix")
+    p.add_argument("action", choices=["rollout-undo", "raise-memory-limit",
+                                      "set-image-pull-policy"])
+    p.add_argument("proposed_at")
+    p.add_argument("--objects")
+    p.add_argument("--from-bytes", type=int, default=16777216)
+    p.set_defaults(func=remediations)
+    p = sub.add_parser("held-fixture")
+    p.add_argument("namespace")
+    p.add_argument("deployments", type=int)
+    p.add_argument("revision", type=int)
+    p.set_defaults(func=held_fixture)
+    p = sub.add_parser("bar5")
+    p.add_argument("run")
+    p.add_argument("prefix")
+    p.set_defaults(func=bar5)
+    p = sub.add_parser("held")
+    p.add_argument("run")
+    p.add_argument("hold", type=float)
+    p.add_argument("checks", type=int)
+    p.add_argument("names", type=int)
+    p.set_defaults(func=held)
+    p = sub.add_parser("peak")
+    p.add_argument("run")
+    p.add_argument("limit", type=int)
+    p.set_defaults(func=peak)
+    p = sub.add_parser("bar6")
+    p.add_argument("run")
+    p.add_argument("incidents", type=int)
+    p.set_defaults(func=bar6)
+    p = sub.add_parser("bar7")
+    p.add_argument("run")
+    p.set_defaults(func=bar7)
+    p = sub.add_parser("bar8")
+    p.add_argument("run")
+    p.add_argument("namespace")
+    p.set_defaults(func=bar8)
+    p = sub.add_parser("bar9")
+    p.add_argument("run")
+    p.add_argument("first_seen")
+    p.add_argument("deployment")
+    p.set_defaults(func=bar9)
+    p = sub.add_parser("bar10")
+    p.add_argument("run")
+    p.add_argument("remediations", type=int)
+    p.set_defaults(func=bar10)
+    p = sub.add_parser("bar12")
+    p.add_argument("run")
+    p.add_argument("with_pod")
+    p.add_argument("without")
+    p.set_defaults(func=bar12)
+    args = parser.parse_args()
+    args.func(args)
+    if FAILED:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
