@@ -16,6 +16,7 @@ figures the bar records. Standard library only. A summary exits 1 when any claus
       turn leaves four ReplicaSets with one Pod each.
   ends_summary.py bar5 <run directory> <namespace prefix>
   ends_summary.py held <run directory> <hold seconds> <checks> <names per check>
+  ends_summary.py deadline <run directory> <hold seconds> <checks> <names per check>
   ends_summary.py peak <run directory> <limit MiB>
   ends_summary.py bar6 <run directory> <incidents>
   ends_summary.py bar7 <run directory>
@@ -352,9 +353,9 @@ def bar5(args):
 
 def held(args):
     """held-<hold>.jsonl (the proxy's log), kausa-held-<hold>.log, ticks-held-<hold>.txt and
-    accepted-held-<hold>.txt (the Unix time the Remediations were created). Only the gets that
-    came at or after that time are the read slot's: those before it are the owner lookups of the
-    detection, which read the same ReplicaSets."""
+    accepted-held-<hold>.txt (the Unix time just before the Remediations were created, from which
+    the proxy holds). Only the gets that came at or after that time are the read slot's: those
+    before it are the owner lookups of the detection, which read the same ReplicaSets."""
     run, hold = args.run, args.hold
     tag = f"held-{hold:g}"
     print(f"answers held {hold:g} s:")
@@ -374,35 +375,81 @@ def held(args):
                           zip(sorted(v, key=lambda e: e["received"]),
                               sorted(v, key=lambda e: e["received"])[1:]))]
     expected = args.checks * args.names
-    firsts = sorted(min(e["received"] for e in v) for v in by_name.values())
-    last_first = firsts[-1] if len(firsts) >= expected else float("inf")
-    again = [n for n, v in by_name.items()
-             if sum(1 for e in v if e["received"] <= last_first) > 1]
-    clause(not overlapping and not again,
-           f"none is sent twice ({len(again)} names read again before all {expected} were read "
-           f"once, {len(overlapping)} sent while their last get was in flight)")
-    outcomes = [e for e in logged(os.path.join(run, f"kausa-{tag}.log"), "incident outcome")]
+    outcomes = logged(os.path.join(run, f"kausa-{tag}.log"), "incident outcome")
     results = {}
     for entry in outcomes:
         result = (entry.get("outcome") or {}).get("result", "")
         results[result] = results.get(result, 0) + 1
-    record(f"outcomes: {json.dumps(results, sort_keys=True)}")
     if hold < 5:
+        firsts = sorted(min(e["received"] for e in v) for v in by_name.values())
+        last_first = firsts[-1] if len(firsts) >= expected else float("inf")
+        again = [n for n, v in by_name.items()
+                 if sum(1 for e in v if e["received"] <= last_first) > 1]
+        clause(not overlapping and not again,
+               f"none is sent twice ({len(again)} names read again before all {expected} were "
+               f"read once, {len(overlapping)} sent while their last get was in flight)")
+        record(f"outcomes: {json.dumps(results, sort_keys=True)}")
         answered = sum(1 for v in by_name.values() if any(e["status"] == 200 for e in v))
         clause(answered >= expected and results.get("not-checkable", 0) == 0
                and len(outcomes) == args.checks,
                f"every baseline completes ({answered} of {expected} names answered 200; "
                f"{results.get('not-checkable', 0)} of {len(outcomes)} checks not-checkable)")
-    else:
-        late = [parse_time((e.get("outcome") or {}).get("ended_at", "1970-01-01T00:00:00Z"))
-                - accepted for e in outcomes]
-        ok = (len(outcomes) == args.checks
-              and results.get("not-checkable", 0) == args.checks
-              and all(BASELINE_DEADLINE - 2 <= s <= BASELINE_DEADLINE + TICK + 2 for s in late))
-        clause(ok,
-               "a check whose baseline is not taken 900 seconds after its acceptance ends "
-               f"not-checkable ({results.get('not-checkable', 0)} of {args.checks}, ended "
-               f"{min(late, default=0):.0f} to {max(late, default=0):.0f} s after acceptance)")
+        return
+    # Held 5 seconds or more: bar 5 states only the tick clauses above. A forced read held past
+    # kausa's 5 seconds fails, and its check ends not-checkable at the next tick.
+    ended = [parse_time((e.get("outcome") or {}).get("ended_at", "1970-01-01T00:00:00Z"))
+             - accepted for e in outcomes]
+    record(f"outcomes: {json.dumps(results, sort_keys=True)}, ended "
+           f"{min(ended, default=0):.0f} to {max(ended, default=0):.0f} s after the acceptance")
+
+
+def deadline(args):
+    """deadline-<hold>.jsonl, kausa-deadline-<hold>.log, ticks-deadline-<hold>.txt and
+    accepted-deadline-<hold>.txt: more names than the read slot reads in 900 seconds.
+
+    kausa accepts the checks at a tick between the time in accepted-deadline-<hold>.txt and the
+    first forced read, and ends a check whose baseline is not taken 900 seconds later at the
+    first tick from then on. 0029 gives no other tolerance, so the clause takes one tick, 5
+    seconds, and 1 second more for `ended_at`, which is written to the second. A check is late
+    when one of its names had no answer 900 seconds after the first forced read; it is on time
+    when all had theirs a tick and a second before 900 seconds after the acceptance's time."""
+    run, hold = args.run, args.hold
+    tag = f"deadline-{hold:g}"
+    print(f"{args.checks} checks of {args.names} ReplicaSets, answers held {hold:g} s:")
+    tick_clauses(os.path.join(run, f"ticks-{tag}.txt"))
+    with open(os.path.join(run, f"accepted-{tag}.txt"), encoding="utf-8") as source:
+        accepted = float(source.read().split()[0])
+    gets = [e for e in lines(os.path.join(run, f"{tag}.jsonl")) if e["received"] >= accepted]
+    first = min((e["received"] for e in gets), default=accepted)
+    answers = {}
+    for entry in gets:
+        if entry["status"] == 200:
+            answers.setdefault(entry["name"], []).append(entry["answered"])
+    ends = {}
+    for entry in logged(os.path.join(run, f"kausa-{tag}.log"), "incident outcome"):
+        outcome = entry.get("outcome") or {}
+        ends[(entry.get("object") or {}).get("name", "")] = (
+            outcome.get("result", ""),
+            parse_time(outcome.get("ended_at", "1970-01-01T00:00:00Z")))
+    record(f"gets from the acceptance: {len(gets)}, outcomes: {len(ends)} of {args.checks}")
+
+    def answered_by(check, at):
+        return sum(1 for name, times in answers.items()
+                   if name.startswith(check + "-") and min(times) <= at)
+
+    checks = [f"held-{i:02d}" for i in range(args.checks)]
+    late = [c for c in checks if answered_by(c, first + BASELINE_DEADLINE) < args.names]
+    on_time = [c for c in checks
+               if answered_by(c, accepted + BASELINE_DEADLINE - TICK - 1) >= args.names]
+    low, high = accepted + BASELINE_DEADLINE - 1, first + BASELINE_DEADLINE + TICK
+    wrong = [c for c in late
+             if c not in ends or ends[c][0] != "not-checkable" or not low <= ends[c][1] <= high]
+    early = [c for c in on_time if c in ends and ends[c][1] <= high]
+    clause(bool(late) and not wrong and not early and len(ends) == args.checks,
+           "a check whose baseline is not taken 900 seconds after its acceptance ends "
+           f"not-checkable ({len(late)} such checks, {len(wrong)} of them not not-checkable "
+           f"between 900 s and 900 s and a tick after it; {len(early)} of {len(on_time)} "
+           "checks whose baselines were taken ended by then)")
 
 
 def peak(args):
@@ -645,6 +692,12 @@ def main():
     p.add_argument("checks", type=int)
     p.add_argument("names", type=int)
     p.set_defaults(func=held)
+    p = sub.add_parser("deadline")
+    p.add_argument("run")
+    p.add_argument("hold", type=float)
+    p.add_argument("checks", type=int)
+    p.add_argument("names", type=int)
+    p.set_defaults(func=deadline)
     p = sub.add_parser("peak")
     p.add_argument("run")
     p.add_argument("limit", type=int)

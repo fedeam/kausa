@@ -1,19 +1,27 @@
 """A delaying proxy for bar 5 of ADR 0029 (docs/how-to/measure-ends.md, mode bar5-held), standard
 library only. It listens on 127.0.0.1 and forwards every request to `kubectl proxy` on another
-127.0.0.1 port, streaming the answers, watches included. It holds only the metadata `get` of one
-ReplicaSet, GET /apis/apps/v1/namespaces/<namespace>/replicasets/<name> with no watch: the answer
-is read from the API server at once and sent to kausa --hold seconds after the request came, so
-that every answer of the read slot comes late and nothing else does.
+127.0.0.1 port, streaming the answers, watches included. Once the file --hold-after names exists,
+it holds the metadata `get` of one ReplicaSet, GET
+/apis/apps/v1/namespaces/<namespace>/replicasets/<name> with no watch: the answer is read from the
+API server at once and sent to kausa --hold seconds after the request came. Nothing else is held.
+
+measure-ends.sh creates that file just before it creates the Remediations, so the owner lookups of
+the incidents' detection, which read the same ReplicaSets, are answered at once. Every such `get`
+after it is held: the read slot's forced reads, and an owner lookup too, should kausa make one
+(for a new Pod, or once a cache entry is older than its 600 seconds, which the forced reads
+refill).
 
 For each held request it appends one JSON line to the log: the namespace, the name, the HTTP
 status, the times the request came and its answer left (Unix seconds) and the seconds it was held.
 No header, query or body is logged, and nothing about any other request.
 
-Usage: python3 -I held_proxy.py --port P --upstream-port U --hold SECONDS --log FILE
+Usage: python3 -I held_proxy.py --port P --upstream-port U --hold SECONDS --hold-after FILE
+         --log FILE
 """
 import argparse
 import http.client
 import json
+import os
 import re
 import sys
 import threading
@@ -33,6 +41,7 @@ def options():
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--upstream-port", type=int, required=True)
     parser.add_argument("--hold", type=float, required=True)
+    parser.add_argument("--hold-after", required=True)
     parser.add_argument("--log", required=True)
     args = parser.parse_args()
     if not 0 <= args.hold <= 60:
@@ -50,6 +59,8 @@ def held(method, target):
     parts = urlsplit(target)
     match = HELD.match(parts.path)
     if not match or "watch" in parse_qs(parts.query):
+        return None
+    if not os.path.exists(ARGS.hold_after):
         return None
     return match.group(1), match.group(2)
 
@@ -116,7 +127,8 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler)
     server.daemon_threads = True
     print(f"held_proxy: 127.0.0.1:{ARGS.port} -> 127.0.0.1:{ARGS.upstream_port}, "
-          f"ReplicaSet gets held {ARGS.hold} s", file=sys.stderr, flush=True)
+          f"ReplicaSet gets held {ARGS.hold} s once {ARGS.hold_after} exists", file=sys.stderr,
+          flush=True)
     server.serve_forever()
 
 

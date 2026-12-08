@@ -60,25 +60,29 @@ def names(checks, per_check):
     return [f"held-{c:02d}-{r}" for c in range(checks) for r in range(per_check)]
 
 
-class Held(unittest.TestCase):
-    """`held`: 32 checks of 4 ReplicaSets, answers held 2 seconds."""
-
-    def run_dir(self, gets, accepted):
+class Summary(unittest.TestCase):
+    def run_dir(self, tag, gets, accepted, outcomes):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
-        write_lines(os.path.join(run, "held-2.jsonl"), gets)
-        write_lines(os.path.join(run, "kausa-held-2.log"),
-                    [outcome(f"held-{c:02d}", "not-observed", accepted + 1300)
-                     for c in range(32)])
-        with open(os.path.join(run, "accepted-held-2.txt"), "w", encoding="utf-8") as sink:
+        write_lines(os.path.join(run, f"{tag}.jsonl"), gets)
+        write_lines(os.path.join(run, f"kausa-{tag}.log"), outcomes)
+        with open(os.path.join(run, f"accepted-{tag}.txt"), "w", encoding="utf-8") as sink:
             sink.write(f"{accepted}\n")
-        ticks(os.path.join(run, "ticks-held-2.txt"), T0, accepted + 1400)
+        ticks(os.path.join(run, f"ticks-{tag}.txt"), T0, accepted + 1400)
         return run
 
     def clause(self, lines, start):
         found = [line for line in lines if line.split(": ", 1)[-1].startswith(start)]
         self.assertEqual(len(found), 1, lines)
         return found[0]
+
+
+class Held(Summary):
+    """`held`: 32 checks of 4 ReplicaSets, answers held 2 seconds."""
+
+    def run_dir(self, gets, accepted):
+        outcomes = [outcome(f"held-{c:02d}", "not-observed", accepted + 1300) for c in range(32)]
+        return super().run_dir("held-2", gets, accepted, outcomes)
 
     def test_owner_lookups_before_acceptance_are_not_reads_sent_twice(self):
         # Detection's owner lookups read some ReplicaSets, through the same proxy; after the
@@ -108,6 +112,76 @@ class Held(unittest.TestCase):
         again = [get("held-00-0", accepted + 7, 2)]
         status, lines = summarize("held", self.run_dir(forced + again, accepted), "2", "32", "4")
         self.assertTrue(self.clause(lines, "none is sent twice").startswith("FAIL: "), lines)
+        self.assertEqual(status, 1, lines)
+
+
+class HeldPastFive(Summary):
+    """`held` at 6 seconds: bar 5 states only the tick clauses for answers held past 5 seconds."""
+
+    def test_only_the_tick_clauses_are_judged(self):
+        accepted = T0 + 600
+        forced = [get(f"held-{c:02d}-0", accepted + 5 + c * 6, 6) for c in range(32)]
+        outcomes = [outcome(f"held-{c:02d}", "not-checkable", accepted + 15 + c * 6)
+                    for c in range(32)]
+        run = super().run_dir("held-6", forced, accepted, outcomes)
+        status, lines = summarize("held", run, "6", "32", "4")
+        judged = [line for line in lines if line.startswith(("PASS: ", "FAIL: "))]
+        self.assertEqual(len(judged), 3, lines)
+        self.assertTrue(all("kausa_tick_last_" in line or "scrapes" in line for line in judged),
+                        lines)
+        self.assertEqual(status, 0, lines)
+
+
+class Deadline(Summary):
+    """`deadline`: 64 checks of 4 ReplicaSets, answers held 4 seconds, read one at a time in the
+    order of the checks; the baselines of checks 56 to 63 are not taken in 900 seconds."""
+
+    accepted = T0 + 600
+    first = accepted + 3
+
+    def reads(self):
+        found = []
+        for i, name in enumerate(names(64, 4)):
+            came = self.first + i * 4
+            if came + 4 > self.first + 900:
+                break
+            found.append(get(name, came, 4))
+        return found
+
+    def outcomes(self, late_end):
+        return [outcome(f"held-{c:02d}", "not-observed", self.accepted + 1300) if c < 56
+                else outcome(f"held-{c:02d}", "not-checkable", late_end) for c in range(64)]
+
+    def judge(self, gets, outcomes):
+        run = self.run_dir("deadline-4", gets, self.accepted, outcomes)
+        status, lines = summarize("deadline", run, "4", "64", "4")
+        return status, self.clause(lines, "a check whose baseline is not taken"), lines
+
+    def test_late_checks_end_not_checkable_within_a_tick_of_900_seconds(self):
+        status, line, lines = self.judge(self.reads(), self.outcomes(self.first + 902))
+        self.assertTrue(line.startswith("PASS: "), lines)
+        self.assertIn("(8 such checks", line)
+        self.assertEqual(status, 0, lines)
+
+    def test_a_late_check_that_ends_a_minute_after_900_seconds_fails(self):
+        status, line, lines = self.judge(self.reads(), self.outcomes(self.first + 960))
+        self.assertTrue(line.startswith("FAIL: "), lines)
+        self.assertEqual(status, 1, lines)
+
+    def test_a_check_with_its_baseline_that_ends_not_checkable_fails(self):
+        outcomes = self.outcomes(self.first + 902)
+        outcomes[0] = outcome("held-00", "not-checkable", self.first + 902)
+        status, line, lines = self.judge(self.reads(), outcomes)
+        self.assertTrue(line.startswith("FAIL: "), lines)
+        self.assertEqual(status, 1, lines)
+
+    def test_a_run_where_every_baseline_is_taken_fails(self):
+        reads = [get(n, self.first + i * 2, 2) for i, n in enumerate(names(64, 4))]
+        outcomes = [outcome(f"held-{c:02d}", "not-observed", self.accepted + 1300)
+                    for c in range(64)]
+        status, line, lines = self.judge(reads, outcomes)
+        self.assertTrue(line.startswith("FAIL: "), lines)
+        self.assertIn("(0 such checks", line)
         self.assertEqual(status, 1, lines)
 
 

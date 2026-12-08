@@ -8,7 +8,9 @@ answers.
 
 Status as of 2026-12-07: written and checked without a cluster (`bash -n`, `shellcheck`, `--help`
 and an unknown mode); no mode has run. Every fixture below that a bar's wording does not fix is a
-hypothesis until its mode has run, and so is the tolerance of bar 5's tick clauses.
+hypothesis until its mode has run, and so is the tolerance of bar 5's tick clauses. The
+summaries of `bar5-held` have tests on synthetic run directories, with no cluster:
+`python3 -I -m unittest discover -s tests/bench -p 'test_*.py'`.
 
 ## What every mode shares
 
@@ -120,14 +122,30 @@ tests/bench/measure-ends.sh bar5-held
 
 `bar5-held` runs kausa on the host (`--binary`), behind `tests/bench/held_proxy.py`, which
 forwards everything to a `kubectl proxy` of the context and holds only `GET
-/apis/apps/v1/namespaces/<namespace>/replicasets/<name>`, each answer `--holds` seconds. All
+/apis/apps/v1/namespaces/<namespace>/replicasets/<name>`, each answer `--holds` seconds, and only
+once the script has written the acceptance's time, just before it creates the Remediations: the
+owner lookups of the detection, which read the same ReplicaSets, are answered at once. An owner
+lookup after that time would be held too; in these runs kausa makes none, since no Pod is
+created then and the forced reads refill the cache entries whose 600 seconds would run out. All
 three listen on `127.0.0.1`; kausa's kubeconfig in the temporary directory has no credential.
 For each hold, in its own namespace: 32 Deployments of four revisions each (128 ReplicaSets, kept
 by a finalizer and a node no Pod gets), 32 Incidents, 32 `rollout-undo` Remediations. It reports
-counts and spacing only: the tick clauses as above, the `get`s per name from the acceptance on
-(those before it are the owner lookups of the detection, which read the same ReplicaSets), none
-sent twice, and every baseline completed with answers held under 5 seconds, or, at 6 seconds, every check ended
-`not-checkable` 900 seconds after its acceptance. About 25 minutes per hold.
+counts and spacing only: the tick clauses as above, and, with answers held under 5 seconds, the
+`get`s per name from the acceptance on (those before it are the detection's), none sent twice,
+and every baseline completed. Past 5 seconds, bar 5 states only the tick clauses: kausa gives up
+on a `get` after 5 seconds, so each check ends `not-checkable` at the next tick, which the
+summary records. About 25 minutes per hold.
+
+Then one more run, `deadline-4`: 64 Deployments, answers held 4 seconds, so that the 256 forced
+reads, one at a time, take about 1,024 seconds, and the last checks' baselines are not taken 900
+seconds after their acceptance. The clause: each check with a name not answered 900 seconds
+after the first forced read ends `not-checkable` between 900 seconds after the acceptance's
+time and 900 seconds and one tick after the first forced read, and no check whose names were all
+answered a tick and a second before 900 seconds after the acceptance's time ends by then. 0029
+gives no tolerance for "then": the summary takes one tick,
+5 seconds, and 1 second more for `ended_at`, which is written to the second. That the order of
+the reads leaves some baselines untaken at 900 seconds is a hypothesis until the run; with none
+the clause fails. About 25 minutes.
 
 ```sh
 tests/bench/measure-ends.sh bar5-peak --image kausa:bench

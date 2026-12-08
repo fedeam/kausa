@@ -15,9 +15,10 @@ Modes:
   bar5        about 10,000 parked Pods and 500 failing Deployments, 500 rollout-undo
               Remediations accepted in one tick, kausa stopped once for 15 seconds: the tick
               gauges, the read slot's gets (from the API server's audit log), r per tick, memory
-  bar5-held   kausa on the host (--binary) behind a proxy that holds every ReplicaSet get
-              --holds seconds; 32 checks of 4 ReplicaSets each awaiting their baselines: the
-              tick gauges, the gets per name, the baselines; counts and spacing only
+  bar5-held   kausa on the host (--binary) behind a proxy that holds every ReplicaSet get from
+              the acceptance on --holds seconds; 32 checks of 4 ReplicaSets each awaiting their
+              baselines: the tick gauges, the gets per name, the baselines; then 64 checks held
+              4 seconds: the checks whose baselines are not taken in 900 seconds
   bar5-peak   3 checks whose ReplicaSets carry about --peak-bytes of metadata: peak memory
               against the chart's limit
   bar6        500 Incidents closing within one minute, with reportEnd off and then on
@@ -386,10 +387,11 @@ s.bind(("127.0.0.1", 0))
 print(s.getsockname()[1])'
 }
 
-# One run of bar5-held, answers held $1 seconds: kubectl proxy, the delaying proxy and kausa on
-# the host, all on 127.0.0.1, then 32 checks of four ReplicaSets each.
+# One run of bar5-held, tagged $3, answers held $1 seconds once the Remediations are about to be
+# created: kubectl proxy, the delaying proxy and kausa on the host, all on 127.0.0.1, then $2
+# checks of four ReplicaSets each.
 held_run() {
-  local hold=$1 ns=$PREFIX-held-$1 tag=held-$1 kport hport mport rev pids=()
+  local hold=$1 checks=$2 tag=$3 ns=$PREFIX-$3 kport hport mport rev pids=()
   kport=$(free_port)
   hport=$(free_port)
   mport=$(free_port)
@@ -397,7 +399,8 @@ held_run() {
     > "$WORK/kubectl-proxy.log" 2>&1 &
   pids+=($!)
   python3 -I tests/bench/held_proxy.py --port "$hport" --upstream-port "$kport" \
-    --hold "$hold" --log "$RUN/$tag.jsonl" 2> "$WORK/held-proxy.log" &
+    --hold "$hold" --hold-after "$RUN/accepted-$tag.txt" --log "$RUN/$tag.jsonl" \
+    2> "$WORK/held-proxy.log" &
   pids+=($!)
   on_exit "kill ${pids[*]} 2>/dev/null"
   # No credential: the proxy in front holds the context's.
@@ -410,11 +413,11 @@ contexts: [{name: held, context: {cluster: held, user: none}}]
 current-context: held
 EOF
   k create namespace "$ns" >/dev/null
-  echo "$tag: 32 Deployments of four revisions in $ns"
+  echo "$tag: $checks Deployments of four revisions in $ns"
   for rev in 1 2 3 4; do
-    $SUMMARY held-fixture "$ns" 32 "$rev" | k apply -f - >/dev/null
+    $SUMMARY held-fixture "$ns" "$checks" "$rev" | k apply -f - >/dev/null
     for _ in $(seq 1 60); do
-      [ "$(k -n "$ns" get replicasets --no-headers 2>/dev/null | wc -l)" -ge $((32 * rev)) ] &&
+      [ "$(k -n "$ns" get replicasets --no-headers 2>/dev/null | wc -l)" -ge $((checks * rev)) ] &&
         break
       sleep 2
     done
@@ -435,12 +438,17 @@ EOF
   ) >> "$RUN/ticks-$tag.txt" &
   pids+=($!)
   on_exit "kill ${pids[*]} 2>/dev/null"
-  wait_incidents "$ns" 32 900 || fail "$tag: fewer than 32 Incidents after 15 minutes"
+  wait_incidents "$ns" "$checks" 900 ||
+    fail "$tag: fewer than $checks Incidents after 15 minutes"
+  # The acceptance's time, written before the Remediations exist; once the file is there, the
+  # proxy holds.
+  python3 -I -c 'import time; print(f"{time.time():.6f}")' > "$WORK/accepted"
+  mv "$WORK/accepted" "$RUN/accepted-$tag.txt"
   remediate "$ns" rollout-undo
-  date +%s > "$RUN/accepted-$tag.txt"
   local deadline=$((SECONDS + WINDOW * 60 + 120))
-  until [ "$(logged "$RUN/kausa-$tag.log" "incident outcome")" -ge 32 ]; do
-    [ "$SECONDS" -lt "$deadline" ] || { echo "WARNING: $tag: fewer than 32 outcomes"; break; }
+  until [ "$(logged "$RUN/kausa-$tag.log" "incident outcome")" -ge "$checks" ]; do
+    [ "$SECONDS" -lt "$deadline" ] ||
+      { echo "WARNING: $tag: fewer than $checks outcomes"; break; }
     sleep 30
   done
   kill "${pids[@]}" 2>/dev/null || true
@@ -454,11 +462,15 @@ bar5_held() {
   remediation_crd
   incident_crd
   local hold status=0
-  for hold in $HOLDS; do held_run "$hold"; done
+  for hold in $HOLDS; do held_run "$hold" 32 "held-$hold"; done
+  # 64 checks of 4, answers held 4 seconds: 256 reads one at a time take about 1,024 seconds, so
+  # the last checks' baselines are not taken 900 seconds after their acceptance.
+  held_run 4 64 deadline-4
   : > "$RUN/summary.txt"
   for hold in $HOLDS; do
     $SUMMARY held "$RUN" "$hold" 32 4 | tee -a "$RUN/summary.txt" || status=1
   done
+  $SUMMARY deadline "$RUN" 4 64 4 | tee -a "$RUN/summary.txt" || status=1
   return "$status"
 }
 
