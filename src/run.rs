@@ -1264,7 +1264,9 @@ async fn lead<C: Cluster>(
         }
         // The read slot, beside the fact slot: the run loop never waits for a revision
         // (docs/adr/0029-incident-end-report.md, point 2).
-        read_slot.start(&lookup, tokio::time::Instant::now());
+        read_slot.start(&lookup, tokio::time::Instant::now(), |slot| {
+            end_report.is_some_and(|incidents| incidents.checks_slot(slot))
+        });
         tokio::select! {
             result = async { running.as_mut().expect("guarded by the condition").await },
                 if running.is_some() => {
@@ -2462,9 +2464,15 @@ impl<'a> ReadSlot<'a> {
             .map(|(slot, namespace, name)| (*slot, namespace.as_str(), name.as_str()))
     }
 
-    /// Starts the forced read of the next listed name, if none is in flight and the last started
-    /// `READ_SPACING` or more before `now`.
-    fn start<L: OwnerLookup>(&mut self, lookup: &'a L, now: tokio::time::Instant) {
+    /// Starts the forced read of the next listed name whose check is still `pending`, if none is
+    /// in flight and the last started `READ_SPACING` or more before `now`. The names of a check
+    /// that ended outside the tick, the last one included, are dropped unread.
+    fn start<L: OwnerLookup>(
+        &mut self,
+        lookup: &'a L,
+        now: tokio::time::Instant,
+        pending: impl Fn(usize) -> bool,
+    ) {
         if self.reading.is_some()
             || self
                 .started
@@ -2472,8 +2480,12 @@ impl<'a> ReadSlot<'a> {
         {
             return;
         }
-        let Some((slot, namespace, name)) = self.listed.pop_front() else {
-            return;
+        let (slot, namespace, name) = loop {
+            match self.listed.pop_front() {
+                None => return,
+                Some(listed) if pending(listed.0) => break listed,
+                Some(_) => {}
+            }
         };
         self.started = Some(now);
         self.in_flight = Some((slot, namespace.clone(), name.clone()));
@@ -9198,7 +9210,9 @@ mod tests {
             if writing.is_none() {
                 writing = Some(Box::pin(tokio::time::sleep(Duration::from_millis(100))));
             }
-            slot.start(lookup, tokio::time::Instant::now());
+            slot.start(lookup, tokio::time::Instant::now(), |index| {
+                incidents.is_none_or(|incidents| incidents.checks_slot(index))
+            });
             tokio::select! {
                 () = &mut end => return served,
                 () = async { writing.as_mut().expect("armed").await } => {
@@ -9256,13 +9270,38 @@ mod tests {
     }
 
     #[test]
+    fn the_names_of_a_check_that_ended_outside_the_tick_are_never_read() {
+        paused().block_on(async {
+            let lookup = HeldReads::default();
+            let mut slot = ReadSlot::new();
+            // Slot 1's check ended between two ticks, its names still listed; slot 2's goes on.
+            slot.list(vec![
+                (1, "shop".to_owned(), "web-a".to_owned()),
+                (1, "shop".to_owned(), "web-b".to_owned()),
+                (2, "shop".to_owned(), "api-a".to_owned()),
+            ]);
+            slot.start(&lookup, tokio::time::Instant::now(), |index| index == 2);
+            assert_eq!(slot.in_flight(), Some((2, "shop", "api-a")));
+            slot.wait().await;
+            assert_eq!(lookup.starts.borrow().len(), 1);
+            // The last check ended too: the names left are dropped, and nothing is waited for.
+            slot.list(names(0..16));
+            tokio::time::advance(READ_SPACING).await;
+            slot.start(&lookup, tokio::time::Instant::now(), |_| false);
+            assert_eq!(slot.in_flight(), None);
+            assert!(!slot.waits());
+            assert_eq!(lookup.starts.borrow().len(), 1);
+        });
+    }
+
+    #[test]
     fn the_read_slot_starts_its_gets_at_least_312_5_ms_apart_also_after_the_loop_was_held() {
         paused().block_on(async {
             let lookup = HeldReads::default();
             let mut slot = ReadSlot::new();
             // With nothing listed, as without the end report, it waits for nothing and starts
             // nothing.
-            slot.start(&lookup, tokio::time::Instant::now());
+            slot.start(&lookup, tokio::time::Instant::now(), |_| true);
             assert!(!slot.waits());
             assert!(lookup.starts.borrow().is_empty());
             slot.list(names(0..5));
@@ -9279,10 +9318,14 @@ mod tests {
             // Within the spacing, the next start is refused, even with the slot free.
             slot.list(names(5..8));
             let now = tokio::time::Instant::now();
-            slot.start(&lookup, now);
+            slot.start(&lookup, now, |_| true);
             slot.wait().await;
             assert_eq!(lookup.starts.borrow().len(), 6);
-            slot.start(&lookup, now + READ_SPACING - Duration::from_millis(1));
+            slot.start(
+                &lookup,
+                now + READ_SPACING - Duration::from_millis(1),
+                |_| true,
+            );
             assert_eq!(slot.in_flight(), None);
             // The run loop held for 3 seconds, polling nothing: the next start comes when it is
             // polled again, and the one after it the spacing later, not in a burst.

@@ -937,7 +937,8 @@ Where the text above is silent, the implementation chose as follows (status as o
   each reads the shared cache entry. So no name is read twice in a round.
 - **The spacing.** The spacing is kept on tokio's clock. A name is in flight from the
   start of its `get`, not while it waits for the spacing. The list kept between two ticks is
-  served in order, and the next tick's list replaces it.
+  served in order, and the next tick's list replaces it. A listed name whose check has ended
+  since, also outside the tick, is dropped unread.
 
 ### Not verified
 

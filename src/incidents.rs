@@ -254,6 +254,11 @@ impl<'a> Incidents<'a> {
         !self.checks.borrow().is_empty()
     }
 
+    /// Whether the check of the table slot `index` is pending.
+    pub(crate) fn checks_slot(&self, index: usize) -> bool {
+        self.checks.borrow().get(index).is_some_and(Option::is_some)
+    }
+
     /// Whether any outcome check is pending.
     pub(crate) fn checking(&self) -> bool {
         self.checks.borrow().iter().any(Option::is_some)
