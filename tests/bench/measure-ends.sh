@@ -622,8 +622,9 @@ EOF
   (
     while :; do
       now=$(date +%s)
+      # Under pipefail a failed scrape, before the listener is up, would end this loop.
       curl -fsS --max-time 2 "http://127.0.0.1:$mport/metrics" 2>/dev/null |
-        awk -v t="$now" '$1 ~ /^kausa_tick_last_/ { print t, $0 }'
+        awk -v t="$now" '$1 ~ /^kausa_tick_last_/ { print t, $0 }' || true
       sleep 1
     done
   ) >> "$RUN/ticks-$tag.txt" &
