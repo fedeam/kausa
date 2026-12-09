@@ -403,20 +403,7 @@ wait_incident_of() {
 }
 
 # Holds kausa's process for $1 seconds with SIGSTOP and SIGCONT on the kind node, appending
-# "stop <unix> cont <unix>" to RUN/loop-held.txt.
-hold_loop() {
-  local pid stop
-  pid=$(node_pids "$(kausa_pod)" | head -n 1)
-  [ -n "$pid" ] || fail "no kausa process on the node"
-  on_exit "node_signal CONT $pid 2>/dev/null"
-  stop=$(date +%s)
-  node_signal STOP "$pid"
-  sleep "$1"
-  node_signal CONT "$pid"
-  echo "stop $stop cont $(date +%s)" >> "$RUN/loop-held.txt"
-}
-
-# As hold_loop, but the process is stopped on the kind node right after the API server's audit
+# "stop <unix> cont <unix>" to RUN/loop-held.txt. It is stopped right after the API server's audit
 # log shows one of kausa's gets of a ReplicaSet in the namespaces named $2*: the read slot's next
 # get is at least 312.5 ms away then, so no get is sent before the hold and received after it.
 # Fails when no such get comes within 300 seconds.
