@@ -612,6 +612,14 @@ class Bar6(unittest.TestCase):
                         lines)
         self.assertEqual(status, 1, lines)
 
+    def test_a_dropped_detected_message_leaves_the_bar_unmet(self):
+        status, lines = self.run_dir(dropped=(0, 3))
+        self.assertTrue([line for line in lines if line.startswith(
+            "RECORD: UNMET: reportEnd on: 3 detected messages dropped by the queue")], lines)
+        self.assertFalse([line for line in lines if line.startswith("PASS: ")], lines)
+        self.assertTrue([line for line in lines if line.startswith("UNMET: no more relists")],
+                        lines)
+
 
 class Creates(unittest.TestCase):
     """`creates`: the creates of Remediations from the API server's audit log."""

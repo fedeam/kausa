@@ -872,6 +872,14 @@ def bar6(args):
         return total(m[f"{phase}-after"], name, *labels) - total(m[f"{phase}-before"], name,
                                                                  *labels)
 
+    # The precondition: every detected message queued was sent or failed, none dropped by the
+    # queue, so that the two phases' detected messages can be compared.
+    for phase in ("off", "on"):
+        dropped = delta(phase, "kausa_notifications_total", 'outcome="dropped"')
+        if dropped:
+            UNMET.append(f"dropped-{phase}")
+            record(f"UNMET: reportEnd {phase}: {dropped} detected messages dropped by the queue, "
+                   f"not 0; the onsets came faster than the webhook takes them")
     relists = {}
     for phase in ("off", "on"):
         moved = {w: delta(phase, f"kausa_watch_{w}_total") for w in ("errors", "restarts")}

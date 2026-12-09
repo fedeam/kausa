@@ -275,11 +275,15 @@ tests/bench/measure-ends.sh bar6 --image kausa:bench
 ```
 
 Twice, first with `incidents.reportEnd=false`, then after `helm upgrade` with it on: 500 failing
-Deployments, their Incidents, then all scaled to 0 within one minute, and 335 seconds and the
-drain. The clauses: no watch error or restart, and no more relists with `reportEnd` on than off;
-the `closed` messages received plus those counted `failed`, `capped` or `dropped` plus the
-closings counted `no-incident` equal 500; nothing counted lost; no Incident in two `closed`
-messages; the `detected` messages sent equal in both phases. About 1.5 hours.
+Deployments, created 5 every 10 seconds, their Incidents, then all scaled to 0 within one minute,
+and 335 seconds and the drain. kausa sends one message a second from a queue of 16
+(`src/notify.rs`), so the onsets come at half that rate: the precondition is that no `detected`
+message is dropped by the queue in either phase (`kausa_notifications_total` with
+`outcome="dropped"`), otherwise the clauses are `UNMET`. The clauses: no watch error or restart,
+and no more relists with `reportEnd` on than off; the `closed` messages received plus those
+counted `failed`, `capped` or `dropped` plus the closings counted `no-incident` equal 500; nothing
+counted lost; no Incident in two `closed` messages; the `detected` messages sent equal in both
+phases. About 2 hours.
 
 ## Bar 7: one scenario per acting row
 

@@ -721,14 +721,38 @@ delete_prefixed() {
   k delete --wait=true --timeout=300s "${names[@]}" >/dev/null
 }
 
+# Creates the Deployments of file $1, $2 at a time, one batch every $3 seconds.
+create_paced() {
+  local chunk
+  rm -f "$WORK"/paced-*.yaml
+  documents_of Deployment < "$1" | python3 -I -c '
+import sys
+size, out = int(sys.argv[1]), sys.argv[2]
+docs = [d for d in sys.stdin.read().split("---\n") if d.strip()]
+for i in range(0, len(docs), size):
+    with open(f"{out}/paced-{i // size:04d}.yaml", "w", encoding="utf-8") as sink:
+        sink.write("---\n".join(docs[i:i + size]))
+' "$2" "$WORK"
+  for chunk in "$WORK"/paced-*.yaml; do
+    k create -f "$chunk" >/dev/null
+    sleep "$3"
+  done
+  rm -f "$WORK"/paced-*.yaml
+}
+
 # One phase of bar6, reportEnd $1: 500 failing Deployments, scaled to 0 within one minute once
 # their Incidents exist, then 335 seconds and the drain.
 bar6_phase() {
   local phase=$1 ns lines
   kausa_metrics > "$RUN/metrics-$phase-before.txt"
   lines=$(($(wc -l < "$WORK/hooks.jsonl") + 1))
-  python3 tests/bench/thousands-of-pods.py --prefix "$PREFIX-$phase" --failing 500 |
-    k create -f - >/dev/null
+  python3 tests/bench/thousands-of-pods.py --prefix "$PREFIX-$phase" --failing 500 \
+    > "$WORK/fixture.yaml"
+  documents_of Namespace < "$WORK/fixture.yaml" | k create -f - >/dev/null
+  # kausa sends one message a second from a queue of 16 (src/notify.rs): onsets at half that
+  # rate, in batches under 16, leave no detected message dropped, the summary's precondition.
+  echo "$phase: creating the 500 failing Deployments, 5 every 10 seconds"
+  create_paced "$WORK/fixture.yaml" 5 10
   wait_incidents "$PREFIX-$phase-failing-" 500 2400 ||
     fail "$phase: fewer than 500 Incidents after 40 minutes"
   sleep 30
