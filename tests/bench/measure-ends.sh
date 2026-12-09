@@ -456,7 +456,7 @@ bar1() {
   ends_install_with "$PREVIOUS" --set incidents.reportEnd=false
   # The fake endpoint answers its first hook 503: taken here, so that both phases see only 200.
   curl -fsS -o /dev/null -X POST --data '{}' "http://127.0.0.1:$PORT$HOOK_PATH" 2>/dev/null ||
-    [ "$(wc -l < "$WORK/hooks.jsonl")" = 1 ] || fail "the fake endpoint took no first hook"
+    [ "$(wc -l < "$WORK/hooks.jsonl")" -eq 1 ] || fail "the fake endpoint took no first hook"
   bar1_scenario previous remediate
   install_kausa "$IMAGE" "${ENDS_VALUES[@]}" --set incidents.reportEnd=false
   bar1_scenario current remediate
