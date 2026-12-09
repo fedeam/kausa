@@ -114,12 +114,14 @@ for a node label no node has: 1,024 `D005` incidents with distinct fingerprints.
 kausa's counters once a second while they drain, for at most 40 minutes. 30 to 60 minutes in all;
 `--owners` and `--pods` change the counts.
 
-Two options added on 2026-12-09 for [0029's](../adr/0029-incident-end-report.md) bar 3, which
+Three options added on 2026-12-09 for [0029's](../adr/0029-incident-end-report.md) bar 3, which
 `measure-ends.sh bar3` passes: `--longest` gives the failing Deployments, their namespaces and
 their containers the longest names that still yield Pods (`thousands-of-pods.py --longest`:
-namespaces of 63 bytes, Deployments of 242, containers of 63), and `--set K=V`, repeatable, adds
-a chart value to kausa's install after the mode's own, in `bar4`, `bar5` and `bar8`. `run.txt`
-records each value and `longest names: yes`.
+namespaces of 63 bytes, Deployments of 242, containers of 63); `--notify` turns notifications on
+in `bar4`, in the `json` format, to the fake endpoint, as `bar8` has them, since the chart refuses
+`incidents.reportRemediations` without them; and `--set K=V`, repeatable, adds a chart value to
+kausa's install after the mode's own, in `bar4`, `bar5` and `bar8`. `run.txt` records each value,
+`longest names: yes` and `notifications: json, to the fake endpoint`.
 
 `summary.txt` holds, from `incidents_summary.py bar4`:
 

@@ -385,14 +385,16 @@ summarize() {
 bar3() {
   local status=0 inner
   remediation_crd
-  tests/bench/measure-incidents.sh bar4 --image "$IMAGE" --longest \
+  tests/bench/measure-incidents.sh bar4 --image "$IMAGE" --longest --notify \
     --set incidents.reportRemediations=true --set incidents.reportEnd=true \
     2>&1 | tee "$RUN/incidents-bar4.txt" || status=$?
   echo "measure-incidents.sh bar4 exit: $status" | tee -a "$RUN/incidents-bar4.txt"
   inner=$(sed -n 's/^output: //p' "$RUN/incidents-bar4.txt" | head -n 1)
   [ -n "$inner" ] && [ -d "$inner" ] || fail "measure-incidents.sh bar4 named no run directory"
   echo "$inner" > "$RUN/incidents-run.txt"
-  summarize bar3 "$inner"
+  # The inner run's failure is this one's too, after the summary has read what it left.
+  summarize bar3 "$inner" || return
+  return "$status"
 }
 
 # Bar 1's scenario in phase $1 (previous, current or count): Deployments alone and shared in

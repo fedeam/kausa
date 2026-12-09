@@ -121,9 +121,11 @@ tests/bench/measure-ends.sh bar3 --image kausa:bench
 ```
 
 It runs [`measure-incidents.sh bar4`](measure-incidents.md) (about 10,000 parked Pods, then
-1,024 failing Deployments) with `--longest` and `--set incidents.reportRemediations=true --set
+1,024 failing Deployments) with `--longest`, `--notify` (the chart refuses the remediation report
+without notifications) and `--set incidents.reportRemediations=true --set
 incidents.reportEnd=true`, in that script's own run directory, which `incidents-run.txt` names;
-its output is in `incidents-bar4.txt`. The summary reads that directory: the clause holds when
+its output is in `incidents-bar4.txt`, and a failure of that script fails this one, after the
+summary. The summary reads that directory: the clause holds when
 the derived queue reached its 1,024 entries at the longest names and the memory added, the
 `after` high-water mark less the `before` RSS, stayed within 2,048 KiB. That figure is an upper
 bound that also holds the burst's watches, Events and Incidents, so a figure above the bar is
