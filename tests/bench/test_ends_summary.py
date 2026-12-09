@@ -495,8 +495,18 @@ class Bar4(unittest.TestCase):
         self.assertEqual(self.verdicts(self.run_dir(400, 440)), (0, "PASS", "PASS"))
 
     def test_a_share_within_the_noise_is_not_shown(self):
-        self.assertEqual(self.verdicts(self.run_dir(400, 450, spread=60)),
+        self.assertEqual(self.verdicts(self.run_dir(300, 350, spread=40)),
                          (0, "PASS", "NOT SHOWN"))
+
+    def test_the_share_s_margin_is_four_times_the_spread(self):
+        # 40 KiB, ±32: within 64 by twice the spread, not by four times.
+        self.assertEqual(self.verdicts(self.run_dir(300, 340, spread=8)),
+                         (0, "PASS", "NOT SHOWN"))
+
+    def test_the_table_s_margin_is_twice_the_spread(self):
+        # 500 KiB, ±20: within 512 by the spread, not by twice it.
+        self.assertEqual(self.verdicts(self.run_dir(495, 500, spread=10)),
+                         (0, "NOT SHOWN", "PASS"))
 
     def test_a_share_beyond_the_noise_fails(self):
         self.assertEqual(self.verdicts(self.run_dir(300, 500, spread=4)),

@@ -152,18 +152,18 @@ listing them, then, twice, first with `incidents.reportEnd=false`, then after `h
 it on, which restarts kausa: one minute idle, three readings of the memory 10 seconds apart, the
 Deployments, their Incidents, one `rollout-undo` Remediation each, one minute, three readings
 again; then the Deployments, Remediations and Incidents go and the namespaces stay. Each phase's
-table is the median of the full readings less the median of the idle ones, `±` the largest spread
-of three readings. The names are the longest a Deployment's Pods allow; the Incidents' apiVersion
+table is the median of the full readings less the median of the idle ones, `±` twice the largest
+spread of three readings, since each median is off by at most that spread. The names are the longest a Deployment's Pods allow; the Incidents' apiVersion
 and kind stay `apps/v1` and `Deployment`, shorter than the unit test's longest values.
 
 The preconditions: `--checks` Remediations reported (`kausa_remediation_notifications_total`
 with `outcome="sent"`), none ignored but as a duplicate, no `incident outcome` line (each check
 still pending) and 100 listed namespaces; otherwise both clauses are `NOT SHOWN`. The table
-clause holds when the `on` phase's table and its spread are within 512 KiB; above, it is
+clause holds when the `on` phase's table and its margin are within 512 KiB; above, it is
 `NOT SHOWN`, since the figure holds the Pods, Deployments, Events and messages too. The share,
-`on` less `off`, holds within 64 KiB less twice the spread, fails beyond 64 KiB plus twice the
-spread, and is `NOT SHOWN` between: an RSS spread of about 100 KiB, as 0028's runs saw, leaves it
-`NOT SHOWN`. The unit tests in `src/incident_resource/table.rs` and `src/outcome.rs` pin the
+`on` less `off`, a difference of two such differences, holds within 64 KiB less four times the
+spread, fails beyond 64 KiB plus four times the spread, and is `NOT SHOWN` between: an RSS spread
+of about 100 KiB, as 0028's runs saw, leaves it `NOT SHOWN`. The unit tests in `src/incident_resource/table.rs` and `src/outcome.rs` pin the
 bytes. About 1.5 hours.
 
 ## Bar 5: the tick

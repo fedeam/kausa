@@ -658,6 +658,8 @@ def bar4(args):
         noise = max(noise, idle[1], full[1])
         record(f"{phase}: the table added {added[phase]} KiB (medians of the full and the idle "
                f"readings), the readings' spread at most {noise} KiB")
+    # A median is off by at most the readings' spread, so a difference of two medians by twice
+    # that, and the share, a difference of two such differences, by four times.
     if args.namespaces < 100:
         UNMET.append("namespaces")
         record(f"UNMET: {args.namespaces} listed namespaces, not 100")
@@ -665,24 +667,24 @@ def bar4(args):
         not_shown(f"0028's table at {n} entries", "a phase has no memory readings")
         return
     table = (f"0028's table at {n} entries, each at the longest values with a pending "
-             f"rollout-undo check, takes at most 0.5 MiB: {added['on']} KiB, ±{noise}, "
+             f"rollout-undo check, takes at most 0.5 MiB: {added['on']} KiB, ±{2 * noise}, "
              f"against {TABLE_KIB}")
     if UNMET:
         not_shown(table, "a precondition is unmet")
-    elif added["on"] + noise <= TABLE_KIB:
+    elif added["on"] + 2 * noise <= TABLE_KIB:
         clause(True, table)
     else:
         not_shown(table, "the upper bound, which holds the Incidents' Pods, Deployments, Events "
                          "and messages too, is above the bar, which it cannot fail")
     share = added["on"] - added["off"]
     text = (f"this ADR's share, by difference with reportEnd off, at most 64 KiB, with the drop "
-            f"times at {args.namespaces} listed namespaces: {share} KiB, ±{2 * noise}, against "
+            f"times at {args.namespaces} listed namespaces: {share} KiB, ±{4 * noise}, against "
             f"{SHARE_KIB}")
     if UNMET:
         not_shown(text, "a precondition is unmet")
-    elif share + 2 * noise <= SHARE_KIB:
+    elif share + 4 * noise <= SHARE_KIB:
         clause(True, text)
-    elif share - 2 * noise > SHARE_KIB:
+    elif share - 4 * noise > SHARE_KIB:
         clause(False, text)
     else:
         not_shown(text, "the readings' spread does not resolve it")
