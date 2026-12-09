@@ -947,8 +947,9 @@ def bar7(args):
            f"{result('evicted')[0]})")
     job = [e for e in closed if name_of(e) == "failed-job"]
     clause(not job, f"D008 gives no closed ({len(job)})")
-    # D011 is about the ReplicaSet, named after its Deployment and a hash.
-    refused = [e for e in closed if name_of(e).startswith("refused-")]
+    # D011's Event is on the ReplicaSet, and its incident on the owner the ReplicaSet resolves to:
+    # the Deployment `refused`, whose name the closed message carries.
+    refused = [e for e in closed if name_of(e) == "refused"]
     clause(len(refused) == 1 and (refused[0].get("closed") or {}).get("basis") == "event",
            f"D011 on a ReplicaSet whose Event stops gives basis: event "
            f"({[(e.get('closed') or {}).get('basis') for e in refused]})")
