@@ -143,11 +143,29 @@ def bar4(run, owners, prefix):
             print("drain_s (audit): not read, no audit log")
         print(f"drain_s (counters): {drain_by_counters(run, first)}")
         print(f"queue length, derived, max: {queue_max(run)}")
+    print(f"memory added, after hwm less before rss: {memory_added(run)}")
     for name in ("kausa_watch_errors_total", "kausa_watch_relists_total"):
         moved = delta(name)
         print(f"{name}: {'unchanged' if moved == 0 else f'MOVED by {moved}'}")
     moved = delta("kausa_watch_restarts_total")
     print(f"kausa_watch_restarts_total: {'unchanged' if moved == 0 else f'MOVED by {moved}'}")
+
+
+def memory_added(run):
+    """The after line's VmHWM less the before line's VmRSS in memory.txt, in KiB: an upper bound
+    of what the burst, the fact queue at its longest among it, added."""
+    lines = {}
+    try:
+        with open(f"{run}/memory.txt", encoding="utf-8") as source:
+            for line in source:
+                label, *fields = line.split()
+                lines[label] = dict(f.split("=", 1) for f in fields if "=" in f)
+    except FileNotFoundError:
+        return "not read, no memory.txt"
+    try:
+        return f"{int(lines['after']['hwm_kib']) - int(lines['before']['rss_kib'])} KiB"
+    except (KeyError, ValueError):
+        return "not read"
 
 
 def scrapes(run):

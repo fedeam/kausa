@@ -257,6 +257,116 @@ class Bar5(unittest.TestCase):
         self.assertEqual(status, 1, lines)
 
 
+def write(path, text):
+    with open(path, "w", encoding="utf-8") as sink:
+        sink.write(text)
+
+
+class Bar3(unittest.TestCase):
+    """measure-incidents.sh bar4's run directory, as bar3 reads it."""
+
+    def run_dir(self, queue, after_hwm=150000, values=("reportRemediations", "reportEnd"),
+                longest=True):
+        run = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
+        told = [f"chart value: incidents.{v}=true" for v in values]
+        write(os.path.join(run, "run.txt"),
+              "\n".join(told + (["longest names: yes"] if longest else [])) + "\n")
+        write(os.path.join(run, "summary.txt"), f"queue length, derived, max: {queue}\n")
+        write(os.path.join(run, "memory.txt"), "before rss_kib=100000 hwm_kib=100500\n"
+              f"after rss_kib=120000 hwm_kib={after_hwm}\n")
+        return run
+
+    def verdict(self, lines):
+        found = [line for line in lines if "a full fact queue" in line]
+        self.assertEqual(len(found), 1, lines)
+        return found[0].split(": ", 1)[0]
+
+    def test_a_queue_never_full_is_not_shown(self):
+        code, lines = summarize("bar3", self.run_dir(12))
+        self.assertEqual((code, self.verdict(lines)), (0, "NOT SHOWN"))
+        self.assertIn("RECORD: added, the high-water mark after the drain less the RSS before: "
+                      "50000 KiB, an upper bound that holds the burst's watches, Events and "
+                      "Incidents too", lines)
+
+    def test_a_full_queue_within_the_bound_passes(self):
+        code, lines = summarize("bar3", self.run_dir(1024, after_hwm=101000))
+        self.assertEqual((code, self.verdict(lines)), (0, "PASS"))
+
+    def test_a_full_queue_above_the_bound_is_not_shown_since_it_is_an_upper_bound(self):
+        code, lines = summarize("bar3", self.run_dir(1024))
+        self.assertEqual((code, self.verdict(lines)), (0, "NOT SHOWN"))
+
+    def test_switches_off_leave_it_not_shown(self):
+        code, lines = summarize("bar3", self.run_dir(1024, after_hwm=101000,
+                                                     values=("reportEnd",)))
+        self.assertEqual((code, self.verdict(lines)), (0, "NOT SHOWN"))
+
+    def test_short_names_leave_it_not_shown(self):
+        code, lines = summarize("bar3", self.run_dir(1024, after_hwm=101000, longest=False))
+        self.assertEqual((code, self.verdict(lines)), (0, "NOT SHOWN"))
+
+
+class Bar4(unittest.TestCase):
+    """measure-ends.sh bar4's run directory."""
+
+    def run_dir(self, off, on, spread=0, sent=500, ignored=0, duplicates=0, ended=0):
+        run = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
+        rows = []
+        for phase, added in (("off", off), ("on", on)):
+            for i, step in enumerate((0, spread, 0), 1):
+                rows.append(f"{phase}-idle-{i} rss_kib={50000 + step} hwm_kib=60000")
+                rows.append(f"{phase}-full-{i} rss_kib={50000 + added + step} hwm_kib=90000")
+            write(os.path.join(run, f"metrics-{phase}-before.txt"),
+                  'kausa_remediation_notifications_total{outcome="sent"} 0\n')
+            write(os.path.join(run, f"metrics-{phase}-after.txt"),
+                  f'kausa_remediation_notifications_total{{outcome="sent"}} {sent}\n'
+                  f'kausa_remediations_ignored_total{{reason="duplicate"}} {duplicates}\n'
+                  f'kausa_remediations_ignored_total{{reason="invalid"}} {ignored}\n')
+            write_lines(os.path.join(run, f"kausa-{phase}.log"),
+                        [outcome("fail-0000", "fixed", T0)] * ended)
+        write(os.path.join(run, "memory.txt"), "\n".join(rows) + "\n")
+        return run
+
+    def verdicts(self, run, namespaces="100"):
+        code, lines = summarize("bar4", run, "500", namespaces)
+        table = [line for line in lines if "0028's table at 500" in line]
+        share = [line for line in lines if "this ADR's share" in line]
+        self.assertEqual((len(table), len(share)), (1, 1), lines)
+        return code, table[0].split(": ", 1)[0], share[0].split(": ", 1)[0]
+
+    def test_a_table_and_a_share_within_the_bars_pass(self):
+        self.assertEqual(self.verdicts(self.run_dir(400, 440)), (0, "PASS", "PASS"))
+
+    def test_a_share_within_the_noise_is_not_shown(self):
+        self.assertEqual(self.verdicts(self.run_dir(400, 450, spread=60)),
+                         (0, "PASS", "NOT SHOWN"))
+
+    def test_a_share_beyond_the_noise_fails(self):
+        self.assertEqual(self.verdicts(self.run_dir(300, 500, spread=4)),
+                         (1, "PASS", "FAIL"))
+
+    def test_a_table_above_its_bar_is_not_shown_since_it_is_an_upper_bound(self):
+        self.assertEqual(self.verdicts(self.run_dir(600, 640)), (0, "NOT SHOWN", "PASS"))
+
+    def test_duplicates_from_a_relist_do_not_unmeet_it(self):
+        self.assertEqual(self.verdicts(self.run_dir(400, 440, duplicates=500)),
+                         (0, "PASS", "PASS"))
+
+    def test_an_ignored_remediation_leaves_both_not_shown(self):
+        self.assertEqual(self.verdicts(self.run_dir(400, 440, ignored=1)),
+                         (0, "NOT SHOWN", "NOT SHOWN"))
+
+    def test_an_ended_check_leaves_both_not_shown(self):
+        self.assertEqual(self.verdicts(self.run_dir(400, 440, ended=1)),
+                         (0, "NOT SHOWN", "NOT SHOWN"))
+
+    def test_too_few_namespaces_leave_both_not_shown(self):
+        self.assertEqual(self.verdicts(self.run_dir(400, 440), namespaces="99"),
+                         (0, "NOT SHOWN", "NOT SHOWN"))
+
+
 class Creates(unittest.TestCase):
     """`creates`: the creates of Remediations from the API server's audit log."""
 

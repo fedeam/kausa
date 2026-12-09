@@ -114,6 +114,13 @@ for a node label no node has: 1,024 `D005` incidents with distinct fingerprints.
 kausa's counters once a second while they drain, for at most 40 minutes. 30 to 60 minutes in all;
 `--owners` and `--pods` change the counts.
 
+Two options added on 2026-12-09 for [0029's](../adr/0029-incident-end-report.md) bar 3, which
+`measure-ends.sh bar3` passes: `--longest` gives the failing Deployments, their namespaces and
+their containers the longest names that still yield Pods (`thousands-of-pods.py --longest`:
+namespaces of 63 bytes, Deployments of 242, containers of 63), and `--set K=V`, repeatable, adds
+a chart value to kausa's install after the mode's own, in `bar4`, `bar5` and `bar8`. `run.txt`
+records each value and `longest names: yes`.
+
 `summary.txt` holds, from `incidents_summary.py bar4`:
 
 - `incident lines`, `detected events written`, `event write errors`, `facts dropped`, and the
@@ -130,6 +137,8 @@ kausa's counters once a second while they drain, for at most 40 minutes. 30 to 6
   Events written reached their final count; both against the 7.9 to 21.5 seconds of Events alone.
 - `queue length, derived, max`: incidents logged less facts handled (Events written, writes
   failed, facts dropped) at each scrape. No gauge of the queue exists; this is a derivation.
+- `memory added, after hwm less before rss`: `memory.txt`'s `after` high-water mark less its
+  `before` RSS, in KiB.
 - `kausa_watch_errors_total`, `kausa_watch_relists_total` and `kausa_watch_restarts_total`:
   `unchanged`, or `MOVED by N`, which fails the bar. kurita's watch errors, relists and restarts,
   the bar's other half, are read from kurita's own metrics during the same run.

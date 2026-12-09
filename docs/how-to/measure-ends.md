@@ -41,14 +41,16 @@ report](measure-incidents.md) ("What every script shares"), with these differenc
 - **The output.** Every mode ends with `tests/bench/ends_summary.py`, which prints one
   `PASS:` or `FAIL:` line per clause of the bar, worded as the bar is, and `RECORD:` lines for the
   figures the bar asks to record; `summary.txt` keeps them, and the script's status is 1 when a
-  clause failed. Hooks are saved without their `authorization` header.
+  clause failed. A clause the run cannot resolve, such as a bound below the readings' noise,
+  prints `NOT SHOWN:` with the reason, and neither passes nor fails. Hooks are saved without
+  their `authorization` header.
 
 Options: `--image` (kausa's image, every mode but `bar5-held`), `--tools-image` (an image with
 `sh`, `sleep`, `tail` and `dd`, required by `bar7`, `bar8`, `bar9`, `bar10` and `bar12`; both
 loaded into the cluster), `--binary` (`bar5-held`, default `target/release/kausa`), `--pods`
-(10000), `--checks` (500, at most 500), `--window` (20, from 20 to 360 minutes), `--holds`
-(`"2 3 4 6"`) and `--peak-bytes` (1500000). A repeated mode, an unknown argument or a value out of
-range exits 2 before anything is created.
+(10000), `--checks` (`bar4` and `bar5`, 500, at most 500), `--window` (20, from 20 to 360
+minutes), `--holds` (`"2 3 4 6"`) and `--peak-bytes` (1500000). A repeated mode, an unknown
+argument or a value out of range exits 2 before anything is created.
 
 ## Prepare a kind cluster
 
@@ -66,7 +68,7 @@ one), pinned by digest; the script pulls nothing. `bar5-held`, `bar5-peak` and `
 Job name `registry.k8s.io/pause:3.10` for Pods that no node is ever chosen for, so it is never
 pulled.
 
-## Bars 1 to 4 and 11
+## Bars 1, 2 and 11
 
 The script has no mode for these; each is covered elsewhere, or not yet:
 
@@ -79,11 +81,50 @@ The script has no mode for these; each is covered elsewhere, or not yet:
   `incidents.reportRemediations` on, upgrades with `incidents.reportEnd` on too, checks that kausa
   runs with `--report-end` and `--outcome-window-minutes 60`, and runs the same rows again: the
   roles and the `can-i` matrix stay the remediation report's. Then it turns `reportEnd` off.
-- **Bar 3, a full fact queue with the switches on:** `measure-incidents.sh bar4`'s
-  `memory.txt`, which takes no chart values: the run with the switches on needs a way to pass
-  them. A follow-up.
-- **Bar 4, the table at 500 entries with pending checks:** no mode; a follow-up.
 - **Bar 11, the vocabulary test:** `cargo test --locked --all-features`, in CI.
+
+## Bar 3: a full fact queue with the switches on
+
+```sh
+tests/bench/measure-ends.sh bar3 --image kausa:bench
+```
+
+It runs [`measure-incidents.sh bar4`](measure-incidents.md) (about 10,000 parked Pods, then
+1,024 failing Deployments) with `--longest` and `--set incidents.reportRemediations=true --set
+incidents.reportEnd=true`, in that script's own run directory, which `incidents-run.txt` names;
+its output is in `incidents-bar4.txt`. The summary reads that directory: the clause holds when
+the derived queue reached its 1,024 entries at the longest names and the memory added, the
+`after` high-water mark less the `before` RSS, stayed within 2,048 KiB. That figure is an upper
+bound that also holds the burst's watches, Events and Incidents, so a figure above the bar is
+`NOT SHOWN`, not `FAIL`; so is a queue that never filled, as in 0028's run, where the queue
+peaked at 12, since the upstream paces the failures it reports. The unit test in `src/report.rs`
+pins the queue's bytes. 30 to 60 minutes.
+
+## Bar 4: the table at 500 entries with pending checks
+
+```sh
+tests/bench/measure-ends.sh bar4 --image kausa:bench
+```
+
+It creates 100 namespaces of the longest names with 5 failing Deployments each (`--checks`
+divided by 5, rounded up), installs kausa with the end report off and `rbac.scope=namespaced`
+listing them, then, twice, first with `incidents.reportEnd=false`, then after `helm upgrade` with
+it on, which restarts kausa: one minute idle, three readings of the memory 10 seconds apart, the
+Deployments, their Incidents, one `rollout-undo` Remediation each, one minute, three readings
+again; then the Deployments, Remediations and Incidents go and the namespaces stay. Each phase's
+table is the median of the full readings less the median of the idle ones, `±` the largest spread
+of three readings. The names are the longest a Deployment's Pods allow; the Incidents' apiVersion
+and kind stay `apps/v1` and `Deployment`, shorter than the unit test's longest values.
+
+The preconditions: `--checks` Remediations reported (`kausa_remediation_notifications_total`
+with `outcome="sent"`), none ignored but as a duplicate, no `incident outcome` line (each check
+still pending) and 100 listed namespaces; otherwise both clauses are `NOT SHOWN`. The table
+clause holds when the `on` phase's table and its spread are within 512 KiB; above, it is
+`NOT SHOWN`, since the figure holds the Pods, Deployments, Events and messages too. The share,
+`on` less `off`, holds within 64 KiB less twice the spread, fails beyond 64 KiB plus twice the
+spread, and is `NOT SHOWN` between: an RSS spread of about 100 KiB, as 0028's runs saw, leaves it
+`NOT SHOWN`. The unit tests in `src/incident_resource/table.rs` and `src/outcome.rs` pin the
+bytes. About 1.5 hours.
 
 ## Bar 5: the tick
 

@@ -1,8 +1,8 @@
 #!/bin/bash
-# ADR 0029's bars 5 to 10 and 12 (docs/adr/0029-incident-end-report.md, "Conditions of
+# ADR 0029's bars 3 to 10 and 12 (docs/adr/0029-incident-end-report.md, "Conditions of
 # acceptance"), measured in a kind cluster: docs/how-to/measure-ends.md says what each mode needs,
-# creates and prints, and which scripts cover bars 1 to 3. Every mode ends with one PASS or FAIL
-# line per clause of its bar, worded as the bar is, from tests/bench/ends_summary.py.
+# creates and prints, and which scripts cover bars 1, 2 and 11. Every mode ends with one PASS or
+# FAIL line per clause of its bar, worded as the bar is, from tests/bench/ends_summary.py.
 set -euo pipefail
 
 usage() {
@@ -12,6 +12,11 @@ Usage: KAUSA_BENCH_CONTEXT=<context> measure-ends.sh <mode> [--image <repository
        measure-ends.sh kind-config
 
 Modes:
+  bar3        measure-incidents.sh bar4 with the switches on and the longest names: the fact
+              queue's length, derived, and the memory the burst added
+  bar4        the table at --checks Incidents, each with a pending rollout-undo check, at the
+              longest names in one listed namespace per 5 of them, with reportEnd off and then
+              on in one install: the memory each phase's table added, and the difference
   bar5        about 10,000 parked Pods and 500 failing Deployments, 500 rollout-undo
               Remediations created at once, kausa stopped once for 15 seconds: the ticks their
               acceptances spread over (from their creates in the audit log), the tick gauges,
@@ -41,7 +46,8 @@ Options:
                    bar9, bar10, bar12)
   --binary PATH    bar5-held: kausa's release binary (default target/release/kausa)
   --pods N         bar5: parked Pods, rounded up to 60 a step (default 10000)
-  --checks N       bar5: failing Deployments and Remediations, at most 500 (default 500)
+  --checks N       bar4, bar5: failing Deployments and Remediations, at most 500
+                   (default 500)
   --window M       the outcome window in minutes, 20 to 360 (default 20)
   --holds "S ..."  bar5-held: the seconds each run holds the gets, 1 to 60 (default "2 3 4 6")
   --peak-bytes N   bar5-peak: the metadata bytes each ReplicaSet is padded to (default 1500000)
@@ -73,7 +79,8 @@ while [ $# -gt 0 ]; do
     --window) number "$1" "${2:-}"; WINDOW=$2; shift ;;
     --holds) HOLDS=${2:-}; shift ;;
     --peak-bytes) number "$1" "${2:-}"; PEAK_BYTES=$2; shift ;;
-    bar5 | bar5-held | bar5-peak | bar6 | bar7 | bar8 | bar9 | bar10 | bar12 | kind-config)
+    bar3 | bar4 | bar5 | bar5-held | bar5-peak | bar6 | bar7 | bar8 | bar9 | bar10 | bar12 \
+      | kind-config)
       [ -z "$MODE" ] || { usage >&2; exit 2; }
       MODE=$1
       ;;
@@ -342,6 +349,82 @@ summarize() {
   local status=0
   $SUMMARY "$@" | tee "$RUN/summary.txt" || status=$?
   return "$status"
+}
+
+# Bar 3: measure-incidents.sh bar4 (1,024 failing Deployments among about 10,000 parked Pods)
+# with the remediation report and the end report on and the longest names, in a run directory of
+# its own, which RUN/incidents-run.txt names; this script's summary reads it.
+bar3() {
+  local status=0 inner
+  remediation_crd
+  tests/bench/measure-incidents.sh bar4 --image "$IMAGE" --longest \
+    --set incidents.reportRemediations=true --set incidents.reportEnd=true \
+    2>&1 | tee "$RUN/incidents-bar4.txt" || status=$?
+  echo "measure-incidents.sh bar4 exit: $status" | tee -a "$RUN/incidents-bar4.txt"
+  inner=$(sed -n 's/^output: //p' "$RUN/incidents-bar4.txt" | head -n 1)
+  [ -n "$inner" ] && [ -d "$inner" ] || fail "measure-incidents.sh bar4 named no run directory"
+  echo "$inner" > "$RUN/incidents-run.txt"
+  summarize bar3 "$inner"
+}
+
+# The documents of kind $1 in the YAML stream on stdin, which thousands-of-pods.py writes.
+documents_of() {
+  python3 -I -c '
+import sys
+docs = sys.stdin.read().split("---\n")
+print("---\n".join(d for d in docs if ("\nkind: " + sys.argv[1] + "\n") in "\n" + d))
+' "$1"
+}
+
+# Three readings of kausa's memory 10 seconds apart, labelled $1-1 to $1-3.
+memory_thrice() {
+  local i
+  for i in 1 2 3; do
+    record_memory "$1-$i" "$RUN/memory.txt"
+    [ "$i" = 3 ] || sleep 10
+  done
+}
+
+# One phase of bar4, reportEnd $1: the Deployments of WORK/fixture.yaml, their Incidents, one
+# rollout-undo Remediation each, the memory before and with them; then the Deployments, the
+# Remediations and the Incidents go, and the namespaces stay listed.
+bar4_phase() {
+  local phase=$1 ns
+  sleep 60
+  kausa_metrics > "$RUN/metrics-$phase-before.txt"
+  memory_thrice "$phase-idle"
+  documents_of Deployment < "$WORK/fixture.yaml" | k create -f - >/dev/null
+  wait_incidents "$PREFIX-failing-" "$CHECKS" 2400 ||
+    fail "$phase: fewer than $CHECKS Incidents after 40 minutes"
+  echo "$phase: creating $CHECKS rollout-undo Remediations at once"
+  remediate "$PREFIX-failing-" rollout-undo
+  sleep 60
+  memory_thrice "$phase-full"
+  kausa_metrics > "$RUN/metrics-$phase-after.txt"
+  save_log "" "$RUN/kausa-$phase.log"
+  for ns in $(tr ',' ' ' < "$WORK/listed.txt"); do
+    k -n "$ns" delete deploy --all --wait=true --timeout=300s >/dev/null
+    k -n "$ns" delete "$REMEDIATIONS,$INCIDENTS" --all --wait=true --timeout=300s >/dev/null
+  done
+}
+
+bar4() {
+  local namespaces=$(((CHECKS + 4) / 5))
+  python3 tests/bench/thousands-of-pods.py --prefix "$PREFIX" --failing "$CHECKS" --longest \
+    --per-namespace 5 > "$WORK/fixture.yaml"
+  documents_of Namespace < "$WORK/fixture.yaml" | k create -f - >/dev/null
+  k get namespaces -o name | sed -n "s|^namespace/\($PREFIX-failing-.*\)|\1|p" |
+    paste -sd, - > "$WORK/listed.txt"
+  echo "$namespaces listed namespaces of the longest names, $CHECKS Deployments"
+  ends_install --set incidents.reportEnd=false --set rbac.scope=namespaced \
+    --set "rbac.namespaces={$(cat "$WORK/listed.txt")}"
+  bar4_phase off
+  h upgrade "$RELEASE" charts/kausa -n "$NAMESPACE" --reuse-values \
+    --set incidents.reportEnd=true >/dev/null
+  k -n "$NAMESPACE" rollout status deploy/kausa --timeout 180s >/dev/null
+  wait_ready
+  bar4_phase on
+  summarize bar4 "$RUN" "$CHECKS" "$namespaces"
 }
 
 bar5() {
@@ -784,6 +867,8 @@ EOF
 }
 
 case $MODE in
+  bar3) bar3 ;;
+  bar4) bar4 ;;
   bar5) bar5 ;;
   bar5-held) bar5_held ;;
   bar5-peak) bar5_peak ;;

@@ -45,10 +45,21 @@ Four more, added on 2026-11-28 for the measurements of ADR 0028
   which the Deployment controller copies to each one's ReplicaSet: the owner lookup's metadata
   get of such a ReplicaSet returns it.
 
+Two more, added on 2026-12-09 for ADR 0029's bars 3 and 4 (docs/how-to/measure-ends.md):
+
+- --longest, with --failing, gives each namespace, Deployment and container the longest name
+  that still yields Pods: a namespace and a container name are DNS labels of 63 bytes; a
+  Deployment's name is 242 bytes, since its ReplicaSet's name adds a dash and a hash of up to 10
+  characters and must stay within 253 (a reading of the Deployment controller, not tested
+  beyond a run). The selector label keeps the short name, since a label value is at most 63.
+- --per-namespace K, with --failing, puts K Deployments in each failing-NN namespace instead of
+  128: 500 Deployments at 5 a namespace fill 100 namespaces.
+
 Usage: python3 thousands-of-pods.py [--prefix P] [--probes] [--unschedulable | --parked]
        [namespaces] [deployments per namespace] [replicas]
        python3 thousands-of-pods.py [--prefix P] --forged N
-       python3 thousands-of-pods.py [--prefix P] --failing N [--padded M]
+       python3 thousands-of-pods.py [--prefix P] --failing N [--padded M] [--longest]
+       [--per-namespace K]
 """
 import sys
 
@@ -73,6 +84,12 @@ def option(name, digits=True):
 forged = option("--forged")
 failing = option("--failing")
 padded = option("--padded")
+per_namespace = option("--per-namespace")
+if per_namespace is not None and not 1 <= per_namespace <= 128:
+    sys.exit("--per-namespace takes 1 to 128")
+longest = "--longest" in argv
+if longest:
+    argv.remove("--longest")
 ns_prefix = option("--prefix", digits=False)
 if ns_prefix is not None and not ns_prefix.replace("-", "").isalnum():
     sys.exit("--prefix takes letters, digits and dashes")
@@ -87,6 +104,8 @@ if failing is not None and (flags or positional):
     sys.exit("--failing takes no other option or argument but --padded and --prefix")
 if padded is not None and failing is None:
     sys.exit("--padded needs --failing")
+if (longest or per_namespace is not None) and failing is None:
+    sys.exit("--longest and --per-namespace need --failing")
 if {"--unschedulable", "--parked"} <= flags:
     sys.exit("--unschedulable and --parked exclude each other")
 args = positional + ["20", "50", "3"][len(positional) :]
@@ -117,8 +136,8 @@ def probe(kind):
     return f"{kind}Probe: {{httpGet: {{path: {path(kind)}, port: 8080}}}}"
 
 
-def container():
-    fields = ["name: app", "image: registry.k8s.io/pause:3.10"]
+def container(name="app"):
+    fields = [f"name: {name}", "image: registry.k8s.io/pause:3.10"]
     if probes:
         fields += [
             "resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {cpu: 50m, memory: 32Mi}}",
@@ -177,11 +196,16 @@ spec:
 FAILING_PER_NAMESPACE = 128
 
 if failing is not None:
+    step = per_namespace or FAILING_PER_NAMESPACE
     for d in range(failing):
-        if d % FAILING_PER_NAMESPACE == 0:
-            n = d // FAILING_PER_NAMESPACE
+        if d % step == 0:
+            n = d // step
             ns = f"{namespace('failing')}-{n:02d}"
+            if longest:
+                ns = f"{ns}-".ljust(63, "l")
             print(f"---\napiVersion: v1\nkind: Namespace\nmetadata: {{name: {ns}}}")
+        name = f"fail-{d:04d}"
+        full = f"{name}-".ljust(242, "n") if longest else name
         annotations = ""
         if padded is not None and d < padded:
             annotations = f'\n  annotations: {{bench.example.com/padding: "{"x" * PADDING_BYTES}"}}'
@@ -189,16 +213,16 @@ if failing is not None:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: fail-{d:04d}
+  name: {full}
   namespace: {ns}{annotations}
 spec:
   replicas: 1
-  selector: {{matchLabels: {{app: fail-{d:04d}}}}}
+  selector: {{matchLabels: {{app: {name}}}}}
   template:
-    metadata: {{labels: {{app: fail-{d:04d}}}}}
+    metadata: {{labels: {{app: {name}}}}}
     spec:
       nodeSelector: {{bench.example.com/no-such-node: "true"}}
-      containers: [{container()}]""")
+      containers: [{container("app-".ljust(63, "c") if longest else "app")}]""")
     sys.exit(0)
 
 if unschedulable:

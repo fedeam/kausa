@@ -1,6 +1,7 @@
 """Writes the objects of measure-ends.sh (docs/how-to/measure-ends.md) and reads what it saved,
 printing one PASS or FAIL line per clause of ADR 0029's bars, worded as the bar is, and the
-figures the bar records. Standard library only. A summary exits 1 when any clause fails.
+figures the bar records. Standard library only. A summary exits 1 when any clause fails. A
+clause a run cannot resolve prints NOT SHOWN, with the reason, and neither passes nor fails.
 
   ends_summary.py remediations <namespace prefix> <action> <proposedAt> [--objects A,B]
         [--from-bytes N] < Incident List
@@ -18,6 +19,8 @@ figures the bar records. Standard library only. A summary exits 1 when any claus
       Prints one JSON line per Remediation created in a namespace that starts with the prefix
       from <since> on, as the API server's audit log has it: the namespace, the name and the
       time the create came.
+  ends_summary.py bar3 <measure-incidents.sh bar4's run directory>
+  ends_summary.py bar4 <run directory> <checks> <listed namespaces>
   ends_summary.py bar5 <run directory> <namespace prefix> <checks>
   ends_summary.py held <run directory> <hold seconds> <checks> <names per check>
   ends_summary.py deadline <run directory> <hold seconds> <checks> <names per check>
@@ -36,6 +39,13 @@ import json
 import os
 import re
 import sys
+
+# 0029's bars 3 and 4 in KiB: a full fact queue (0027's point 10), 0028's table at 500 entries,
+# and this ADR's share of it. And the fact queue's capacity (src/report.rs).
+QUEUE_KIB = 2048
+TABLE_KIB = 512
+SHARE_KIB = 64
+QUEUE_CAPACITY = 1024
 
 # 0029's bounds: the run loop's tick, the tolerance of bar 5, the read slot's spacing and cap,
 # the baseline deadline.
@@ -60,6 +70,11 @@ def clause(ok, text):
 
 def record(text):
     print("RECORD: " + text)
+
+
+def not_shown(text, why):
+    """A clause the run cannot resolve, as worded: neither held nor failed."""
+    print(f"NOT SHOWN: {text} ({why})")
 
 
 def parse_time(text):
@@ -368,6 +383,124 @@ def one_tick(run, checks):
         print("UNMET: " + text)
     else:
         print("PASS: " + text)
+
+
+def bar3(args):
+    """In measure-incidents.sh bar4's run directory: run.txt (its chart values and whether the
+    names were the longest), summary.txt (the queue's length, derived) and memory.txt."""
+    run = args.run
+    with open(os.path.join(run, "run.txt"), encoding="utf-8") as source:
+        told = source.read().splitlines()
+    switches = all(f"chart value: incidents.{s}=true" in told
+                   for s in ("reportRemediations", "reportEnd"))
+    longest = "longest names: yes" in told
+    queue = None
+    with open(os.path.join(run, "summary.txt"), encoding="utf-8") as source:
+        for line in source:
+            found = re.match(r"queue length, derived, max: (-?[0-9]+)$", line.strip())
+            if found:
+                queue = int(found.group(1))
+    found = memory(os.path.join(run, "memory.txt"))
+    added = None
+    if "before" in found and "after" in found:
+        added = found["after"][1] - found["before"][0]
+    for label, (rss, hwm) in found.items():
+        record(f"memory {label}: rss {rss} KiB, hwm {hwm} KiB")
+    record(f"the fact queue's length, derived, at most {queue} of {QUEUE_CAPACITY}")
+    record(f"added, the high-water mark after the drain less the RSS before: {added} KiB, an "
+           "upper bound that holds the burst's watches, Events and Incidents too")
+    if not switches:
+        UNMET.append("switches")
+        record("UNMET: the run's chart values do not turn on reportRemediations and reportEnd")
+    text = (f"a full fact queue at the longest names adds at most 2 MiB, measured with the "
+            f"switches on: {added} KiB against {QUEUE_KIB}")
+    why = []
+    if queue is None or queue < QUEUE_CAPACITY:
+        why.append(f"the queue's length peaked at {queue} of {QUEUE_CAPACITY}: never full")
+    if not longest:
+        why.append("the names were not the longest")
+    if added is None:
+        why.append("no memory reading")
+    elif added > QUEUE_KIB and not why:
+        why.append("the upper bound is above the bar, which it cannot fail")
+    if why or not switches:
+        not_shown(text, "; ".join(why) or "the switches were off")
+    else:
+        clause(True, text)
+
+
+def readings(found, label):
+    """The RSS readings of `label`-1, -2 and so on: (median, spread), or None."""
+    values = sorted(rss for name, (rss, _) in found.items()
+                    if re.fullmatch(re.escape(label) + r"-[0-9]+", name))
+    if not values:
+        return None
+    return values[len(values) // 2], values[-1] - values[0]
+
+
+def bar4(args):
+    """memory.txt ({off,on}-{idle,full}-N), metrics-{off,on}-{before,after}.txt and
+    kausa-{off,on}.log."""
+    run, n = args.run, args.checks
+    found = memory(os.path.join(run, "memory.txt"))
+    for label, (rss, hwm) in found.items():
+        record(f"memory {label}: rss {rss} KiB, hwm {hwm} KiB")
+    added, noise = {}, 0
+    for phase in ("off", "on"):
+        before = metrics(os.path.join(run, f"metrics-{phase}-before.txt"))
+        after = metrics(os.path.join(run, f"metrics-{phase}-after.txt"))
+
+        def delta(name, *labels):
+            return int(total(after, name, *labels) - total(before, name, *labels))
+
+        reported = delta("kausa_remediation_notifications_total", 'outcome="sent"')
+        # A relist evaluates every record again and counts those already reported as
+        # duplicates; any other reason means a Remediation was not taken.
+        ignored = (delta("kausa_remediations_ignored_total")
+                   - delta("kausa_remediations_ignored_total", 'reason="duplicate"'))
+        ended = len(logged(os.path.join(run, f"kausa-{phase}.log"), "incident outcome"))
+        record(f"{phase}: remediation messages {reported}, Remediations ignored {ignored}, "
+               f"outcomes logged {ended}")
+        if reported < n or ignored or ended:
+            UNMET.append(phase)
+            record(f"UNMET: {phase}: not {n} Remediations reported, each with its check pending")
+        idle, full = readings(found, f"{phase}-idle"), readings(found, f"{phase}-full")
+        if idle is None or full is None:
+            UNMET.append(phase)
+            record(f"UNMET: {phase}: no memory readings")
+            continue
+        added[phase] = full[0] - idle[0]
+        noise = max(noise, idle[1], full[1])
+        record(f"{phase}: the table added {added[phase]} KiB (medians of the full and the idle "
+               f"readings), the readings' spread at most {noise} KiB")
+    if args.namespaces < 100:
+        UNMET.append("namespaces")
+        record(f"UNMET: {args.namespaces} listed namespaces, not 100")
+    if "on" not in added or "off" not in added:
+        not_shown(f"0028's table at {n} entries", "a phase has no memory readings")
+        return
+    table = (f"0028's table at {n} entries, each at the longest values with a pending "
+             f"rollout-undo check, takes at most 0.5 MiB: {added['on']} KiB, ±{noise}, "
+             f"against {TABLE_KIB}")
+    if UNMET:
+        not_shown(table, "a precondition is unmet")
+    elif added["on"] + noise <= TABLE_KIB:
+        clause(True, table)
+    else:
+        not_shown(table, "the upper bound, which holds the Incidents' Pods, Deployments, Events "
+                         "and messages too, is above the bar, which it cannot fail")
+    share = added["on"] - added["off"]
+    text = (f"this ADR's share, by difference with reportEnd off, at most 64 KiB, with the drop "
+            f"times at {args.namespaces} listed namespaces: {share} KiB, ±{2 * noise}, against "
+            f"{SHARE_KIB}")
+    if UNMET:
+        not_shown(text, "a precondition is unmet")
+    elif share + 2 * noise <= SHARE_KIB:
+        clause(True, text)
+    elif share - 2 * noise > SHARE_KIB:
+        clause(False, text)
+    else:
+        not_shown(text, "the readings' spread does not resolve it")
 
 
 def bar5(args):
@@ -754,6 +887,14 @@ def main():
     p.add_argument("since")
     p.add_argument("prefix")
     p.set_defaults(func=creates)
+    p = sub.add_parser("bar3")
+    p.add_argument("run")
+    p.set_defaults(func=bar3)
+    p = sub.add_parser("bar4")
+    p.add_argument("run")
+    p.add_argument("checks", type=int)
+    p.add_argument("namespaces", type=int)
+    p.set_defaults(func=bar4)
     p = sub.add_parser("bar5")
     p.add_argument("run")
     p.add_argument("prefix")
