@@ -205,7 +205,8 @@ remediation_crd() {
   k wait --for condition=established --timeout=60s "crd/$REMEDIATIONS" >/dev/null
 }
 incident_crd() {
-  h template "$RELEASE" charts/kausa --kube-version "$SERVER_VERSION" \
+  # The chart renders nothing without rbac.scope; only the CRD is kept.
+  h template "$RELEASE" charts/kausa --kube-version "$SERVER_VERSION" --set rbac.scope=cluster \
     --set incidents.enabled=true --show-only templates/incident-crd.yaml |
     create_owned crd "$INCIDENTS"
   k wait --for condition=established --timeout=60s "crd/$INCIDENTS" >/dev/null
