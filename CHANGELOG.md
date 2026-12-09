@@ -149,6 +149,10 @@ the request to the model provider; the only change in that request is `D013`'s n
   the owner's UID in a controller reference kausa does not follow (a StatefulSet's, say) was
   counted, so the count was too high in the fact statement, the request to the model
   (`pods_total`), the `incident` log line, the `Detected` Event and the webhook.
+- A watch that was already open when its grant was revoked now drops its records and starts a new
+  watcher, as a refused list or watch start does. kube-runtime reports that refusal as a failed
+  watch stream, which kausa did not take for a `403`, so it kept the records it could no longer
+  see go away and counted no restart.
 
 ### Security
 

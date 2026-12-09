@@ -177,11 +177,13 @@ fn inside(watch: &WatchKey, namespace: &str) -> bool {
 }
 
 /// Whether a watch error is the API server refusing the list or the watch (`403`). The status
-/// code decides, not the reason (docs/adr/0013-namespaced-install-mode.md).
+/// code decides, not the reason (docs/adr/0013-namespaced-install-mode.md). A watch already open
+/// when its grant is revoked reports the refusal as `WatchFailed` (kube-runtime 4.2.1).
 fn forbidden(error: &watcher::Error) -> bool {
     match error {
         watcher::Error::InitialListFailed(kube::Error::Api(status))
         | watcher::Error::WatchStartFailed(kube::Error::Api(status))
+        | watcher::Error::WatchFailed(kube::Error::Api(status))
         | watcher::Error::WatchError(status) => status.code == 403,
         _ => false,
     }
@@ -2980,11 +2982,12 @@ mod tests {
         Box::new(Status::failure("an invented message", reason).with_code(code))
     }
 
-    /// The three shapes in which kube reports a refused list or watch.
+    /// The four shapes in which kube reports a refused list or watch.
     fn forbidden_errors() -> Vec<watcher::Error> {
         vec![
             watcher::Error::InitialListFailed(api_error(403)),
             watcher::Error::WatchStartFailed(api_error(403)),
+            watcher::Error::WatchFailed(api_error(403)),
             watcher::Error::WatchError(status(403, "Forbidden")),
         ]
     }
@@ -3777,6 +3780,7 @@ mod tests {
             // The code decides, not the reason (Status::is_forbidden would match this one).
             watcher::Error::WatchError(status(0, "Forbidden")),
             watcher::Error::WatchFailed(kube::Error::LinesCodecMaxLineLengthExceeded),
+            watcher::Error::WatchFailed(api_error(500)),
             watcher::Error::NoResourceVersion,
         ];
         for error in errors {
@@ -8494,7 +8498,7 @@ mod tests {
     fn a_refused_watch_counts_a_restart_beside_its_error() {
         // A case: its name, the error and the restarts it counts.
         type Case = (&'static str, fn() -> watcher::Error, u64);
-        let cases: [Case; 4] = [
+        let cases: [Case; 5] = [
             (
                 "list refused",
                 || watcher::Error::InitialListFailed(api_error(403)),
@@ -8511,6 +8515,11 @@ mod tests {
                 1,
             ),
             (
+                "open watch refused",
+                || watcher::Error::WatchFailed(api_error(403)),
+                1,
+            ),
+            (
                 "server error",
                 || watcher::Error::InitialListFailed(api_error(500)),
                 0,
@@ -8518,7 +8527,7 @@ mod tests {
         ];
         assert_eq!(
             forbidden_errors().len(),
-            3,
+            4,
             "every shape of a refusal is a case"
         );
         for (case, error, expected) in cases {
