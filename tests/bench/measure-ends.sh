@@ -903,11 +903,15 @@ bar9() {
 }
 
 bar10() {
-  local ns=$PREFIX-cap i start lines
+  local ns=$PREFIX-cap i start lines pids=()
   ends_install --set notifications.maxPerHour=30
   k create namespace "$ns" >/dev/null
-  for i in $(seq -w 0 30); do two_revisions "cap-$i" "$ns" & done
-  wait
+  for i in $(seq -w 0 30); do
+    two_revisions "cap-$i" "$ns" &
+    pids+=($!)
+  done
+  # Only these: a bare wait would wait for the fake endpoint too, which never exits.
+  wait "${pids[@]}"
   wait_incidents "$ns" 31 900 || fail "fewer than 31 Incidents after 15 minutes"
   sleep 60
   kausa_metrics > "$RUN/metrics-before.txt"
