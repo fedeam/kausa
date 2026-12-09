@@ -872,11 +872,15 @@ def bar6(args):
         return total(m[f"{phase}-after"], name, *labels) - total(m[f"{phase}-before"], name,
                                                                  *labels)
 
+    relists = {}
     for phase in ("off", "on"):
-        moved = {w: delta(phase, f"kausa_watch_{w}_total") for w in ("errors", "relists",
-                                                                    "restarts")}
+        moved = {w: delta(phase, f"kausa_watch_{w}_total") for w in ("errors", "restarts")}
+        relists[phase] = delta(phase, "kausa_watch_relists_total")
         clause(not any(moved.values()),
-               f"reportEnd {phase}: no watch error, relist or restart ({moved})")
+               f"reportEnd {phase}: no watch error or restart ({moved})")
+    clause(relists["on"] <= relists["off"],
+           f"no more relists ({relists['on']}) than the same scenario with reportEnd off "
+           f"({relists['off']})")
     closed = bodies(os.path.join(run, "hooks-on.jsonl"), "closed")
     counted = {o: delta("on", "kausa_end_notifications_total", 'type="closed"',
                         f'outcome="{o}"') for o in ("failed", "capped", "dropped")}

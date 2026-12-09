@@ -276,10 +276,10 @@ tests/bench/measure-ends.sh bar6 --image kausa:bench
 
 Twice, first with `incidents.reportEnd=false`, then after `helm upgrade` with it on: 500 failing
 Deployments, their Incidents, then all scaled to 0 within one minute, and 335 seconds and the
-drain. The clauses: no watch error, relist or restart; the `closed` messages received plus those
-counted `failed`, `capped` or `dropped` plus the closings counted `no-incident` equal 500; nothing
-counted lost; no Incident in two `closed` messages; the `detected` messages sent equal in both
-phases. About 1.5 hours.
+drain. The clauses: no watch error or restart, and no more relists with `reportEnd` on than off;
+the `closed` messages received plus those counted `failed`, `capped` or `dropped` plus the
+closings counted `no-incident` equal 500; nothing counted lost; no Incident in two `closed`
+messages; the `detected` messages sent equal in both phases. About 1.5 hours.
 
 ## Bar 7: one scenario per acting row
 

@@ -570,6 +570,49 @@ class Bar4(unittest.TestCase):
                          (0, "NOT SHOWN", "NOT SHOWN"))
 
 
+class Bar6(unittest.TestCase):
+    """`bar6`: 500 Incidents closing within one minute, with reportEnd off and then on."""
+
+    def run_dir(self, relists=(1, 1), dropped=(0, 0), restarts=(0, 0)):
+        run = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
+        for i, phase in enumerate(("off", "on")):
+            write(os.path.join(run, f"metrics-{phase}-before.txt"), "")
+            ended = 500 if phase == "on" else 0
+            write(os.path.join(run, f"metrics-{phase}-after.txt"),
+                  f"kausa_watch_errors_total 0\n"
+                  f"kausa_watch_relists_total {relists[i]}\n"
+                  f'kausa_watch_restarts_total{{watch="pods"}} {restarts[i]}\n'
+                  f'kausa_notifications_total{{outcome="sent"}} {500 - dropped[i]}\n'
+                  f'kausa_notifications_total{{outcome="dropped"}} {dropped[i]}\n'
+                  f'kausa_incident_ends_total{{kind="closed",result="reported"}} {ended}\n')
+        write_lines(os.path.join(run, "hooks-on.jsonl"), [
+            {"status": 200, "body": json.dumps({
+                "type": "closed", "fingerprint": f"fp-{i}", "first_seen": stamp(T0),
+                "object": {"namespace": "bench0029-on-failing-0", "name": f"fail-{i:04d}"}})}
+            for i in range(500)])
+        return summarize("bar6", run, "500")
+
+    def test_as_many_relists_as_with_reportend_off_pass(self):
+        status, lines = self.run_dir()
+        self.assertIn("PASS: no more relists (1) than the same scenario with reportEnd off (1)",
+                      lines)
+        self.assertEqual(status, 0, lines)
+
+    def test_more_relists_than_with_reportend_off_fail(self):
+        status, lines = self.run_dir(relists=(0, 1))
+        self.assertIn("FAIL: no more relists (1) than the same scenario with reportEnd off (0)",
+                      lines)
+        self.assertEqual(status, 1, lines)
+
+    def test_a_restart_fails(self):
+        status, lines = self.run_dir(restarts=(0, 1))
+        self.assertTrue([line for line in lines
+                         if line.startswith("FAIL: reportEnd on: no watch error or restart")],
+                        lines)
+        self.assertEqual(status, 1, lines)
+
+
 class Creates(unittest.TestCase):
     """`creates`: the creates of Remediations from the API server's audit log."""
 
