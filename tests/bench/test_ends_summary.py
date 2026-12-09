@@ -263,7 +263,9 @@ def write(path, text):
 
 
 class Bar1(unittest.TestCase):
-    """measure-ends.sh bar1's run directory: two phases of one scenario and a count phase."""
+    """measure-ends.sh bar1's run directory: two phases of one scenario and a count phase. A
+    falsified run (a key reordered, a field of an Event changed, a metric's value changed, a line
+    that is not JSON) must fail."""
 
     def incident(self, name, namespace, total, pod_hash="7c9d8f6b5", suffix="abcde"):
         return {"ts": stamp(T0), "level": "info", "msg": "incident", "namespace": namespace,
@@ -272,35 +274,55 @@ class Bar1(unittest.TestCase):
                 "sample": {"pod": f"{name}-{pod_hash}-{suffix}"},
                 "statement": f"{name} cannot be scheduled. Pods now: {total}."}
 
-    def phase(self, run, phase, shared, suffix, extra=None, note="alone cannot be scheduled."):
+    def event(self, later, suffix, note, shared):
+        return {"kind": "Event", "apiVersion": "events.k8s.io/v1",
+                "metadata": {"name": "kausa.detected.0123456789abcdef.89abcdef",
+                             "namespace": "bench0029-n",
+                             "uid": f"{later:08x}-1111-4000-8000-000000000000",
+                             "resourceVersion": str(1000 + later),
+                             "creationTimestamp": stamp(T0 + later)},
+                "eventTime": stamp(T0 + later), "action": "Detect", "reason": "Detected",
+                "note": note, "type": "Warning",
+                "regarding": {"apiVersion": "apps/v1", "kind": "Deployment",
+                              "namespace": "bench0029-n", "name": "alone",
+                              "uid": f"{later:08x}-0000-4000-8000-000000000000"},
+                "related": {"apiVersion": "v1", "kind": "Pod", "namespace": "bench0029-n",
+                            "name": f"alone-7c9d8f6b5-{suffix}"},
+                "series": {"count": 2, "lastObservedTime": stamp(T0 + later + 60)},
+                "reportingController": "kausa",
+                "reportingInstance": f"kausa-5d8f7c6b9-{suffix}"}
+
+    def phase(self, run, phase, shared, suffix, extra=None, note="alone cannot be scheduled.",
+              event=None, metric=3, raw=None):
         later = {"previous": 0, "current": 3600, "count": 7200}[phase]
-        write_lines(os.path.join(run, f"kausa-{phase}.log"), [
-            {"ts": stamp(T0 + later), "level": "info", "msg": "started", "version": "1"},
-            self.incident("alone", "bench0029-n", 1, suffix=suffix),
-            self.incident("shared", "bench0029-n", shared, suffix=suffix),
-            self.incident("shared", "bench0029-m", shared, suffix=suffix)] + (extra or []))
+        log = [{"ts": stamp(T0 + later), "level": "info", "msg": "started", "version": "1"},
+               self.incident("alone", "bench0029-n", 1, suffix=suffix),
+               self.incident("shared", "bench0029-n", shared, suffix=suffix),
+               self.incident("shared", "bench0029-m", shared, suffix=suffix)] + (extra or [])
+        write(os.path.join(run, f"kausa-{phase}.log"),
+              "".join(json.dumps(line) + "\n" for line in log) + (raw or ""))
         if phase == "count":
             return
-        event = {"type": "Warning", "reason": "Detected", "note": note,
-                 "reportingController": "kausa.fedeam.com",
-                 "reportingInstance": f"kausa-5d8f7c6b9-{suffix}",
-                 "regarding": {"kind": "Deployment", "namespace": "bench0029-n", "name": "alone",
-                               "uid": f"{later:08x}-0000-4000-8000-000000000000"}}
-        write(os.path.join(run, f"events-{phase}-n.json"), json.dumps({"items": [event]}))
+        found = self.event(later, suffix, note, shared)
+        if event:
+            event(found)
+        write(os.path.join(run, f"events-{phase}-n.json"), json.dumps({"items": [found]}))
         write(os.path.join(run, f"events-{phase}-m.json"), json.dumps({"items": []}))
-        body = {"type": "detected", "object": {"name": "shared"}, "facts": {"podsNow": shared},
-                "at": stamp(T0 + later)}
+        body = {"type": "detected", "object": {"namespace": "bench0029-n", "name": "shared"},
+                "facts": {"podsNow": shared}, "at": stamp(T0 + later)}
         write_lines(os.path.join(run, f"hooks-{phase}.jsonl"),
                     [{"status": 200, "path": "/hook/x", "body": json.dumps(body)}])
         write(os.path.join(run, f"metrics-{phase}.txt"),
               "# TYPE kausa_incidents_total counter\n"
-              f"kausa_incidents_total{{detection=\"D005\"}} {later}\n")
+              f"kausa_incidents_total{{detection=\"D005\"}} {metric}\n"
+              "# TYPE kausa_tick_last_start_timestamp_seconds gauge\n"
+              f"kausa_tick_last_start_timestamp_seconds {T0 + later}.25\n")
 
-    def run_dir(self, previous_note="alone cannot be scheduled.", count=2, extra=None):
+    def run_dir(self, count=2, **current):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
-        self.phase(run, "previous", 1, "abcde", note=previous_note)
-        self.phase(run, "current", 1, "fghij", extra=extra)
+        self.phase(run, "previous", 1, "abcde")
+        self.phase(run, "current", 1, "fghij", **current)
         self.phase(run, "count", count, "lmnop")
         return run
 
@@ -309,16 +331,18 @@ class Bar1(unittest.TestCase):
         found = [line.split(": ", 1)[0] for line in lines
                  if "byte-identical" in line or "before and after" in line]
         self.assertEqual(len(found), 5, lines)
+        self.assertEqual(len([line for line in lines if line.startswith("NOT SHOWN: ")]), 4,
+                         lines)
         return code, found, lines
 
-    def test_runs_differing_only_in_times_uids_and_pod_suffixes_pass(self):
+    def test_runs_differing_only_in_times_uids_pod_suffixes_and_versions_pass(self):
         code, found, _ = self.verdicts(self.run_dir())
         self.assertEqual((code, found), (0, ["PASS"] * 5))
 
     def test_a_note_that_differs_fails_the_events_and_shows_both(self):
-        code, found, lines = self.verdicts(self.run_dir(previous_note="alone is pending."))
+        code, found, lines = self.verdicts(self.run_dir(note="alone is pending."))
         self.assertEqual((code, found), (1, ["PASS", "FAIL", "PASS", "PASS", "PASS"]))
-        self.assertTrue(any(line.startswith("RECORD: Events only in the previous release:")
+        self.assertTrue(any(line.startswith("RECORD: Events: first difference, this one:")
                             and "alone is pending." in line for line in lines), lines)
 
     def test_a_log_line_only_in_this_release_fails_the_logs(self):
@@ -326,11 +350,66 @@ class Bar1(unittest.TestCase):
         code, found, _ = self.verdicts(self.run_dir(extra=extra))
         self.assertEqual((code, found), (1, ["FAIL", "PASS", "PASS", "PASS", "PASS"]))
 
+    def test_a_line_that_is_not_json_fails_the_logs(self):
+        code, found, _ = self.verdicts(self.run_dir(raw="thread 'main' panicked at src/x.rs\n"))
+        self.assertEqual((code, found), (1, ["FAIL", "PASS", "PASS", "PASS", "PASS"]))
+
+    def test_a_log_line_with_its_keys_reordered_fails_the_logs(self):
+        moved = {"msg": "started", "ts": stamp(T0), "level": "info", "version": "1"}
+        run = self.run_dir()
+        self.phase(run, "current", 1, "fghij", raw=json.dumps(moved) + "\n")
+        self.phase(run, "previous", 1, "abcde", raw=json.dumps(
+            {"ts": stamp(T0), "level": "info", "msg": "started", "version": "1"}) + "\n")
+        code, found, _ = self.verdicts(run)
+        self.assertEqual((code, found), (1, ["FAIL", "PASS", "PASS", "PASS", "PASS"]))
+
+    def test_one_source_s_lines_out_of_order_fail_the_logs(self):
+        ended = {"ts": stamp(T0), "level": "info", "msg": "ended", "namespace": "bench0029-n",
+                 "owner": {"name": "alone"}}
+        run = self.run_dir()
+        self.phase(run, "previous", 1, "abcde", extra=[ended])
+        write(os.path.join(run, "kausa-current.log"), "".join(json.dumps(line) + "\n" for line in [
+            {"ts": stamp(T0), "level": "info", "msg": "started", "version": "1"},
+            self.incident("shared", "bench0029-n", 1, suffix="fghij"),
+            self.incident("shared", "bench0029-m", 1, suffix="fghij"), ended,
+            self.incident("alone", "bench0029-n", 1, suffix="fghij")]))
+        code, found, _ = self.verdicts(run)
+        self.assertEqual((code, found), (1, ["FAIL", "PASS", "PASS", "PASS", "PASS"]))
+
+    def test_lines_of_different_sources_in_another_order_pass(self):
+        run = self.run_dir()
+        later = [self.incident("alone", "bench0029-n", 1, suffix="fghij")]
+        write(os.path.join(run, "kausa-current.log"), "".join(json.dumps(line) + "\n" for line in [
+            {"ts": stamp(T0), "level": "info", "msg": "started", "version": "1"},
+            self.incident("shared", "bench0029-n", 1, suffix="fghij"),
+            self.incident("shared", "bench0029-m", 1, suffix="fghij")] + later))
+        code, found, _ = self.verdicts(run)
+        self.assertEqual((code, found), (0, ["PASS"] * 5))
+
+    def test_an_event_with_its_keys_reordered_fails_the_events(self):
+        def reorder(event):
+            event["series"] = {"lastObservedTime": event["series"]["lastObservedTime"],
+                               "count": 2}
+        code, found, _ = self.verdicts(self.run_dir(event=reorder))
+        self.assertEqual((code, found), (1, ["PASS", "FAIL", "PASS", "PASS", "PASS"]))
+
+    def test_a_changed_event_name_related_or_series_fails_the_events(self):
+        changes = [lambda e: e["metadata"].update(name="kausa.detected.0123456789abcdef.0"),
+                   lambda e: e["related"].update(name="alone-6b5c4d3e2-fghij"),
+                   lambda e: e["series"].update(count=3)]
+        for change in changes:
+            code, found, _ = self.verdicts(self.run_dir(event=change))
+            self.assertEqual((code, found), (1, ["PASS", "FAIL", "PASS", "PASS", "PASS"]))
+
+    def test_a_changed_metric_value_fails_the_metrics(self):
+        code, found, _ = self.verdicts(self.run_dir(metric=4))
+        self.assertEqual((code, found), (1, ["PASS", "PASS", "PASS", "FAIL", "PASS"]))
+
     def test_the_shared_count_differs_only_where_the_exception_allows(self):
         run = self.run_dir()
         self.phase(run, "current", 2, "fghij")
         code, found, _ = self.verdicts(run)
-        self.assertEqual(found[:3], ["PASS"] * 3)
+        self.assertEqual(found[:4], ["PASS"] * 4)
         self.assertEqual(found[4], "FAIL")
 
     def test_a_count_equal_before_and_after_fails(self):

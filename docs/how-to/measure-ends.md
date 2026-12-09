@@ -87,18 +87,25 @@ hook 503; the script takes it before the first run, so that both see only 200. T
 `--count-image` with `--count-chart` and its defaults: a release without the correction of
 `Pods now`, whose `incident` line carries `pods_total`.
 
-The summary compares the logs, the Events kausa wrote (`type`, `reason`, `action`, `note`,
-`reportingController`, `reportingInstance`, and `regarding` without its `uid` and
-`resourceVersion`), the webhook's bodies with their status and path, and `/metrics` (its comment
-lines and its series, without their values, which count what happened when), each as sorted lines
-of JSON, after this normalisation and no other: RFC 3339 times become `<TIME>`, UIDs `<UID>`, a
-scenario Pod's random suffix `<POD>` (its ReplicaSet's hash is the template's, the same in both
-runs), kausa's own Pod name `kausa-<POD>`; and, as the ADR's exception, in every line that names
-`shared`, `Pods now: N`, `pods_total`, `podsNow` and `pods_now` become `<COUNT>`. Lines are
-sorted because lines written concurrently, and Events as listed, have no fixed order. A
-difference prints up to 10 lines of each side. The count clause holds when the release without
-the correction counted the stray Pod for `bench0029-n`'s `shared` and this release does not:
-before is after plus one. About 20 minutes.
+The summary compares four things, each as raw text after this normalisation and no other: RFC
+3339 times become `<TIME>`, UIDs `<UID>`, a scenario Pod's random suffix `<POD>` (its
+ReplicaSet's hash is the template's, the same in both runs), kausa's own Pod name `kausa-<POD>`,
+an Event's `resourceVersion` `<RV>` (the API server's counter); and, as the ADR's exception, in
+every line that names `shared`, `Pods now: N`, `pods_total`, `podsNow` and `pods_now` become
+`<COUNT>`, and the statement's hash in a `Detected` Event's name `<STATEMENT>` (it hashes the
+statement, which holds `Pods now`). The four: kausa's log, every line, JSON or not, as written;
+the Events kausa wrote, whole (`metadata.name`, `related` and `series` included), in kubectl's
+order and key order; the webhook's messages, their status, path and raw body; and `/metrics`,
+every line in the order served, values included, scraped after the two minutes in which the
+scenario settles, with only the values of the `_timestamp_seconds` gauges as `<TIME>`. Log lines
+and messages are compared per source (the object a line is about, or kausa itself for its own
+lines and for lines that are not JSON), in the order written within each source: lines about
+different objects are written concurrently, and their order across sources is timing. A
+difference prints the first differing line of each side and the two lengths. The count clause
+holds when the release without the correction counted the stray Pod for `bench0029-n`'s `shared`
+and this release does not: before is after plus one. The idle memory, the `kubectl auth can-i`
+matrix, the 10,000 Pods and the Raspberry Pis print NOT SHOWN: this run does not resolve them.
+About 20 minutes.
 
 Bar 1's other halves are elsewhere: idle memory from `measure-start.sh --configs`'s `-defaults`
 line against the previous release's binary on the same cluster (`bar1` records three readings

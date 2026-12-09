@@ -397,35 +397,77 @@ NORMAL = [
     (re.compile(r"\bkausa-[a-z0-9]{6,10}-[a-z0-9]{5}\b"), "kausa-<POD>"),
 ]
 # The ADR's one exception, for the owner a Pod of another namespace names (shared): Pods now,
-# pods_total and the fields that carry the same count.
-COUNT_TEXT = re.compile(r"Pods now: [0-9]+")
-COUNT_KEYS = ("pods_total", "podsNow", "pods_now")
+# pods_total and the fields that carry the same count, and the hash of the statement that holds
+# Pods now in the name of its Detected Event. Applied to the raw text of a line or an Event that
+# names shared, so key order, spacing and everything else stay compared.
+COUNT_RAW = [
+    (re.compile(r"Pods now: [0-9]+"), "Pods now: <COUNT>"),
+    (re.compile(r'("(?:pods_total|podsNow|pods_now)":\s*)[0-9]+'), r"\1<COUNT>"),
+    (re.compile(r"(kausa\.detected\.[0-9a-f]{16}\.)[0-9a-f]{8}"), r"\1<STATEMENT>"),
+]
 SHARED = re.compile(r"\bshared\b")
+# The API server's counter in an Event's metadata: the same Events written in another run get
+# other values.
+VERSION = re.compile(r'("resourceVersion":\s*)"[0-9]+"')
+# /metrics: the values of the gauges that hold a Unix time, the only values that differ between
+# two runs of one scenario once it has settled.
+STAMP = re.compile(r"^(kausa_[a-z_]*_timestamp_seconds(\{[^}]*\})?) [0-9.e+]+$")
 
 
-def normal(value, shared):
-    """`value` with NORMAL applied to every string and, when `shared`, the count masked."""
-    if isinstance(value, dict):
-        return {key: "<COUNT>" if shared and key in COUNT_KEYS and isinstance(item, int)
-                else normal(item, shared) for key, item in value.items()}
-    if isinstance(value, list):
-        return [normal(item, shared) for item in value]
-    if isinstance(value, str):
-        for pattern, into in NORMAL:
-            value = pattern.sub(into, value)
-        return COUNT_TEXT.sub("Pods now: <COUNT>", value) if shared else value
-    return value
+def normal(text):
+    """The raw `text` with NORMAL applied and, when it names shared, the count masked."""
+    shared = bool(SHARED.search(text))
+    for pattern, into in NORMAL:
+        text = pattern.sub(into, text)
+    if shared:
+        for pattern, into in COUNT_RAW:
+            text = pattern.sub(into, text)
+    return text
 
 
-def canonical(items):
-    """Each item normalised, as sorted JSON lines: the order of lines written concurrently, and
-    of Events listed, is not compared."""
-    return sorted(json.dumps(normal(item, bool(SHARED.search(json.dumps(item)))),
-                             sort_keys=True) for item in items)
+def by_source(items):
+    """`items`, (source, text) pairs in the order written, grouped by source with that order
+    kept: lines about different objects are written concurrently, so their order across sources
+    is timing, while the order of one source's lines is kausa's."""
+    groups = {}
+    for source, text in items:
+        groups.setdefault(source, []).append(text)
+    return [f"[{source}] {text}" for source in sorted(groups) for text in groups[source]]
+
+
+def source_of(entry):
+    """The object a log line or a message is about, "kausa" for the process's own lines and for
+    lines that are not JSON (a panic, say)."""
+    if not isinstance(entry, dict):
+        return "kausa"
+    about = entry.get("object") if isinstance(entry.get("object"), dict) else entry
+    owner = about.get("owner") if isinstance(about.get("owner"), dict) else about
+    namespace, name = about.get("namespace"), owner.get("name")
+    if not isinstance(namespace, str):
+        return "kausa"
+    return normal(f"{namespace}/{name}")
+
+
+def log_lines(run, phase):
+    """kausa's log of `phase`, every line, raw text normalised, by source."""
+    path = os.path.join(run, f"kausa-{phase}.log")
+    if not os.path.exists(path):
+        return []
+    found = []
+    with open(path, encoding="utf-8") as source:
+        for line in source:
+            line = line.rstrip("\n")
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                entry = None
+            found.append((source_of(entry), normal(line)))
+    return by_source(found)
 
 
 def kausa_events(run, phase):
-    """The Events kausa wrote in both scenario namespaces, the fields it sets."""
+    """The Events kausa wrote in both scenario namespaces, whole, as kubectl returned them (its
+    order, by name, and its key order), normalised; the namespace's other Events left out."""
     found = []
     for side in ("n", "m"):
         path = os.path.join(run, f"events-{phase}-{side}.json")
@@ -435,33 +477,32 @@ def kausa_events(run, phase):
             for event in json.load(source)["items"]:
                 if "kausa" not in (event.get("reportingController") or ""):
                     continue
-                regarding = {k: v for k, v in (event.get("regarding") or {}).items()
-                             if k not in ("uid", "resourceVersion")}
-                found.append({key: event.get(key) for key in (
-                    "type", "reason", "action", "note", "reportingController",
-                    "reportingInstance")} | {"regarding": regarding})
+                found.append(VERSION.sub(r"\1<RV>", normal(json.dumps(event))))
     return found
 
 
 def exposition(run, phase):
-    """/metrics as its comment lines and its series without values."""
+    """/metrics, every line in the order served, values included, the timestamp gauges' values
+    as <TIME>."""
     path = os.path.join(run, f"metrics-{phase}.txt")
     if not os.path.exists(path):
         return []
     with open(path, encoding="utf-8") as source:
-        return sorted(line.rstrip("\n") if line.startswith("#") else line.rpartition(" ")[0]
-                      for line in source if line.strip())
+        return [STAMP.sub(r"\1 <TIME>", normal(line.rstrip("\n"))) for line in source]
 
 
 def hook_bodies(run, phase):
+    """The messages the fake webhook received, status, path and raw body, by source."""
     found = []
     for entry in lines(os.path.join(run, f"hooks-{phase}.jsonl")):
+        body = entry.get("body")
         try:
-            found.append({"status": entry.get("status"), "path": entry.get("path"),
-                          "body": json.loads(entry.get("body") or "null")})
+            parsed = json.loads(body or "null")
         except ValueError:
-            found.append({"status": entry.get("status"), "body": entry.get("body")})
-    return found
+            parsed = None
+        found.append((source_of(parsed), normal(
+            f"{entry.get('status')} {entry.get('path')} {body}")))
+    return by_source(found)
 
 
 def shared_counts(path):
@@ -473,37 +514,41 @@ def shared_counts(path):
 
 def bar1(args):
     """kausa-{previous,current,count}.log, events-{previous,current}-{n,m}.json,
-    hooks-{previous,current}.jsonl, metrics-{previous,current}.txt and memory.txt."""
+    hooks-{previous,current}.jsonl, metrics-{previous,current}.txt and memory.txt. One line per
+    clause of the bar; the idle memory and the can-i matrix are measured elsewhere."""
     run = args.run
     for label, (rss, hwm) in memory(os.path.join(run, "memory.txt")).items():
         record(f"memory {label}: rss {rss} KiB, hwm {hwm} KiB")
     sides = {}
     for phase in ("previous", "current"):
-        log = [entry for entry in lines(os.path.join(run, f"kausa-{phase}.log"))
-               if isinstance(entry, dict)]
-        sides[phase] = {"logs": canonical(log), "Events": canonical(kausa_events(run, phase)),
-                        "messages": canonical(hook_bodies(run, phase)),
+        sides[phase] = {"logs": log_lines(run, phase), "Events": kausa_events(run, phase),
+                        "messages": hook_bodies(run, phase),
                         "/metrics": exposition(run, phase)}
-        incidents = sum(1 for entry in log if entry.get("msg") == "incident")
-        record(f"{phase}: {len(log)} log lines, {incidents} incident lines, "
+        incidents = len(logged(os.path.join(run, f"kausa-{phase}.log"), "incident"))
+        record(f"{phase}: {len(sides[phase]['logs'])} log lines, {incidents} incident lines, "
                f"{len(sides[phase]['Events'])} Events, {len(sides[phase]['messages'])} "
                f"messages, {len(sides[phase]['/metrics'])} lines of /metrics")
         if incidents < 3 or not sides[phase]["Events"] or not sides[phase]["messages"]:
             UNMET.append(phase)
             record(f"UNMET: {phase}: fewer than 3 incidents, or no Event or message")
-    for what in ("logs", "Events", "messages", "/metrics"):
+    for what, how in (("logs", "every line, JSON or not, in its source's order"),
+                      ("Events", "whole, in kubectl's order"),
+                      ("messages", "status, path and raw body, in their source's order"),
+                      ("/metrics", "every line in the order served, values included, scraped "
+                       "after the scenario settled")):
         before, after = sides["previous"][what], sides["current"][what]
         if before != after:
-            gone = [line for line in before if line not in after]
-            new = [line for line in after if line not in before]
-            for line in gone[:10]:
-                record(f"{what} only in the previous release: {line}")
-            for line in new[:10]:
-                record(f"{what} only in this one: {line}")
+            for gone, new in zip(before, after):
+                if gone != new:
+                    record(f"{what}: first difference, previous release: {gone}")
+                    record(f"{what}: first difference, this one: {new}")
+                    break
+            record(f"{what}: {len(before)} lines in the previous release, {len(after)} here")
         clause(before == after,
-               f"the {what} of the scenario byte-identical to the previous release's, with "
-               f"every switch off, after the normalisation, except Pods now and pods_total for "
-               f"the owner a Pod of another namespace names ({len(after)} lines)")
+               f"the {what} of the scenario byte-identical to the previous release's with every "
+               f"switch off ({how}), after the normalisation of times, UIDs, Pod suffixes and "
+               f"resourceVersions, except Pods now and pods_total for the owner a Pod of "
+               f"another namespace names ({len(after)} lines)")
     counts = {phase: shared_counts(os.path.join(run, f"kausa-{phase}.log"))
               for phase in ("count", "previous", "current")}
     for phase, found in counts.items():
@@ -517,6 +562,12 @@ def bar1(args):
     clause(isinstance(before, int) and isinstance(after, int) and before == after + 1,
            f"a test with a Pod of another namespace naming the owner's UID shows the count "
            f"before and after the correction: {before} and {after}")
+    not_shown("idle memory within the run-to-run spread of the previous release",
+              "one start per image here; measure-start.sh --configs measures it")
+    not_shown("the kubectl auth can-i matrix equal to 0028's",
+              "the end-to-end test checks it, in tests/e2e/run.sh")
+    not_shown("with 10,000 Pods", "the scenario has a handful")
+    not_shown("on three Raspberry Pi 4 Model B", "kind runs on this host")
 
 
 def bar3(args):
