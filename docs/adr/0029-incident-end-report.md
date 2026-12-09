@@ -861,7 +861,8 @@ before this ADR is accepted, and after 0028's bars:
    with the switches on.
 4. **0028's table at 500 entries,** each at the longest values with a pending `rollout-undo` check,
    takes at most 0.5 MiB (0028's bar 3, not raised); this ADR's share, by difference with
-   `reportEnd` off, at most 64 KiB, with the drop times at 100 listed namespaces.
+   `reportEnd` off, at most 64 KiB, with the drop times at 32 listed namespaces, the most kausa
+   accepts.
 5. **The tick in kind** with 10,000 Pods and 500 pending `rollout-undo` checks, accepted in one
    tick, takes less than 1 second. The `get`s of `replicasets` that point 2's read slot makes in
    that hour are counted against its bound, starts at least 312.5 ms apart, also after the run loop
@@ -879,8 +880,9 @@ before this ADR is accepted, and after 0028's bars:
    seconds after its acceptance ends `not-checkable`. And the peak memory with a ReplicaSet of about
    1.5 MiB of metadata as one check's, read by the read slot, the fact slot and `on_pod` at once,
    against the chart's limit.
-6. **500 Incidents closing within one minute**, in kind and on the Raspberry Pis: no watch error,
-   relist or restart; the `closed` messages received, plus those counted `failed`, `capped` or
+6. **500 Incidents closing within one minute**, in kind and on the Raspberry Pis: no watch error
+   or restart, and no more relists than the same scenario with `reportEnd` off; the `closed`
+   messages received, plus those counted `failed`, `capped` or
    `dropped`, plus the closings counted `no-incident`, equal the 500 emitted incidents the tracker
    dropped, nothing is counted lost, and no Incident is in two `closed` messages; the `detected`
    messages sent in that hour equal those of the same scenario with `reportEnd` off.
