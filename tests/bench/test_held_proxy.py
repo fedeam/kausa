@@ -100,6 +100,19 @@ class Proxy(unittest.TestCase):
             self.assertNotIn("transfer-encoding", {k.lower() for k in headers}, headers)
             self.assertEqual(self.ask_tail(connection), (200, b"hello"), (method, path))
 
+    def logged(self, count):
+        """The log's entries once it holds `count`: the proxy appends a line after the answer
+        has left, so the client can read the answer before the line is written."""
+        deadline = time.time() + 5
+        while True:
+            entries = []
+            if os.path.exists(self.log):
+                with open(self.log, encoding="utf-8") as source:
+                    entries = [json.loads(line) for line in source if line.endswith("\n")]
+            if len(entries) >= count or time.time() > deadline:
+                return entries
+            time.sleep(0.02)
+
     def ask_tail(self, connection):
         got, _, body = self.ask(connection, "GET", "/x")
         return got, body
@@ -129,9 +142,7 @@ class Proxy(unittest.TestCase):
         got, _, body = self.ask(connection, "GET", HELD_PATH)
         self.assertGreaterEqual(time.time() - began, self.hold)
         self.assertEqual((got, body), (200, b"hello"))
-        with open(self.log, encoding="utf-8") as source:
-            logged = [json.loads(line) for line in source]
-        self.assertEqual([(e["namespace"], e["name"], e["status"]) for e in logged],
+        self.assertEqual([(e["namespace"], e["name"], e["status"]) for e in self.logged(1)],
                          [("bench0029-held", "held-00-0", 200)])
 
     def test_a_held_get_with_no_upstream_answers_502_after_the_hold(self):
@@ -142,8 +153,7 @@ class Proxy(unittest.TestCase):
         got, _, _ = self.ask(connection, "GET", HELD_PATH)
         self.assertGreaterEqual(time.time() - began, self.hold)
         self.assertEqual(got, 502)
-        with open(self.log, encoding="utf-8") as source:
-            self.assertEqual([json.loads(line)["status"] for line in source], [502])
+        self.assertEqual([entry["status"] for entry in self.logged(1)], [502])
 
 
 if __name__ == "__main__":
