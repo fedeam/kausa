@@ -252,7 +252,9 @@ def tick_clauses(path, skip=()):
     if not seen:
         clause(False, "the tick gauges were scraped (no kausa_tick_last_* line in " + path + ")")
         return []
-    durations = [took for at, _, took in seen if not skipped(at, at)]
+    # A tick, and a difference of two starts, are left out by the times of the ticks themselves:
+    # a scrape is stamped before its request, which a held loop answers only after it is let go.
+    durations = [took for _, start, took in seen if not skipped(start, start + took)]
     worst = max(durations) if durations else float("nan")
     clause(bool(durations) and worst < 1.0,
            f"every kausa_tick_last_duration_seconds under 1 second (max {worst:.4f} s over "
@@ -265,8 +267,7 @@ def tick_clauses(path, skip=()):
     for at, start, _ in seen:
         if not starts or start != starts[-1][1]:
             starts.append((at, start))
-    gaps = [(b_at, b - a) for (_, a), (b_at, b) in zip(starts, starts[1:])
-            if not skipped(b - TICK - 1, b_at)]
+    gaps = [(b_at, b - a) for (_, a), (b_at, b) in zip(starts, starts[1:]) if not skipped(a, b)]
     off = [(at, gap) for at, gap in gaps if abs(gap - TICK) > TOLERANCE]
     low = min((g for _, g in gaps), default=float("nan"))
     high = max((g for _, g in gaps), default=float("nan"))

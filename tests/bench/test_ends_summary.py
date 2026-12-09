@@ -36,11 +36,29 @@ def write_lines(path, entries):
             sink.write(json.dumps(entry) + "\n")
 
 
-def ticks(path, begin, end):
-    """The tick gauges scraped once a second, a tick every 5 seconds that takes 10 ms."""
+def ticks(path, begin, end, long_tick=None):
+    """The tick gauges scraped once a second, a tick every 5 seconds that takes 10 ms, but for
+    the tick that starts at `long_tick`, which takes 1.5 s."""
     with open(path, "w", encoding="utf-8") as sink:
         for at in range(int(begin), int(end)):
             start = begin + (at - begin) // 5 * 5
+            took = 1.5 if start == long_tick else 0.01
+            sink.write(f"{at} kausa_tick_last_start_timestamp_seconds {start}\n")
+            sink.write(f"{at} kausa_tick_last_duration_seconds {took}\n")
+
+
+def hold_ticks(path, held):
+    """Ticks every 5 seconds from T0 to `held`, when the loop is held 15 seconds, then every 5
+    seconds from `held` + 15.95. The scrape stamped `held` is answered only after the hold, with
+    the first tick after it, as the scraper of a run saw it; the scrapes during the hold fail."""
+    with open(path, "w", encoding="utf-8") as sink:
+        for at in range(int(T0), int(T0) + 1200):
+            if held < at < held + 16:
+                continue
+            if at < held:
+                start = T0 + (at - T0) // 5 * 5
+            else:
+                start = held + 15.95 + max(0, at - held - 15.95) // 5 * 5
             sink.write(f"{at} kausa_tick_last_start_timestamp_seconds {start}\n")
             sink.write(f"{at} kausa_tick_last_duration_seconds 0.01\n")
 
@@ -195,11 +213,14 @@ class Bar5(unittest.TestCase):
     """`bar5`: the gets of replicasets from the audit log, owner lookups and all, and the
     precondition that one tick accepted the 500 checks."""
 
-    def judge(self, gets, made=None):
+    def judge(self, gets, made=None, held_ticks=False, long_tick=None):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
         held = T0 + 300
-        ticks(os.path.join(run, "metrics-1hz.txt"), T0, T0 + 1200)
+        if held_ticks:
+            hold_ticks(os.path.join(run, "metrics-1hz.txt"), held)
+        else:
+            ticks(os.path.join(run, "metrics-1hz.txt"), T0, T0 + 1200, long_tick)
         with open(os.path.join(run, "loop-held.txt"), "w", encoding="utf-8") as sink:
             sink.write(f"stop {held} cont {held + 15}\n")
         write_lines(os.path.join(run, "audit.jsonl"), [
@@ -226,6 +247,19 @@ class Bar5(unittest.TestCase):
         self.assertTrue([line for line in lines
                          if line.startswith("FAIL: starts at least 312.5 ms apart (")], lines)
         self.assertTrue([line for line in lines if "owner lookup, which" in line], lines)
+
+    def test_a_scrape_stamped_as_the_loop_is_held_does_not_judge_the_hold(self):
+        status, lines = self.judge(self.reads(), held_ticks=True)
+        self.assertTrue([line for line in lines if line.startswith(
+            "PASS: every difference of two successive kausa_tick_last_start_timestamp_seconds")],
+            lines)
+        self.assertEqual(status, 0, lines)
+
+    def test_a_long_tick_away_from_the_hold_fails(self):
+        status, lines = self.judge(self.reads(), long_tick=T0 + 600)
+        self.assertTrue([line for line in lines if line.startswith(
+            "FAIL: every kausa_tick_last_duration_seconds under 1 second (max 1.5000 s")], lines)
+        self.assertEqual(status, 1, lines)
 
     def test_remediations_created_within_one_tick_pass_the_precondition(self):
         status, lines = self.judge(self.reads())
