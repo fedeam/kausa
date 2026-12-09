@@ -831,9 +831,10 @@ EOF
 
 bar8() {
   local ns=$PREFIX-revoked kept=$PREFIX-kept
-  ends_install --set rbac.scope=namespaced --set "rbac.namespaces={$ns,$kept}"
+  # The chart's Roles go in the listed namespaces, so they exist before the install.
   k create namespace "$ns" >/dev/null
   k create namespace "$kept" >/dev/null
+  ends_install --set rbac.scope=namespaced --set "rbac.namespaces={$ns,$kept}"
   printf 'apiVersion: node.k8s.io/v1\nkind: RuntimeClass\nmetadata: {name: %s}\nhandler: %s\n' \
     "$PREFIX-no-handler" no-such-handler | create_owned runtimeclass "$PREFIX-no-handler"
   two_revisions crash "$ns"
