@@ -158,6 +158,8 @@ def memory_added(run):
     try:
         with open(f"{run}/memory.txt", encoding="utf-8") as source:
             for line in source:
+                if not line.strip():
+                    continue
                 label, *fields = line.split()
                 lines[label] = dict(f.split("=", 1) for f in fields if "=" in f)
     except FileNotFoundError:
