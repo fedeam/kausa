@@ -19,6 +19,7 @@ clause a run cannot resolve prints NOT SHOWN, with the reason, and neither passe
       Prints one JSON line per Remediation created in a namespace that starts with the prefix
       from <since> on, as the API server's audit log has it: the namespace, the name and the
       time the create came.
+  ends_summary.py bar1 <run directory>
   ends_summary.py bar3 <measure-incidents.sh bar4's run directory>
   ends_summary.py bar4 <run directory> <checks> <listed namespaces>
   ends_summary.py bar5 <run directory> <namespace prefix> <checks>
@@ -383,6 +384,139 @@ def one_tick(run, checks):
         print("UNMET: " + text)
     else:
         print("PASS: " + text)
+
+
+# Bar 1's normalisation, applied to both phases alike: what differs between two runs of one
+# scenario and is not kausa's output. Times (RFC 3339) and UIDs, the random suffix of a Pod's
+# name (its ReplicaSet's hash is the template's, the same in both), and kausa's own Pod name.
+NORMAL = [
+    (re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?"
+                r"(Z|[+-][0-9]{2}:[0-9]{2})"), "<TIME>"),
+    (re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), "<UID>"),
+    (re.compile(r"\b((?:alone|shared)-[a-z0-9]{6,10})-[a-z0-9]{5}\b"), r"\1-<POD>"),
+    (re.compile(r"\bkausa-[a-z0-9]{6,10}-[a-z0-9]{5}\b"), "kausa-<POD>"),
+]
+# The ADR's one exception, for the owner a Pod of another namespace names (shared): Pods now,
+# pods_total and the fields that carry the same count.
+COUNT_TEXT = re.compile(r"Pods now: [0-9]+")
+COUNT_KEYS = ("pods_total", "podsNow", "pods_now")
+SHARED = re.compile(r"\bshared\b")
+
+
+def normal(value, shared):
+    """`value` with NORMAL applied to every string and, when `shared`, the count masked."""
+    if isinstance(value, dict):
+        return {key: "<COUNT>" if shared and key in COUNT_KEYS and isinstance(item, int)
+                else normal(item, shared) for key, item in value.items()}
+    if isinstance(value, list):
+        return [normal(item, shared) for item in value]
+    if isinstance(value, str):
+        for pattern, into in NORMAL:
+            value = pattern.sub(into, value)
+        return COUNT_TEXT.sub("Pods now: <COUNT>", value) if shared else value
+    return value
+
+
+def canonical(items):
+    """Each item normalised, as sorted JSON lines: the order of lines written concurrently, and
+    of Events listed, is not compared."""
+    return sorted(json.dumps(normal(item, bool(SHARED.search(json.dumps(item)))),
+                             sort_keys=True) for item in items)
+
+
+def kausa_events(run, phase):
+    """The Events kausa wrote in both scenario namespaces, the fields it sets."""
+    found = []
+    for side in ("n", "m"):
+        path = os.path.join(run, f"events-{phase}-{side}.json")
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as source:
+            for event in json.load(source)["items"]:
+                if "kausa" not in (event.get("reportingController") or ""):
+                    continue
+                regarding = {k: v for k, v in (event.get("regarding") or {}).items()
+                             if k not in ("uid", "resourceVersion")}
+                found.append({key: event.get(key) for key in (
+                    "type", "reason", "action", "note", "reportingController",
+                    "reportingInstance")} | {"regarding": regarding})
+    return found
+
+
+def exposition(run, phase):
+    """/metrics as its comment lines and its series without values."""
+    path = os.path.join(run, f"metrics-{phase}.txt")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as source:
+        return sorted(line.rstrip("\n") if line.startswith("#") else line.rpartition(" ")[0]
+                      for line in source if line.strip())
+
+
+def hook_bodies(run, phase):
+    found = []
+    for entry in lines(os.path.join(run, f"hooks-{phase}.jsonl")):
+        try:
+            found.append({"status": entry.get("status"), "path": entry.get("path"),
+                          "body": json.loads(entry.get("body") or "null")})
+        except ValueError:
+            found.append({"status": entry.get("status"), "body": entry.get("body")})
+    return found
+
+
+def shared_counts(path):
+    """The pods_total of each incident line about an owner named shared, by namespace."""
+    return {entry.get("namespace"): entry.get("pods_total")
+            for entry in logged(path, "incident")
+            if (entry.get("owner") or {}).get("name") == "shared"}
+
+
+def bar1(args):
+    """kausa-{previous,current,count}.log, events-{previous,current}-{n,m}.json,
+    hooks-{previous,current}.jsonl, metrics-{previous,current}.txt and memory.txt."""
+    run = args.run
+    for label, (rss, hwm) in memory(os.path.join(run, "memory.txt")).items():
+        record(f"memory {label}: rss {rss} KiB, hwm {hwm} KiB")
+    sides = {}
+    for phase in ("previous", "current"):
+        log = [entry for entry in lines(os.path.join(run, f"kausa-{phase}.log"))
+               if isinstance(entry, dict)]
+        sides[phase] = {"logs": canonical(log), "Events": canonical(kausa_events(run, phase)),
+                        "messages": canonical(hook_bodies(run, phase)),
+                        "/metrics": exposition(run, phase)}
+        incidents = sum(1 for entry in log if entry.get("msg") == "incident")
+        record(f"{phase}: {len(log)} log lines, {incidents} incident lines, "
+               f"{len(sides[phase]['Events'])} Events, {len(sides[phase]['messages'])} "
+               f"messages, {len(sides[phase]['/metrics'])} lines of /metrics")
+        if incidents < 3 or not sides[phase]["Events"] or not sides[phase]["messages"]:
+            UNMET.append(phase)
+            record(f"UNMET: {phase}: fewer than 3 incidents, or no Event or message")
+    for what in ("logs", "Events", "messages", "/metrics"):
+        before, after = sides["previous"][what], sides["current"][what]
+        if before != after:
+            gone = [line for line in before if line not in after]
+            new = [line for line in after if line not in before]
+            for line in gone[:10]:
+                record(f"{what} only in the previous release: {line}")
+            for line in new[:10]:
+                record(f"{what} only in this one: {line}")
+        clause(before == after,
+               f"the {what} of the scenario byte-identical to the previous release's, with "
+               f"every switch off, after the normalisation, except Pods now and pods_total for "
+               f"the owner a Pod of another namespace names ({len(after)} lines)")
+    counts = {phase: shared_counts(os.path.join(run, f"kausa-{phase}.log"))
+              for phase in ("count", "previous", "current")}
+    for phase, found in counts.items():
+        record(f"{phase}: pods_total of the incident about shared, by namespace: "
+               f"{json.dumps(found, sort_keys=True)}")
+    namespace = next((ns for ns in counts["current"] if ns.endswith("-n")), None)
+    before = counts["count"].get(namespace)
+    after = counts["current"].get(namespace)
+    record(f"the exception: pods_total about shared, previous release "
+           f"{counts['previous'].get(namespace)}, this one {after}")
+    clause(isinstance(before, int) and isinstance(after, int) and before == after + 1,
+           f"a test with a Pod of another namespace naming the owner's UID shows the count "
+           f"before and after the correction: {before} and {after}")
 
 
 def bar3(args):
@@ -887,6 +1021,9 @@ def main():
     p.add_argument("since")
     p.add_argument("prefix")
     p.set_defaults(func=creates)
+    p = sub.add_parser("bar1")
+    p.add_argument("run")
+    p.set_defaults(func=bar1)
     p = sub.add_parser("bar3")
     p.add_argument("run")
     p.set_defaults(func=bar3)

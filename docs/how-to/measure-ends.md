@@ -68,15 +68,46 @@ one), pinned by digest; the script pulls nothing. `bar5-held`, `bar5-peak` and `
 Job name `registry.k8s.io/pause:3.10` for Pods that no node is ever chosen for, so it is never
 pulled.
 
-## Bars 1, 2 and 11
+## Bar 1: every switch off
 
-The script has no mode for these; each is covered elsewhere, or not yet:
+```sh
+tests/bench/measure-ends.sh bar1 --image kausa:bench --previous-image kausa:previous \
+  --count-image kausa:count --count-chart <that release's charts/kausa>
+```
 
-- **Bar 1, every switch off:** idle memory from `measure-start.sh --configs`'s `-defaults` line
-  against the previous release's binary on the same cluster; the `kubectl auth can-i` matrix
-  from the kind end-to-end test, in CI. The logs, Events and messages byte-identical to the
-  previous release's, and the count before and after the correction for a Pod of another
-  namespace, have no script: `bar12` shows the count with this release only. A follow-up.
+One scenario, run three times: Deployments `alone` and `shared` in `bench0029-n`, whose Pods ask
+for a node label no node has (`D005`), and a Pod `stray` in `bench0029-m` whose controller
+reference names `shared`'s UID, kept by a finalizer as in `bar12`; one `rollout-undo` Remediation
+about `alone`; two minutes after the third `incident` line, kausa's log, the Events in both
+namespaces, the messages and `/metrics` are saved, and the scenario goes. The first run is
+`--previous-image`, the second `--image`, both with this chart, `incidents.enabled`,
+`incidents.reportRemediations` and a JSON webhook on and `incidents.reportEnd` off (the chart's
+render with 0029's switches off is the previous release's). The fake endpoint answers its first
+hook 503; the script takes it before the first run, so that both see only 200. The third run is
+`--count-image` with `--count-chart` and its defaults: a release without the correction of
+`Pods now`, whose `incident` line carries `pods_total`.
+
+The summary compares the logs, the Events kausa wrote (`type`, `reason`, `action`, `note`,
+`reportingController`, `reportingInstance`, and `regarding` without its `uid` and
+`resourceVersion`), the webhook's bodies with their status and path, and `/metrics` (its comment
+lines and its series, without their values, which count what happened when), each as sorted lines
+of JSON, after this normalisation and no other: RFC 3339 times become `<TIME>`, UIDs `<UID>`, a
+scenario Pod's random suffix `<POD>` (its ReplicaSet's hash is the template's, the same in both
+runs), kausa's own Pod name `kausa-<POD>`; and, as the ADR's exception, in every line that names
+`shared`, `Pods now: N`, `pods_total`, `podsNow` and `pods_now` become `<COUNT>`. Lines are
+sorted because lines written concurrently, and Events as listed, have no fixed order. A
+difference prints up to 10 lines of each side. The count clause holds when the release without
+the correction counted the stray Pod for `bench0029-n`'s `shared` and this release does not:
+before is after plus one. About 20 minutes.
+
+Bar 1's other halves are elsewhere: idle memory from `measure-start.sh --configs`'s `-defaults`
+line against the previous release's binary on the same cluster (`bar1` records three readings
+per run, too), and the `kubectl auth can-i` matrix from the kind end-to-end test, in CI.
+
+## Bars 2 and 11
+
+The script has no mode for these; each is covered elsewhere:
+
 - **Bar 2, the switches on:** `tests/e2e/run.sh`, after its rows with `incidents.enabled` and
   `incidents.reportRemediations` on, upgrades with `incidents.reportEnd` on too, checks that kausa
   runs with `--report-end` and `--outcome-window-minutes 60`, and runs the same rows again: the

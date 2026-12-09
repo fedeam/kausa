@@ -1,7 +1,7 @@
 #!/bin/bash
-# ADR 0029's bars 3 to 10 and 12 (docs/adr/0029-incident-end-report.md, "Conditions of
+# ADR 0029's bars 1 and 3 to 10 and 12 (docs/adr/0029-incident-end-report.md, "Conditions of
 # acceptance"), measured in a kind cluster: docs/how-to/measure-ends.md says what each mode needs,
-# creates and prints, and which scripts cover bars 1, 2 and 11. Every mode ends with one PASS or
+# creates and prints, and which scripts cover bars 2 and 11. Every mode ends with one PASS or
 # FAIL line per clause of its bar, worded as the bar is, from tests/bench/ends_summary.py.
 set -euo pipefail
 
@@ -12,6 +12,11 @@ Usage: KAUSA_BENCH_CONTEXT=<context> measure-ends.sh <mode> [--image <repository
        measure-ends.sh kind-config
 
 Modes:
+  bar1        every 0029 switch off: one scenario (two unschedulable Deployments, one named by
+              a Pod of another namespace, one Remediation) run by --previous-image and by
+              --image with this chart, their logs, Events, messages and /metrics compared after
+              the normalisation the how-to lists; then by --count-image with --count-chart, the
+              count of the shared owner's Pods before the correction
   bar3        measure-incidents.sh bar4 with the switches on and the longest names: the fact
               queue's length, derived, and the memory the burst added
   bar4        the table at --checks Incidents, each with a pending rollout-undo check, at the
@@ -48,6 +53,9 @@ Options:
   --pods N         bar5: parked Pods, rounded up to 60 a step (default 10000)
   --checks N       bar4, bar5: failing Deployments and Remediations, at most 500
                    (default 500)
+  --previous-image R:T  bar1: the previous release's image, run with this chart
+  --count-image R:T     bar1: a release without the correction of Pods now
+  --count-chart DIR     bar1: that release's chart
   --window M       the outcome window in minutes, 20 to 360 (default 20)
   --holds "S ..."  bar5-held: the seconds each run holds the gets, 1 to 60 (default "2 3 4 6")
   --peak-bytes N   bar5-peak: the metadata bytes each ReplicaSet is padded to (default 1500000)
@@ -61,6 +69,9 @@ EOF
 MODE=""
 IMAGE=""
 TOOLS=""
+PREVIOUS=""
+COUNT_IMAGE=""
+COUNT_CHART=""
 BINARY=target/release/kausa
 PODS=10000
 CHECKS=500
@@ -73,13 +84,16 @@ while [ $# -gt 0 ]; do
     -h | --help) usage; exit 0 ;;
     --image) IMAGE=${2:-}; shift ;;
     --tools-image) TOOLS=${2:-}; shift ;;
+    --previous-image) PREVIOUS=${2:-}; shift ;;
+    --count-image) COUNT_IMAGE=${2:-}; shift ;;
+    --count-chart) COUNT_CHART=${2:-}; shift ;;
     --binary) BINARY=${2:-}; shift ;;
     --pods) number "$1" "${2:-}"; PODS=$2; shift ;;
     --checks) number "$1" "${2:-}"; CHECKS=$2; shift ;;
     --window) number "$1" "${2:-}"; WINDOW=$2; shift ;;
     --holds) HOLDS=${2:-}; shift ;;
     --peak-bytes) number "$1" "${2:-}"; PEAK_BYTES=$2; shift ;;
-    bar3 | bar4 | bar5 | bar5-held | bar5-peak | bar6 | bar7 | bar8 | bar9 | bar10 | bar12 \
+    bar1 | bar3 | bar4 | bar5 | bar5-held | bar5-peak | bar6 | bar7 | bar8 | bar9 | bar10 | bar12 \
       | kind-config)
       [ -z "$MODE" ] || { usage >&2; exit 2; }
       MODE=$1
@@ -114,6 +128,13 @@ case $MODE in
     [[ $TOOLS == *:* ]] || { echo "--tools-image takes repository:tag" >&2; exit 2; }
     ;;
 esac
+if [ "$MODE" = bar1 ]; then
+  for image in "$PREVIOUS" "$COUNT_IMAGE"; do
+    [[ $image == *:* ]] ||
+      { echo "bar1 needs --previous-image and --count-image, as repository:tag" >&2; exit 2; }
+  done
+  [ -f "$COUNT_CHART/Chart.yaml" ] || { echo "bar1 needs --count-chart, a chart" >&2; exit 2; }
+fi
 if [ "$MODE" = bar5-held ]; then
   [ -x "$BINARY" ] || { echo "no executable kausa at $BINARY" >&2; exit 2; }
 fi
@@ -139,6 +160,8 @@ INCIDENTS=incidents.kausa.fedeam.com
 REMEDIATIONS=remediations.kurita.fedeam.com
 SUMMARY="python3 -I tests/bench/ends_summary.py"
 GOOD='["sleep", "3600"]'
+# Pods that no node is ever chosen for name it, so it is never pulled.
+PAUSE=registry.k8s.io/pause:3.10
 BAD='["sh", "-c", "exit 1"]'
 # The end report's own metrics and those its bars read, scraped once a second.
 SCRAPED='^kausa_(tick_last_|incident_ends|end_notifications|notifications_total|watch_|records)'
@@ -190,19 +213,24 @@ incident_crd() {
 
 # Installs kausa with the end report, the remediation report and a webhook (the fake endpoint
 # of tests/e2e/lib.sh, on the host), and the helm arguments given; later ones override.
-ends_install() {
+ends_install() { ends_install_with "$IMAGE" "$@"; }
+ends_install_with() {
+  local image=$1
+  shift
   start_endpoint
   k create namespace "$NAMESPACE" >/dev/null
   # The webhook's URL and fake token go from files in WORK into the Secret, never to the output.
   k -n "$NAMESPACE" create secret generic kausa-notify --from-file=url="$WORK/notify-url" \
     --from-file=token="$WORK/notify-token" >/dev/null
   remediation_crd
-  install_kausa "$IMAGE" --set incidents.enabled=true --set incidents.reportRemediations=true \
-    --set incidents.reportEnd=true --set incidents.outcomeWindowMinutes="$WINDOW" \
-    --set notifications.enabled=true --set notifications.format=json \
-    --set notifications.existingSecret=kausa-notify --set notifications.tokenKey=token \
-    --set notifications.allowHttp=true --set notifications.maxPerHour=3600 "$@"
+  install_kausa "$image" "${BAR1_VALUES[@]}" "$@"
 }
+# The values of ends_install; bar1 installs twice with them.
+BAR1_VALUES=(--set incidents.enabled=true --set incidents.reportRemediations=true
+  --set incidents.reportEnd=true --set incidents.outcomeWindowMinutes="$WINDOW"
+  --set notifications.enabled=true --set notifications.format=json
+  --set notifications.existingSecret=kausa-notify --set notifications.tokenKey=token
+  --set notifications.allowHttp=true --set notifications.maxPerHour=3600)
 
 # The number of Incidents in the namespaces whose names start with $1.
 incidents_in() {
@@ -365,6 +393,77 @@ bar3() {
   [ -n "$inner" ] && [ -d "$inner" ] || fail "measure-incidents.sh bar4 named no run directory"
   echo "$inner" > "$RUN/incidents-run.txt"
   summarize bar3 "$inner"
+}
+
+# Bar 1's scenario in phase $1 (previous, current or count): Deployments alone and shared in
+# PREFIX-n, Pending for good, and a Pod in PREFIX-m whose controller reference names shared's UID,
+# kept by a finalizer when the garbage collector deletes it, as in bar12; with $2 "remediate", one
+# rollout-undo Remediation about alone. Then kausa's log, Events, messages and /metrics, and the
+# scenario goes.
+bar1_scenario() {
+  local phase=$1 n=$PREFIX-n m=$PREFIX-m uid lines=1 pin
+  pin='      nodeSelector: {bench.example.com/no-such-node: "true"}'
+  [ -f "$WORK/hooks.jsonl" ] && lines=$(($(wc -l < "$WORK/hooks.jsonl") + 1))
+  sleep 30
+  memory_thrice "$phase-idle"
+  k create namespace "$n" >/dev/null
+  k create namespace "$m" >/dev/null
+  IMAGE_OF=$PAUSE deploy_manifest alone "$n" 1 "$GOOD" "$pin" | k apply -f - >/dev/null
+  IMAGE_OF=$PAUSE deploy_manifest shared "$n" 1 "$GOOD" "$pin" | k apply -f - >/dev/null
+  uid=$(k -n "$n" get deploy shared -o jsonpath='{.metadata.uid}')
+  cat <<EOF | k create -f - >/dev/null
+apiVersion: v1
+kind: Pod
+metadata:
+  name: stray
+  namespace: $m
+  finalizers: [bench.example.com/hold]
+  ownerReferences:
+    - {apiVersion: apps/v1, kind: Deployment, name: shared, uid: $uid, controller: true}
+spec:
+  nodeSelector: {bench.example.com/no-such-node: "true"}
+  containers: [{name: app, image: $PAUSE, command: $GOOD}]
+EOF
+  wait_logged incident 3 900 "$RUN/kausa-$phase.log" ||
+    echo "$phase: fewer than 3 incident lines after 15 minutes"
+  if [ "${2:-}" = remediate ]; then
+    wait_incident_of "$n" alone 300 || fail "$phase: no Incident about alone"
+    remediate "$n" rollout-undo --objects alone
+  fi
+  sleep 120
+  save_log "" "$RUN/kausa-$phase.log"
+  kausa_metrics > "$RUN/metrics-$phase.txt"
+  k -n "$n" get events.events.k8s.io -o json > "$RUN/events-$phase-n.json"
+  k -n "$m" get events.events.k8s.io -o json > "$RUN/events-$phase-m.json"
+  [ -f "$WORK/hooks.jsonl" ] && hooks_copy "$lines" "$RUN/hooks-$phase.jsonl"
+  k -n "$m" patch pod stray --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null
+  k delete namespace "$n" "$m" --wait=true --timeout=300s >/dev/null
+  h uninstall "$RELEASE" -n "$NAMESPACE" --wait --timeout 300s >/dev/null
+}
+
+# Bar 1: the previous release's image and this one's, every 0029 switch off, with this chart
+# (whose render with them off is the previous release's); then a release without the
+# correction of Pods now, with its own chart and its defaults, for the count before it.
+bar1() {
+  local image
+  for image in "$PREVIOUS" "$COUNT_IMAGE"; do
+    kind load docker-image "$image" --name "$CLUSTER" >/dev/null
+  done
+  ends_install_with "$PREVIOUS" --set incidents.reportEnd=false
+  # The fake endpoint answers its first hook 503: taken here, so that both phases see only 200.
+  curl -fsS -o /dev/null -X POST --data '{}' "http://127.0.0.1:$PORT$HOOK_PATH" 2>/dev/null ||
+    [ "$(wc -l < "$WORK/hooks.jsonl")" = 1 ] || fail "the fake endpoint took no first hook"
+  bar1_scenario previous remediate
+  install_kausa "$IMAGE" "${BAR1_VALUES[@]}" --set incidents.reportEnd=false
+  bar1_scenario current remediate
+  on_exit "h uninstall $RELEASE -n $NAMESPACE --wait --timeout 300s >/dev/null 2>&1"
+  h install "$RELEASE" "$COUNT_CHART" -n "$NAMESPACE" --set rbac.scope=cluster \
+    --set image.repository="${COUNT_IMAGE%:*}" --set image.tag="${COUNT_IMAGE##*:}" \
+    --set image.pullPolicy=Never >/dev/null
+  k -n "$NAMESPACE" rollout status deploy/kausa --timeout 180s >/dev/null
+  wait_ready
+  bar1_scenario count
+  summarize bar1 "$RUN"
 }
 
 # The documents of kind $1 in the YAML stream on stdin, which thousands-of-pods.py writes.
@@ -867,6 +966,7 @@ EOF
 }
 
 case $MODE in
+  bar1) bar1 ;;
   bar3) bar3 ;;
   bar4) bar4 ;;
   bar5) bar5 ;;

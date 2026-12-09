@@ -262,6 +262,82 @@ def write(path, text):
         sink.write(text)
 
 
+class Bar1(unittest.TestCase):
+    """measure-ends.sh bar1's run directory: two phases of one scenario and a count phase."""
+
+    def incident(self, name, namespace, total, pod_hash="7c9d8f6b5", suffix="abcde"):
+        return {"ts": stamp(T0), "level": "info", "msg": "incident", "namespace": namespace,
+                "owner": {"apiVersion": "apps/v1", "kind": "Deployment", "name": name},
+                "pods_total": total, "first_seen": stamp(T0),
+                "sample": {"pod": f"{name}-{pod_hash}-{suffix}"},
+                "statement": f"{name} cannot be scheduled. Pods now: {total}."}
+
+    def phase(self, run, phase, shared, suffix, extra=None, note="alone cannot be scheduled."):
+        later = {"previous": 0, "current": 3600, "count": 7200}[phase]
+        write_lines(os.path.join(run, f"kausa-{phase}.log"), [
+            {"ts": stamp(T0 + later), "level": "info", "msg": "started", "version": "1"},
+            self.incident("alone", "bench0029-n", 1, suffix=suffix),
+            self.incident("shared", "bench0029-n", shared, suffix=suffix),
+            self.incident("shared", "bench0029-m", shared, suffix=suffix)] + (extra or []))
+        if phase == "count":
+            return
+        event = {"type": "Warning", "reason": "Detected", "note": note,
+                 "reportingController": "kausa.fedeam.com",
+                 "reportingInstance": f"kausa-5d8f7c6b9-{suffix}",
+                 "regarding": {"kind": "Deployment", "namespace": "bench0029-n", "name": "alone",
+                               "uid": f"{later:08x}-0000-4000-8000-000000000000"}}
+        write(os.path.join(run, f"events-{phase}-n.json"), json.dumps({"items": [event]}))
+        write(os.path.join(run, f"events-{phase}-m.json"), json.dumps({"items": []}))
+        body = {"type": "detected", "object": {"name": "shared"}, "facts": {"podsNow": shared},
+                "at": stamp(T0 + later)}
+        write_lines(os.path.join(run, f"hooks-{phase}.jsonl"),
+                    [{"status": 200, "path": "/hook/x", "body": json.dumps(body)}])
+        write(os.path.join(run, f"metrics-{phase}.txt"),
+              "# TYPE kausa_incidents_total counter\n"
+              f"kausa_incidents_total{{detection=\"D005\"}} {later}\n")
+
+    def run_dir(self, previous_note="alone cannot be scheduled.", count=2, extra=None):
+        run = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
+        self.phase(run, "previous", 1, "abcde", note=previous_note)
+        self.phase(run, "current", 1, "fghij", extra=extra)
+        self.phase(run, "count", count, "lmnop")
+        return run
+
+    def verdicts(self, run):
+        code, lines = summarize("bar1", run)
+        found = [line.split(": ", 1)[0] for line in lines
+                 if "byte-identical" in line or "before and after" in line]
+        self.assertEqual(len(found), 5, lines)
+        return code, found, lines
+
+    def test_runs_differing_only_in_times_uids_and_pod_suffixes_pass(self):
+        code, found, _ = self.verdicts(self.run_dir())
+        self.assertEqual((code, found), (0, ["PASS"] * 5))
+
+    def test_a_note_that_differs_fails_the_events_and_shows_both(self):
+        code, found, lines = self.verdicts(self.run_dir(previous_note="alone is pending."))
+        self.assertEqual((code, found), (1, ["PASS", "FAIL", "PASS", "PASS", "PASS"]))
+        self.assertTrue(any(line.startswith("RECORD: Events only in the previous release:")
+                            and "alone is pending." in line for line in lines), lines)
+
+    def test_a_log_line_only_in_this_release_fails_the_logs(self):
+        extra = [{"ts": stamp(T0), "level": "info", "msg": "something new"}]
+        code, found, _ = self.verdicts(self.run_dir(extra=extra))
+        self.assertEqual((code, found), (1, ["FAIL", "PASS", "PASS", "PASS", "PASS"]))
+
+    def test_the_shared_count_differs_only_where_the_exception_allows(self):
+        run = self.run_dir()
+        self.phase(run, "current", 2, "fghij")
+        code, found, _ = self.verdicts(run)
+        self.assertEqual(found[:3], ["PASS"] * 3)
+        self.assertEqual(found[4], "FAIL")
+
+    def test_a_count_equal_before_and_after_fails(self):
+        code, found, _ = self.verdicts(self.run_dir(count=1))
+        self.assertEqual((code, found[-1]), (1, "FAIL"))
+
+
 class Bar3(unittest.TestCase):
     """measure-incidents.sh bar4's run directory, as bar3 reads it."""
 
