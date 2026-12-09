@@ -695,17 +695,24 @@ def bar4(args):
         def delta(name, *labels):
             return int(total(after, name, *labels) - total(before, name, *labels))
 
-        reported = delta("kausa_remediation_notifications_total", 'outcome="sent"')
+        # A Remediation that passed the table's checks is accepted, its check pending, before its
+        # message is queued (src/remediations.rs, report): a message the full queue drops leaves
+        # it taken. 500 at once against a queue of 16 drop most, as the queue is meant to, so each
+        # outcome counts and "sent" alone is no proof. No gauge counts the accepted entries.
+        outcomes = {o: delta("kausa_remediation_notifications_total", f'outcome="{o}"')
+                    for o in ("sent", "dropped", "capped", "failed")}
+        taken = sum(outcomes.values())
         # A relist evaluates every record again and counts those already reported as
         # duplicates; any other reason means a Remediation was not taken.
         ignored = (delta("kausa_remediations_ignored_total")
                    - delta("kausa_remediations_ignored_total", 'reason="duplicate"'))
         ended = len(logged(os.path.join(run, f"kausa-{phase}.log"), "incident outcome"))
-        record(f"{phase}: remediation messages {reported}, Remediations ignored {ignored}, "
-               f"outcomes logged {ended}")
-        if reported < n or ignored or ended:
+        counts = ", ".join(f"{o} {c}" for o, c in outcomes.items())
+        record(f"{phase}: Remediations taken {taken} (remediation messages {counts}), "
+               f"Remediations ignored {ignored}, outcomes logged {ended}")
+        if taken < n or ignored or ended:
             UNMET.append(phase)
-            record(f"UNMET: {phase}: not {n} Remediations reported, each with its check pending")
+            record(f"UNMET: {phase}: not {n} Remediations taken, each with its check pending")
         idle, full = readings(found, f"{phase}-idle"), readings(found, f"{phase}-full")
         if idle is None or full is None:
             UNMET.append(phase)
@@ -746,6 +753,10 @@ def bar4(args):
             f"{SHARE_KIB}")
     if UNMET:
         not_shown(text, "a precondition is unmet")
+    elif share + 4 * noise < 0:
+        # Less memory with the ADR's fields than without them, beyond the readings' spread: the
+        # allocator's state, not the table, which RSS cannot attribute.
+        not_shown(text, "it is negative beyond the readings' spread, which RSS cannot attribute")
     elif share + 4 * noise <= SHARE_KIB:
         clause(True, text)
     elif share - 4 * noise > SHARE_KIB:

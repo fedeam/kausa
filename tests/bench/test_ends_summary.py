@@ -556,7 +556,7 @@ class Bar3(unittest.TestCase):
 class Bar4(unittest.TestCase):
     """measure-ends.sh bar4's run directory."""
 
-    def run_dir(self, off, on, spread=0, sent=500, ignored=0, duplicates=0, ended=0):
+    def run_dir(self, off, on, spread=0, sent=500, dropped=0, ignored=0, duplicates=0, ended=0):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
         rows = []
@@ -568,6 +568,7 @@ class Bar4(unittest.TestCase):
                   'kausa_remediation_notifications_total{outcome="sent"} 0\n')
             write(os.path.join(run, f"metrics-{phase}-after.txt"),
                   f'kausa_remediation_notifications_total{{outcome="sent"}} {sent}\n'
+                  f'kausa_remediation_notifications_total{{outcome="dropped"}} {dropped}\n'
                   f'kausa_remediations_ignored_total{{reason="duplicate"}} {duplicates}\n'
                   f'kausa_remediations_ignored_total{{reason="invalid"}} {ignored}\n')
             write_lines(os.path.join(run, f"kausa-{phase}.log"),
@@ -609,6 +610,19 @@ class Bar4(unittest.TestCase):
 
     def test_a_table_above_its_bar_is_not_shown_since_it_is_an_upper_bound(self):
         self.assertEqual(self.verdicts(self.run_dir(600, 640)), (0, "NOT SHOWN", "PASS"))
+
+    def test_remediations_whose_messages_the_full_queue_dropped_are_taken(self):
+        self.assertEqual(self.verdicts(self.run_dir(400, 440, sent=2, dropped=498)),
+                         (0, "PASS", "PASS"))
+
+    def test_fewer_remediations_taken_than_entries_leave_both_not_shown(self):
+        self.assertEqual(self.verdicts(self.run_dir(400, 440, sent=2, dropped=497)),
+                         (0, "NOT SHOWN", "NOT SHOWN"))
+
+    def test_a_share_negative_beyond_the_noise_is_not_shown(self):
+        # -212 KiB, ±16: RSS cannot attribute memory the ADR's fields would have saved.
+        self.assertEqual(self.verdicts(self.run_dir(412, 200, spread=4)),
+                         (0, "PASS", "NOT SHOWN"))
 
     def test_duplicates_from_a_relist_do_not_unmeet_it(self):
         self.assertEqual(self.verdicts(self.run_dir(400, 440, duplicates=500)),

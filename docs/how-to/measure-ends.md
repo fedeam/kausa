@@ -170,16 +170,19 @@ absolute worst case of 253 and 63 bytes in every field: the unit test
 `a_full_table_of_the_longest_entries_is_within_bar_3` in `src/incident_resource/table.rs`
 pins that one.
 
-The preconditions: `--checks` Remediations reported (`kausa_remediation_notifications_total`
-with `outcome="sent"`), none ignored but as a duplicate, no `incident outcome` line (each check
-still pending), 32 listed namespaces and `--checks` 500, the bar's entries; otherwise both
+The preconditions: `--checks` Remediations taken (`kausa_remediation_notifications_total` of every
+outcome; kausa accepts a Remediation, its check pending, before it queues the message, and the 500
+created at once against the queue of 16 drop most of their messages, as the queue is meant to: the
+summary records each outcome), none ignored but as a duplicate, no `incident outcome` line (each
+check still pending), 32 listed namespaces and `--checks` 500, the bar's entries; otherwise both
 clauses are `NOT SHOWN`. The table clause holds when the `on` phase's table and its margin are
-within 512 KiB; above, it is
-`NOT SHOWN`, since the figure holds the Pods, Deployments, Events and messages too. The share,
-`on` less `off`, a difference of two such differences, holds within 64 KiB less four times the
-spread, fails beyond 64 KiB plus four times the spread, and is `NOT SHOWN` between: an RSS
-spread of about 100 KiB, as 0028's runs saw, leaves it `NOT SHOWN`. The unit tests in
-`src/incident_resource/table.rs` and `src/outcome.rs` pin the bytes. About 1.5 hours.
+within 512 KiB; above, it is `NOT SHOWN`, since the figure holds the Pods, Deployments, Events and
+messages too. The share, `on` less `off`, a difference of two such differences, holds within 64 KiB
+less four times the spread, fails beyond 64 KiB plus four times the spread, and is `NOT SHOWN`
+between: an RSS spread of about 100 KiB, as 0028's runs saw, leaves it `NOT SHOWN`. A share below
+zero by more than four times the spread is `NOT SHOWN` too: the allocator's state, which RSS cannot
+attribute. The unit tests in `src/incident_resource/table.rs` and `src/outcome.rs` pin the bytes.
+About 1.5 hours.
 
 ## Bar 5: the tick
 
