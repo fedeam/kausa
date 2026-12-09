@@ -20,8 +20,9 @@ Modes:
   bar3        measure-incidents.sh bar4 with the switches on and the longest names: the fact
               queue's length, derived, and the memory the burst added
   bar4        the table at --checks Incidents, each with a pending rollout-undo check, at the
-              longest names in one listed namespace per 5 of them, with reportEnd off and then
-              on in one install: the memory each phase's table added, and the difference
+              longest names in 32 listed namespaces, the most kausa accepts, with reportEnd off
+              and then on in one install: the memory each phase's table added, and the
+              difference
   bar5        about 10,000 parked Pods and 500 failing Deployments, 500 rollout-undo
               Remediations created at once, kausa stopped once for 15 seconds: the ticks their
               acceptances spread over (from their creates in the audit log), the tick gauges,
@@ -512,9 +513,11 @@ bar4_phase() {
 }
 
 bar4() {
-  local namespaces=$(((CHECKS + 4) / 5))
+  # 32 listed namespaces, the most kausa accepts (MAX_NAMESPACES in src/cli.rs).
+  local per=$(((CHECKS + 31) / 32)) namespaces
+  namespaces=$(((CHECKS + per - 1) / per))
   python3 tests/bench/thousands-of-pods.py --prefix "$PREFIX" --failing "$CHECKS" --longest \
-    --per-namespace 5 > "$WORK/fixture.yaml"
+    --per-namespace "$per" > "$WORK/fixture.yaml"
   documents_of Namespace < "$WORK/fixture.yaml" | k create -f - >/dev/null
   k get namespaces -o name | sed -n "s|^namespace/\($PREFIX-failing-.*\)|\1|p" |
     paste -sd, - > "$WORK/listed.txt"

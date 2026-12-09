@@ -146,10 +146,11 @@ pins the queue's bytes. 30 to 60 minutes.
 tests/bench/measure-ends.sh bar4 --image kausa:bench
 ```
 
-It creates 100 namespaces of the longest names with 5 failing Deployments each (`--checks`
-divided by 5, rounded up), installs kausa with the end report off and `rbac.scope=namespaced`
-listing them, then, twice, first with `incidents.reportEnd=false`, then after `helm upgrade` with
-it on, which restarts kausa: one minute idle, three readings of the memory 10 seconds apart, the
+It creates 32 namespaces of the longest names, the most kausa accepts (`MAX_NAMESPACES` in
+`src/cli.rs`), with up to 16 failing Deployments each (`--checks` divided by 32, rounded up),
+installs kausa with the end report off and `rbac.scope=namespaced` listing them, then, twice,
+first with `incidents.reportEnd=false`, then after `helm upgrade` with it on, which restarts
+kausa: one minute idle, three readings of the memory 10 seconds apart, the
 Deployments, their Incidents, one `rollout-undo` Remediation each, one minute, three readings
 again; then the Deployments, Remediations and Incidents go and the namespaces stay. Each phase's
 table is the median of the full readings less the median of the idle ones, `±` twice the largest
@@ -164,7 +165,7 @@ pins that one.
 
 The preconditions: `--checks` Remediations reported (`kausa_remediation_notifications_total`
 with `outcome="sent"`), none ignored but as a duplicate, no `incident outcome` line (each check
-still pending), 100 listed namespaces and `--checks` 500, the bar's entries; otherwise both
+still pending), 32 listed namespaces and `--checks` 500, the bar's entries; otherwise both
 clauses are `NOT SHOWN`. The table clause holds when the `on` phase's table and its margin are
 within 512 KiB; above, it is
 `NOT SHOWN`, since the figure holds the Pods, Deployments, Events and messages too. The share,

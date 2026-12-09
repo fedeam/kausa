@@ -661,9 +661,9 @@ def bar4(args):
                f"readings), the readings' spread at most {noise} KiB")
     # A median is off by at most the readings' spread, so a difference of two medians by twice
     # that, and the share, a difference of two such differences, by four times.
-    if args.namespaces < 100:
+    if args.namespaces < 32:
         UNMET.append("namespaces")
-        record(f"UNMET: {args.namespaces} listed namespaces, not 100")
+        record(f"UNMET: {args.namespaces} listed namespaces, not 32, the most kausa accepts")
     if n < 500:
         UNMET.append("checks")
         record(f"UNMET: {n} entries, not the bar's 500")

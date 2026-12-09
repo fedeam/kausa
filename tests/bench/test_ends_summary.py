@@ -518,7 +518,7 @@ class Bar4(unittest.TestCase):
         write(os.path.join(run, "memory.txt"), "\n".join(rows) + "\n")
         return run
 
-    def verdicts(self, run, namespaces="100", checks="500"):
+    def verdicts(self, run, namespaces="32", checks="500"):
         code, lines = summarize("bar4", run, checks, namespaces)
         table = [line for line in lines if f"0028's table at {checks} entries" in line]
         share = [line for line in lines if "this ADR's share" in line]
@@ -566,7 +566,7 @@ class Bar4(unittest.TestCase):
                          (0, "NOT SHOWN", "NOT SHOWN"))
 
     def test_too_few_namespaces_leave_both_not_shown(self):
-        self.assertEqual(self.verdicts(self.run_dir(400, 440), namespaces="99"),
+        self.assertEqual(self.verdicts(self.run_dir(400, 440), namespaces="31"),
                          (0, "NOT SHOWN", "NOT SHOWN"))
 
 
