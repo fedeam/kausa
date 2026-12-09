@@ -518,6 +518,10 @@ EOF
   sleep 120
   save_log "" "$RUN/kausa-$phase.log"
   kausa_metrics > "$RUN/metrics-$phase.txt"
+  # Every Warning of the cluster, which kausa_records{kind="events"} samples; it holds other
+  # namespaces' Events, so the summary reads only its count.
+  k get events.events.k8s.io -A --field-selector type=Warning -o json \
+    > "$RUN/events-$phase-all.json"
   k -n "$n" get events.events.k8s.io -o json > "$RUN/events-$phase-n.json"
   k -n "$m" get events.events.k8s.io -o json > "$RUN/events-$phase-m.json"
   [ -f "$WORK/hooks.jsonl" ] && hooks_copy "$lines" "$RUN/hooks-$phase.jsonl"

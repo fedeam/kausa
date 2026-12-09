@@ -345,7 +345,7 @@ class Bar1(unittest.TestCase):
                 "reportingInstance": f"kausa-5d8f7c6b9-{suffix}"}
 
     def phase(self, run, phase, shared, suffix, extra=None, note="alone cannot be scheduled.",
-              event=None, metric=3, raw=None):
+              event=None, metric=3, raw=None, held=(4, 2), tracked=1):
         later = {"previous": 0, "current": 3600, "count": 7200}[phase]
         log = [{"ts": stamp(T0 + later), "level": "info", "msg": "started", "version": "1"},
                self.incident("alone", "bench0029-n", 1, suffix=suffix),
@@ -367,7 +367,18 @@ class Bar1(unittest.TestCase):
               "# TYPE kausa_incidents_total counter\n"
               f"kausa_incidents_total{{detection=\"D005\"}} {metric}\n"
               "# TYPE kausa_tick_last_start_timestamp_seconds gauge\n"
-              f"kausa_tick_last_start_timestamp_seconds {T0 + later}.25\n")
+              f"kausa_tick_last_start_timestamp_seconds {T0 + later + 0.25}\n"
+              "# TYPE kausa_records gauge\n"
+              f"kausa_records{{kind=\"events\"}} {held[0]}\n"
+              "# TYPE kausa_owner_cache_entries gauge\n"
+              f"kausa_owner_cache_entries {held[1]}\n"
+              "# TYPE kausa_tracked_incidents gauge\n"
+              f"kausa_tracked_incidents {tracked}\n")
+        warnings = [{"type": "Warning", "reportingController": controller,
+                     "series": {"lastObservedTime": stamp(T0 + later - age)}}
+                    for controller, age in (("default-scheduler", 30),
+                                            ("default-scheduler", 900), ("kausa", 30))]
+        write(os.path.join(run, f"events-{phase}-all.json"), json.dumps({"items": warnings}))
 
     def run_dir(self, count=2, **current):
         run = tempfile.mkdtemp()
@@ -452,6 +463,24 @@ class Bar1(unittest.TestCase):
 
     def test_a_changed_metric_value_fails_the_metrics(self):
         code, found, _ = self.verdicts(self.run_dir(metric=4))
+        self.assertEqual((code, found), (1, ["PASS", "PASS", "PASS", "FAIL", "PASS"]))
+
+    def test_held_gauges_that_differ_pass_and_are_recorded(self):
+        """kausa_records and kausa_owner_cache_entries sample the cluster at the last tick."""
+        code, found, lines = self.verdicts(self.run_dir(held=(5, 3)))
+        self.assertEqual((code, found), (0, ["PASS"] * 5))
+        for line in ('RECORD: previous: held at the last tick, not compared: '
+                     'kausa_records{kind="events"} 4',
+                     'RECORD: current: held at the last tick, not compared: '
+                     'kausa_records{kind="events"} 5',
+                     "RECORD: current: held at the last tick, not compared: "
+                     "kausa_owner_cache_entries 3",
+                     "RECORD: current: Warnings of any namespace, not kausa's, last seen at most "
+                     "600 s before the last tick: 1"):
+            self.assertIn(line, lines)
+
+    def test_any_other_gauge_that_differs_fails_the_metrics(self):
+        code, found, _ = self.verdicts(self.run_dir(tracked=2))
         self.assertEqual((code, found), (1, ["PASS", "PASS", "PASS", "FAIL", "PASS"]))
 
     def test_the_shared_count_differs_only_where_the_exception_allows(self):

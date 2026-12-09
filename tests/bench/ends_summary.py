@@ -426,6 +426,12 @@ VERSION = re.compile(r'("resourceVersion":\s*)"[0-9]+"')
 # /metrics: the values of the gauges that hold a Unix time, the only values that differ between
 # two runs of one scenario once it has settled.
 STAMP = re.compile(r"^(kausa_[a-z_]*_timestamp_seconds(\{[^}]*\})?) [0-9.e+]+$")
+# /metrics: the gauges of what the last tick held, which sample the whole cluster at that tick
+# (kausa_records{kind="events"} counts every Warning of any namespace still fresh), so their values
+# hang on the scrape's time, not on the scenario. bar1 records them instead of comparing them.
+HELD = re.compile(r"^((kausa_records|kausa_owner_cache_entries)(\{[^}]*\})?) ([0-9.e+]+)$")
+# How long kausa keeps an Event as a signal after it was last seen (EVENT_FRESHNESS, src/run.rs).
+FRESH = 600
 
 
 def normal(text):
@@ -497,12 +503,43 @@ def kausa_events(run, phase):
 
 def exposition(run, phase):
     """/metrics, every line in the order served, values included, the timestamp gauges' values
-    as <TIME>."""
+    as <TIME> and the HELD gauges' as <HELD>."""
     path = os.path.join(run, f"metrics-{phase}.txt")
     if not os.path.exists(path):
         return []
     with open(path, encoding="utf-8") as source:
-        return [STAMP.sub(r"\1 <TIME>", normal(line.rstrip("\n"))) for line in source]
+        return [HELD.sub(r"\1 <HELD>", STAMP.sub(r"\1 <TIME>", normal(line.rstrip("\n"))))
+                for line in source]
+
+
+def held_values(run, phase):
+    """The HELD series of metrics-{phase}.txt and their values, as served."""
+    path = os.path.join(run, f"metrics-{phase}.txt")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as source:
+        return [" ".join(m.group(1, 4)) for m in map(HELD.match, source.read().splitlines()) if m]
+
+
+def fresh_warnings(run, phase):
+    """How many Warnings of events-{phase}-all.json, of any namespace and not kausa's, were last
+    seen at most FRESH seconds before the last tick of metrics-{phase}.txt; None without both."""
+    tick = metrics(os.path.join(run, f"metrics-{phase}.txt")).get(
+        "kausa_tick_last_start_timestamp_seconds")
+    path = os.path.join(run, f"events-{phase}-all.json")
+    if tick is None or not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as source:
+        items = json.load(source)["items"]
+    count = 0
+    for event in items:
+        if "kausa" in (event.get("reportingController") or ""):
+            continue
+        seen = ((event.get("series") or {}).get("lastObservedTime")
+                or event.get("deprecatedLastTimestamp") or event.get("eventTime"))
+        if seen and 0 <= tick - parse_time(seen) <= FRESH:
+            count += 1
+    return count
 
 
 def hook_bodies(run, phase):
@@ -545,11 +582,17 @@ def bar1(args):
         if incidents < 2 or not sides[phase]["Events"] or not sides[phase]["messages"]:
             UNMET.append(phase)
             record(f"UNMET: {phase}: fewer than 2 incidents, or no Event or message")
+        for series in held_values(run, phase):
+            record(f"{phase}: held at the last tick, not compared: {series}")
+        fresh = fresh_warnings(run, phase)
+        record(f"{phase}: Warnings of any namespace, not kausa's, last seen at most {FRESH} s "
+               f"before the last tick: {'not read' if fresh is None else fresh}")
     for what, how in (("logs", "every line, JSON or not, in its source's order"),
                       ("Events", "whole, in kubectl's order"),
                       ("messages", "status, path and raw body, in their source's order"),
-                      ("/metrics", "every line in the order served, values included, scraped "
-                       "after the scenario settled")):
+                      ("/metrics", "every line in the order served, values included but "
+                       "those of kausa_records and kausa_owner_cache_entries, scraped after the "
+                       "scenario settled")):
         before, after = sides["previous"][what], sides["current"][what]
         if before != after:
             for gone, new in zip(before, after):
