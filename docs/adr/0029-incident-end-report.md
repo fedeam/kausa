@@ -865,10 +865,11 @@ before this ADR is accepted, and after 0028's bars:
    accepts.
 5. **The tick in kind** with 10,000 Pods and 500 pending `rollout-undo` checks, accepted in one
    tick, takes less than 1 second. The `get`s of `replicasets` that point 2's read slot makes in
-   that hour are counted against its bound, starts at least 312.5 ms apart, also after the run loop
-   was held, with r, the `get`s it starts per tick; the time from each tick to the next stays the
-   tick's own while they run, with the API server answering and with its answers held past 5
-   seconds; and the read slot's size is recorded. Both times are read from point 6's gauges of the
+   that hour are counted against its bound, started at least 312.5 ms apart by kausa's clock, also
+   after the run loop was held, which a paused-time test shows; at the API server, at most 16 in
+   any 5 seconds, with the smallest gap between receipts recorded; with r, the `get`s it starts per
+   tick; the time from each tick to the next stays the tick's own while they run, with the API
+   server answering and with its answers held past 5 seconds; and the read slot's size is recorded. Both times are read from point 6's gauges of the
    tick, scraped once a second: every `kausa_tick_last_duration_seconds` under 1 second, and every
    difference of two successive `kausa_tick_last_start_timestamp_seconds` within 5 seconds ±
    250 ms. The tolerance is under the read slot's spacing of 312.5 ms, so one `get` awaited in the
