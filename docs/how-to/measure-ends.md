@@ -218,8 +218,15 @@ instead of `PASS`, and the summary exits 1. The clauses:
 - no two scrapes more than 5 seconds apart;
 - every difference of two successive `kausa_tick_last_start_timestamp_seconds` within 5 seconds
   ± 250 ms, the stop excepted;
-- the `get`s in that hour within the slot's bound, at most 16 started in any 5 seconds, starts
-  at least 312.5 ms apart, and again after the loop was held.
+- the `get`s in that hour within the slot's bound, and at most 16 received in any 5 seconds, also
+  in the 60 seconds after the loop was held.
+
+The spacing of 312.5 ms is bounded by kausa's clock (ADR 0029's bar 5): kausa takes a read's start
+when it schedules it and the request leaves on its first poll, so the API server's receipts can
+come closer after a hold or an idle spell. The paused-time test
+`the_read_slot_starts_its_gets_at_least_312_5_ms_apart_also_after_the_loop_was_held` in
+`src/run.rs` shows the bar; the summary records the receipts' gaps under 312.5 ms, how many, the
+smallest and, for each short of it by more than 2 ms, the gap before it.
 
 The start gauge is wall-clock time, the usual unit of a timestamp gauge, and the 5-second clause
 is a difference of two of them: a step of the node's clock during a run (an NTP correction, a

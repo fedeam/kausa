@@ -251,11 +251,37 @@ class Bar5(unittest.TestCase):
         self.assertEqual(status, 0, lines)
         self.assertFalse([line for line in lines if "owner lookup, which" in line], lines)
 
-    def test_an_owner_lookup_beside_a_read_fails_with_its_note(self):
+    def test_a_receipt_under_the_spacing_is_recorded_not_judged(self):
         status, lines = self.judge(self.reads() + [T0 + 10.1])
+        self.assertEqual(status, 0, lines)
+        self.assertIn("RECORD: receipts: 1 of 1000 gaps under 312.5 ms, smallest 100.0 ms (the "
+                      "bar is kausa's own starts, which the paused-time test shows)", lines)
+        self.assertIn(f"RECORD: receipts: 100.0 ms at {T0 + 10:.3f}; the gap before it: none, "
+                      "the first", lines)
+        self.assertFalse([line for line in lines if "312.5 ms apart" in line], lines)
+
+    def test_a_late_receipt_after_the_hold_is_recorded_with_the_gap_before_it(self):
+        # The first get after the CONT reaches the server 40 ms late, the next on time.
+        held = T0 + 300
+        gets = [t for t in self.reads() if not held <= t < held + 20]
+        gets += [held + 16.04, held + 16.3125]
+        status, lines = self.judge(gets)
+        self.assertEqual(status, 0, lines)
+        for where in ("", " also after the run loop was held"):
+            self.assertIn(f"RECORD: receipts{where}: 272.5 ms at {held + 16.04:.3f}; the gap "
+                          "before it: 16540.0 ms", lines)
+
+    def test_more_than_16_in_5_seconds_fail_also_after_the_hold(self):
+        held = T0 + 300
+        burst = [held + 20 + i * 0.25 for i in range(17)]
+        status, lines = self.judge([t for t in self.reads() if not held + 19 < t < held + 25]
+                                   + burst)
         self.assertEqual(status, 1, lines)
-        self.assertTrue([line for line in lines
-                         if line.startswith("FAIL: starts at least 312.5 ms apart (")], lines)
+        self.assertTrue([line for line in lines if line.startswith(
+            "FAIL: at most 16 started in any half-open 5 seconds (most: 17)")], lines)
+        self.assertTrue([line for line in lines if line.startswith(
+            "FAIL: at most 16 started in any half-open 5 seconds also after the run loop was "
+            "held (")], lines)
         self.assertTrue([line for line in lines if "owner lookup, which" in line], lines)
 
     def test_a_scrape_stamped_as_the_loop_is_held_does_not_judge_the_hold(self):
