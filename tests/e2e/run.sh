@@ -2605,8 +2605,9 @@ for line in log.splitlines():
   printf '%s\n' "$args" | awk 'prev == "--outcome-window-minutes" && $0 == "60" { ok = 1 }
     { prev = $0 } END { exit !ok }' ||
     fail "the kausa Pod does not run with --outcome-window-minutes 60"
+  # report_rules_are checks the Incidents' rule too, before the Remediations' one, which stays
+  # the last rule while the report is on: incident_rules_are would need it last.
   report_rules_are on
-  incident_rules_are on
   report_rows
   h upgrade "$RELEASE" charts/kausa -n "$NAMESPACE" --wait --timeout 180s --reuse-values \
     --set incidents.reportEnd=false
