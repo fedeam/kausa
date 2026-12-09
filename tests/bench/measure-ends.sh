@@ -259,6 +259,41 @@ remediate() {
     $SUMMARY remediations "$prefix" "$action" "$(utc_now)" "$@" | k create -f - >/dev/null
 }
 
+# Returns once kausa_tick_last_start_timestamp_seconds changes, as a tick starts; fails after
+# 30 seconds.
+wait_tick_start() {
+  local first
+  first=$(metric_now kausa_tick_last_start_timestamp_seconds)
+  for _ in $(seq 1 300); do
+    [ "$(metric_now kausa_tick_last_start_timestamp_seconds)" = "$first" ] || return 0
+    sleep 0.1
+  done
+  fail "no tick started within 30 seconds"
+}
+
+# As remediate, but right after a tick starts and by 20 kubectl processes at once, so that one
+# tick accepts them all (bar 5's precondition): one create after another took 7.7 seconds for
+# 500, more than a tick.
+remediate_at_once() {
+  local prefix=$1 action=$2 file pids=() pid
+  k get "$INCIDENTS" -A -o json |
+    $SUMMARY remediations "$prefix" "$action" "$(utc_now)" > "$WORK/remediations.json"
+  python3 -I -c '
+import json, sys
+items = json.load(open(sys.argv[1], encoding="utf-8"))["items"]
+for i in range(20):
+    with open(f"{sys.argv[2]}/remediations-{i:02d}.json", "w", encoding="utf-8") as sink:
+        json.dump({"apiVersion": "v1", "kind": "List", "items": items[i::20]}, sink)
+' "$WORK/remediations.json" "$WORK"
+  wait_tick_start
+  for file in "$WORK"/remediations-[0-9][0-9].json; do
+    k create -f "$file" >/dev/null &
+    pids+=("$!")
+  done
+  # Only these children: a bare wait would wait for the metrics scraper too.
+  for pid in "${pids[@]}"; do wait "$pid" || fail "a create of Remediations failed"; done
+}
+
 # The number of kausa's log lines in file $1 whose msg is $2.
 logged() {
   python3 -I -c '
@@ -550,8 +585,8 @@ bar5() {
   scrape_metrics "$RUN/metrics-1hz.txt" "$SCRAPED"
   record_memory before "$RUN/memory.txt"
   since=$(utc_now)
-  echo "creating $CHECKS rollout-undo Remediations at once"
-  remediate "$PREFIX-failing-" rollout-undo
+  echo "creating $CHECKS rollout-undo Remediations at once, right after a tick starts"
+  remediate_at_once "$PREFIX-failing-" rollout-undo
   sleep 20
   record_memory accepted "$RUN/memory.txt"
   # The run loop held once while the read slot is busy: its later starts must keep their spacing.
