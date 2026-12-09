@@ -223,10 +223,11 @@ ends_install_with() {
   k -n "$NAMESPACE" create secret generic kausa-notify --from-file=url="$WORK/notify-url" \
     --from-file=token="$WORK/notify-token" >/dev/null
   remediation_crd
-  install_kausa "$image" "${BAR1_VALUES[@]}" "$@"
+  install_kausa "$image" "${ENDS_VALUES[@]}" "$@"
 }
-# The values of ends_install; bar1 installs twice with them.
-BAR1_VALUES=(--set incidents.enabled=true --set incidents.reportRemediations=true
+# The values of ends_install, for every mode that installs with it; bar1 also installs its
+# current phase with them through install_kausa.
+ENDS_VALUES=(--set incidents.enabled=true --set incidents.reportRemediations=true
   --set incidents.reportEnd=true --set incidents.outcomeWindowMinutes="$WINDOW"
   --set notifications.enabled=true --set notifications.format=json
   --set notifications.existingSecret=kausa-notify --set notifications.tokenKey=token
@@ -456,7 +457,7 @@ bar1() {
   curl -fsS -o /dev/null -X POST --data '{}' "http://127.0.0.1:$PORT$HOOK_PATH" 2>/dev/null ||
     [ "$(wc -l < "$WORK/hooks.jsonl")" = 1 ] || fail "the fake endpoint took no first hook"
   bar1_scenario previous remediate
-  install_kausa "$IMAGE" "${BAR1_VALUES[@]}" --set incidents.reportEnd=false
+  install_kausa "$IMAGE" "${ENDS_VALUES[@]}" --set incidents.reportEnd=false
   bar1_scenario current remediate
   on_exit "h uninstall $RELEASE -n $NAMESPACE --wait --timeout 300s >/dev/null 2>&1"
   h install "$RELEASE" "$COUNT_CHART" -n "$NAMESPACE" --set rbac.scope=cluster \
