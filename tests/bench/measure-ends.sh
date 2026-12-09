@@ -865,7 +865,10 @@ role["rules"] = [r for r in role["rules"] if r["resources"]]
 role["metadata"] = {"name": role["metadata"]["name"], "namespace": role["metadata"]["namespace"]}
 print(json.dumps(role))
 ' | k replace -f - >/dev/null
-  wait_logged "incident closed" "$(wc -l < "$RUN/opened.txt")" 300 "$RUN/kausa.log" || true
+  # An open watch sees the refusal only when it is made again, up to 290 seconds later
+  # (kube-runtime's watch timeout); a state incident then closes more than 330 seconds after its
+  # last signal.
+  wait_logged "incident closed" "$(wc -l < "$RUN/opened.txt")" 900 "$RUN/kausa.log" || true
   sleep 30
   save_log "" "$RUN/kausa.log"
   summarize bar8 "$RUN" "$ns"
