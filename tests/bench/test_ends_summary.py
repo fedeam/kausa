@@ -484,12 +484,16 @@ class Bar4(unittest.TestCase):
         write(os.path.join(run, "memory.txt"), "\n".join(rows) + "\n")
         return run
 
-    def verdicts(self, run, namespaces="100"):
-        code, lines = summarize("bar4", run, "500", namespaces)
-        table = [line for line in lines if "0028's table at 500" in line]
+    def verdicts(self, run, namespaces="100", checks="500"):
+        code, lines = summarize("bar4", run, checks, namespaces)
+        table = [line for line in lines if f"0028's table at {checks} entries" in line]
         share = [line for line in lines if "this ADR's share" in line]
         self.assertEqual((len(table), len(share)), (1, 1), lines)
         return code, table[0].split(": ", 1)[0], share[0].split(": ", 1)[0]
+
+    def test_fewer_than_500_entries_leave_both_not_shown(self):
+        self.assertEqual(self.verdicts(self.run_dir(400, 440, sent=496), checks="496"),
+                         (0, "NOT SHOWN", "NOT SHOWN"))
 
     def test_a_table_and_a_share_within_the_bars_pass(self):
         self.assertEqual(self.verdicts(self.run_dir(400, 440)), (0, "PASS", "PASS"))

@@ -164,8 +164,9 @@ pins that one.
 
 The preconditions: `--checks` Remediations reported (`kausa_remediation_notifications_total`
 with `outcome="sent"`), none ignored but as a duplicate, no `incident outcome` line (each check
-still pending) and 100 listed namespaces; otherwise both clauses are `NOT SHOWN`. The table
-clause holds when the `on` phase's table and its margin are within 512 KiB; above, it is
+still pending), 100 listed namespaces and `--checks` 500, the bar's entries; otherwise both
+clauses are `NOT SHOWN`. The table clause holds when the `on` phase's table and its margin are
+within 512 KiB; above, it is
 `NOT SHOWN`, since the figure holds the Pods, Deployments, Events and messages too. The share,
 `on` less `off`, a difference of two such differences, holds within 64 KiB less four times the
 spread, fails beyond 64 KiB plus four times the spread, and is `NOT SHOWN` between: an RSS

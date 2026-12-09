@@ -663,6 +663,9 @@ def bar4(args):
     if args.namespaces < 100:
         UNMET.append("namespaces")
         record(f"UNMET: {args.namespaces} listed namespaces, not 100")
+    if n < 500:
+        UNMET.append("checks")
+        record(f"UNMET: {n} entries, not the bar's 500")
     if "on" not in added or "off" not in added:
         not_shown(f"0028's table at {n} entries", "a phase has no memory readings")
         return
