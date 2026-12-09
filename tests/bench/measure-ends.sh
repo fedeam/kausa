@@ -870,8 +870,25 @@ print(json.dumps(role))
   summarize bar8 "$RUN" "$ns"
 }
 
+# Waits up to $3 seconds for a new term after Pod $1, whose container had restarted $2 times, was
+# killed: another holder, or Pod $1's restarted container, which takes back at once the Lease that
+# still names its Pod (src/leader/pure.rs, standby). Sets new_holder and took.
+wait_new_term() {
+  local since=$SECONDS
+  while :; do
+    new_holder=$(holder)
+    if [ -n "$new_holder" ] &&
+      { [ "$new_holder" != "$1" ] || [ "$(restart_count "$1")" -gt "$2" ]; }; then
+      took=$((SECONDS - since))
+      return 0
+    fi
+    [ $((SECONDS - since)) -lt "$3" ] || return 1
+    sleep 0.5
+  done
+}
+
 bar9() {
-  local ns=$PREFIX-leader first pid
+  local ns=$PREFIX-leader first pid restarts
   # kausa_metrics then reads the Lease holder's Pod.
   REPLICAS=2
   ends_install --set replicaCount=2
@@ -885,8 +902,9 @@ bar9() {
   echo "killing the leader, $leader"
   pid=$(node_pids "$leader" | head -n 1)
   [ -n "$pid" ] || fail "no process of the leader $leader on the node"
+  restarts=$(restart_count "$leader")
   node_signal KILL "$pid"
-  wait_other_holder "$leader" 120 || fail "no new leader within 120 seconds"
+  wait_new_term "$leader" "$restarts" 120 || fail "no new term within 120 seconds"
   echo "new leader: $new_holder, after $took seconds"
   local deadline=$((SECONDS + 900))
   until incident_lines "$ns" | awk -v f="$first" '$1 == "crash" && $3 != f { n = 1 }

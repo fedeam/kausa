@@ -317,7 +317,9 @@ tests/bench/measure-ends.sh bar9 --image kausa:bench --tools-image "$TOOLS_IMAGE
 ```
 
 Two replicas; an open `D001` with a pending check; the leader's process killed on the node. The
-new leader creates its own Incident; the Deployment is then undone by hand. The clauses: no
+new term's leader is the standby or the killed Pod's restarted container, which takes back at
+once the Lease that still names its Pod; it creates its own Incident; the
+Deployment is then undone by hand. The clauses: no
 `closed` and no `outcome` for the first Incident, and one `closed` for the new one more than 330
 and at most 335 seconds after its last signal. A message names no Incident: the summary tells
 them apart by `first_seen`. About 20 minutes.
