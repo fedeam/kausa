@@ -213,7 +213,7 @@ class Bar5(unittest.TestCase):
     """`bar5`: the gets of replicasets from the audit log, owner lookups and all, and the
     precondition that one tick accepted the 500 checks."""
 
-    def judge(self, gets, made=None, held_ticks=False, long_tick=None):
+    def judge(self, gets, made=None, held_ticks=False, long_tick=None, throttled=None):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
         held = T0 + 300
@@ -231,6 +231,16 @@ class Bar5(unittest.TestCase):
         write_lines(os.path.join(run, "creates.jsonl"), [
             {"namespace": f"bench0029-failing-{i}", "name": f"kurita.{i}", "received": rfc3339(at)}
             for i, at in enumerate(made)])
+        if throttled is not None:
+            # cpu.stat once a second, each reading the counters at its time: 10 periods a
+            # second, each throttled 8 ms for the two seconds from `throttled`.
+            with open(os.path.join(run, "cpu-stat-1hz.txt"), "w", encoding="utf-8") as sink:
+                hit = 0
+                for at in range(int(T0), int(T0) + 1200):
+                    hit += 10 if throttled < at <= throttled + 2 else 0
+                    sink.write(f"{at} usage_usec {at - int(T0)}\n{at} nr_periods "
+                               f"{10 * (at - int(T0))}\n{at} nr_throttled {hit}\n"
+                               f"{at} throttled_usec {8000 * hit}\n")
         return summarize("bar5", run, "bench0029-failing-", "500")
 
     def reads(self):
@@ -260,6 +270,14 @@ class Bar5(unittest.TestCase):
         self.assertTrue([line for line in lines if line.startswith(
             "FAIL: every kausa_tick_last_duration_seconds under 1 second (max 1.5000 s")], lines)
         self.assertEqual(status, 1, lines)
+
+    def test_the_throttling_around_a_long_tick_is_recorded(self):
+        _, lines = self.judge(self.reads(), long_tick=T0 + 600, throttled=T0 + 600)
+        self.assertIn("RECORD: cpu.stat over 1199 s: nr_periods 11990, nr_throttled 20, "
+                      "throttled_usec 160000", lines)
+        self.assertIn(f"RECORD: tick at {T0 + 600:.2f} took 1.5000 s; cpu.stat from "
+                      f"{int(T0) + 600} to {int(T0) + 603}: nr_throttled 20 of 30 periods, "
+                      "throttled_usec 160000", lines)
 
     def test_remediations_created_within_one_tick_pass_the_precondition(self):
         status, lines = self.judge(self.reads())

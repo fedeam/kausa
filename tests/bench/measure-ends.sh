@@ -60,6 +60,8 @@ Options:
   --window M       the outcome window in minutes, 20 to 360 (default 20)
   --holds "S ..."  bar5-held: the seconds each run holds the gets, 1 to 60 (default "2 3 4 6")
   --peak-bytes N   bar5-peak: the metadata bytes each ReplicaSet is padded to (default 1500000)
+  --cpu-limit C    bar5: kausa's CPU limit instead of the chart's, to tell throttling from work;
+                   a diagnostic, not the bar's result
 
 Everything created lives in namespaces named bench0029-*, besides the CustomResourceDefinitions
 and the RuntimeClass a mode creates when absent, which it deletes on exit; the run's files go to
@@ -79,6 +81,7 @@ CHECKS=500
 WINDOW=20
 HOLDS="2 3 4 6"
 PEAK_BYTES=1500000
+CPU_LIMIT=""
 number() { [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo "$1 needs a positive number" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
   case $1 in
@@ -94,6 +97,7 @@ while [ $# -gt 0 ]; do
     --window) number "$1" "${2:-}"; WINDOW=$2; shift ;;
     --holds) HOLDS=${2:-}; shift ;;
     --peak-bytes) number "$1" "${2:-}"; PEAK_BYTES=$2; shift ;;
+    --cpu-limit) CPU_LIMIT=${2:-}; shift ;;
     bar1 | bar3 | bar4 | bar5 | bar5-held | bar5-peak | bar6 | bar7 | bar8 | bar9 | bar10 | bar12 \
       | kind-config)
       [ -z "$MODE" ] || { usage >&2; exit 2; }
@@ -112,6 +116,8 @@ for hold in $HOLDS; do
     { echo "--holds takes whole seconds, 1 to 60" >&2; exit 2; }
 done
 [ -n "$HOLDS" ] || { echo "--holds takes at least one number" >&2; exit 2; }
+[ -z "$CPU_LIMIT" ] || [[ $CPU_LIMIT =~ ^[1-9][0-9]*m?$ ]] ||
+  { echo "--cpu-limit takes a CPU quantity, such as 1 or 500m" >&2; exit 2; }
 
 cd "$(dirname "$0")/../.."
 
@@ -443,6 +449,24 @@ NODE
   echo "stop $stop cont $(date +%s)" >> "$RUN/loop-held.txt"
 }
 
+# Writes the cpu.stat of kausa's container's cgroup (cgroup v2), read on the kind node once a
+# second, to $1, each line prefixed with the Unix time, while kausa's process lives. Read-only.
+sample_cpu_stat() {
+  local pid
+  pid=$(node_pids "$(kausa_pod)" | head -n 1)
+  [ -n "$pid" ] || fail "no kausa process on the node"
+  docker exec "$CLUSTER-control-plane" sh -c '
+c=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/"$1"/cgroup)
+[ -f "$c/cpu.stat" ] || { echo "0 no cpu.stat at $c"; exit 0; }
+while [ -d /proc/"$1" ]; do
+  t=$(date +%s)
+  sed "s/^/$t /" "$c/cpu.stat"
+  sleep 1
+done' sh "$pid" >> "$1" &
+  CPU_PID=$!
+  on_exit "kill $CPU_PID 2>/dev/null"
+}
+
 # Prints the summary of the mode and keeps it in RUN/summary.txt; the script's status is its.
 summarize() {
   local status=0
@@ -603,7 +627,13 @@ bar4() {
 
 bar5() {
   local step deployments since
-  ends_install
+  if [ -n "$CPU_LIMIT" ]; then
+    echo "DIAGNOSTIC: kausa's CPU limit is $CPU_LIMIT, not the chart's: not the bar's result" |
+      tee -a "$RUN/run.txt"
+    ends_install --set resources.limits.cpu="$CPU_LIMIT"
+  else
+    ends_install
+  fi
   step=60
   deployments=$(((PODS + step - 1) / step))
   echo "creating $((deployments * step)) parked Pods and $CHECKS failing Deployments"
@@ -616,6 +646,8 @@ bar5() {
   # Let the parked Pods settle in kausa's watches before anything is measured.
   sleep 60
   scrape_metrics "$RUN/metrics-1hz.txt" "$SCRAPED"
+  # Whether long ticks are the CPU limit's throttling or work.
+  sample_cpu_stat "$RUN/cpu-stat-1hz.txt"
   record_memory before "$RUN/memory.txt"
   since=$(utc_now)
   echo "creating $CHECKS rollout-undo Remediations at once, right after a tick starts"

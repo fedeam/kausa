@@ -700,7 +700,8 @@ def bar4(args):
 
 def bar5(args):
     """creates.jsonl (the creates of the Remediations), audit.jsonl (kausa's requests),
-    metrics-1hz.txt (the tick gauges), loop-held.txt (the STOP and CONT times), memory.txt.
+    metrics-1hz.txt (the tick gauges), loop-held.txt (the STOP and CONT times), memory.txt,
+    cpu-stat-1hz.txt (the cgroup's cpu.stat, when read).
     With the checks accepted over more than one tick, every clause that holds prints UNMET."""
     run = args.run
     one_tick(run, args.checks)
@@ -745,6 +746,44 @@ def bar5(args):
         record("the read slot's size: kausa exposes no figure of it; the RSS difference from "
                f"before to after the acceptance is {found['accepted'][0] - found['before'][0]} "
                "KiB, the table's 500 entries included (0029's Costs compute 4,608 bytes)")
+    throttling(run)
+
+
+def throttling(run):
+    """RECORD lines from cpu-stat-1hz.txt, the cgroup's cpu.stat read once a second
+    (`<unix time> <key> <value>`): the periods and throttling over the file, and, for each of the
+    five longest ticks scraped, the throttled time in the readings around it."""
+    stat = {}
+    path = os.path.join(run, "cpu-stat-1hz.txt")
+    if not os.path.exists(path):
+        return
+    for line in open(path, encoding="utf-8"):
+        parts = line.split()
+        if len(parts) == 3 and parts[2].isdigit():
+            stat.setdefault(int(parts[0]), {})[parts[1]] = int(parts[2])
+    times = sorted(t for t, v in stat.items() if "throttled_usec" in v and "nr_periods" in v)
+    if len(times) < 2:
+        record(f"cpu.stat: fewer than two readings in {path}")
+        return
+
+    def moved(key, a, b):
+        return stat[b][key] - stat[a][key]
+
+    first, last = times[0], times[-1]
+    record(f"cpu.stat over {last - first} s: nr_periods {moved('nr_periods', first, last)}, "
+           f"nr_throttled {moved('nr_throttled', first, last)}, throttled_usec "
+           f"{moved('throttled_usec', first, last)}")
+    seen, _ = ticks(os.path.join(run, "metrics-1hz.txt"))
+    longest = sorted({(took, start) for _, start, took in seen}, reverse=True)[:5]
+    for took, start in longest:
+        before = [t for t in times if t <= start]
+        after = [t for t in times if t >= start + took + 1]
+        if not before or not after:
+            continue
+        a, b = before[-1], after[0]
+        record(f"tick at {start:.2f} took {took:.4f} s; cpu.stat from {a} to {b}: nr_throttled "
+               f"{moved('nr_throttled', a, b)} of {moved('nr_periods', a, b)} periods, "
+               f"throttled_usec {moved('throttled_usec', a, b)}")
 
 
 def held(args):

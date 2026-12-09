@@ -228,6 +228,13 @@ seconds and no smaller spacing, so a PASS holds for it. A FAIL may come from an 
 look up the names involved in `audit.jsonl` before taking it as the read slot's. r is an upper
 bound for the same reason.
 
+It also reads, once a second on the kind node, the `cpu.stat` of kausa's container's cgroup
+(cgroup v2) into `cpu-stat-1hz.txt`, and records the periods and the throttling over the run and
+around the five longest ticks: whether a long tick is the chart's CPU limit throttling kausa or
+its own work. `--cpu-limit 1` runs the same with that limit instead of the chart's, to tell the
+two apart; such a run is a diagnostic, marked so in `run.txt` and its output, not the bar's
+result.
+
 ```sh
 cargo build --locked --release
 tests/bench/measure-ends.sh bar5-held
