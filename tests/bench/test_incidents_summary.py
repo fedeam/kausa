@@ -2,14 +2,17 @@
 
 Usage: python3 -I -m unittest discover -s tests/bench -p 'test_*.py'
 """
+import importlib.util
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import incidents_summary  # noqa: E402
+SPEC = importlib.util.spec_from_file_location(
+    "incidents_summary", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                      "incidents_summary.py"))
+incidents_summary = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(incidents_summary)
 
 
 class MemoryAdded(unittest.TestCase):
