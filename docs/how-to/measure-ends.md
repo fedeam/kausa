@@ -34,7 +34,7 @@ report](measure-incidents.md) ("What every script shares"), with these differenc
   `decider: table`, built by `tests/bench/ends_summary.py remediations` from the Incidents.
 - **Cluster-scoped objects** a mode creates when absent, and deletes on exit only then: kurita's
   and kausa's CustomResourceDefinitions, and `bar8`'s RuntimeClass `bench0029-no-handler`.
-- **Finalizers.** `bar5-held` and `bar12` give Pods the finalizer `bench.example.com/hold`, and
+- **Finalizers.** `bar12` gives a Pod the finalizer `bench.example.com/hold`, and
   `bar5-peak` pads ReplicaSets with finalizers. On exit, before the namespaces are deleted, the
   script scales the Deployments of every `bench0029-*` namespace that holds one to 0 and removes
   the finalizers.
@@ -250,8 +250,12 @@ owner lookups of the detection, which read the same ReplicaSets, are answered at
 lookup after that time would be held too; in these runs kausa makes none, since no Pod is
 created then and the forced reads refill the cache entries whose 600 seconds would run out. All
 three listen on `127.0.0.1`; kausa's kubeconfig in the temporary directory has no credential.
-For each hold, in its own namespace: 32 Deployments of four revisions each (128 ReplicaSets, kept
-by a finalizer and a node no Pod gets), 32 Incidents, 32 `rollout-undo` Remediations. It reports
+For each hold, in its own namespace: 32 Deployments of four revisions each (128 ReplicaSets with
+one Pending Pod each, on a node no Pod gets), 32 Incidents, 32 `rollout-undo` Remediations. Each
+Deployment is paused, of four replicas, and adopts four ReplicaSets the script creates first,
+revisions 1 to 4 of one replica each, so that no controller deletes a Pod: a rollout of four
+revisions deletes the old revisions' Pods, and PodGC sets a deleted Pod that was never scheduled
+`Failed` within a minute, which kausa's check leaves out with its ReplicaSet. It reports
 counts and spacing only: the tick clauses as above, and, with answers held under 5 seconds, the
 `get`s per name from the acceptance on (those before it are the detection's), none sent twice,
 and every baseline completed. Past 5 seconds, bar 5 states only the tick clauses: kausa gives up

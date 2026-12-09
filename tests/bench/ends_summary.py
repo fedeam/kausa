@@ -10,11 +10,13 @@ clause a run cannot resolve prints NOT SHOWN, with the reason, and neither passe
       (tests/e2e/fixtures/kurita-remediation-crd.yaml) takes it, proposing <action>
       (rollout-undo, raise-memory-limit or set-image-pull-policy) at <proposedAt>, for the
       container named app.
-  ends_summary.py held-fixture <namespace> <deployments> <revision>
-      Prints <deployments> Deployments held-NN of one replica whose Pods cannot be scheduled
-      (D005) and carry a finalizer, so that each revision's Pod, deleted by the rollout, stays
-      Pending; revision N's Pod template differs by one annotation. Applying revisions 1 to 4 in
-      turn leaves four ReplicaSets with one Pod each.
+  ends_summary.py held-fixture <namespace> <deployments> replicasets|deployments
+      Prints, for each of <deployments> Deployments held-NN, its four ReplicaSets held-NN-r1 to
+      -r4, revisions 1 to 4 of one replica each, without an owner; or the Deployments, paused,
+      of four replicas and revision 4's template, which adopt them. Pods that cannot be
+      scheduled (D005): applied in that order, four Pending Pods per Deployment, one per
+      ReplicaSet, which no controller deletes. A rollout of four revisions instead deletes the
+      old revisions' Pods, which PodGC sets Failed within a minute.
   ends_summary.py creates <since> <namespace prefix> < audit log
       Prints one JSON line per Remediation created in a namespace that starts with the prefix
       from <since> on, as the API server's audit log has it: the namespace, the name and the
@@ -191,30 +193,41 @@ def remediations(args):
 
 
 def held_fixture(args):
+    pod_spec = {"nodeSelector": {"bench.example.com/no-such-node": "true"},
+                "containers": [{"name": "app", "image": "registry.k8s.io/pause:3.10"}]}
+
+    def template(revision, labels):
+        return {"metadata": {"labels": labels,
+                             "annotations": {"bench.example.com/revision": str(revision)}},
+                "spec": pod_spec}
+
     items = []
     for i in range(args.deployments):
         name = f"held-{i:02d}"
-        items.append({
-            "apiVersion": "apps/v1", "kind": "Deployment",
-            "metadata": {"name": name, "namespace": args.namespace},
-            "spec": {
-                "replicas": 1, "revisionHistoryLimit": 10, "progressDeadlineSeconds": 7200,
-                "strategy": {"type": "RollingUpdate",
-                             "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1}},
-                "selector": {"matchLabels": {"app": name}},
-                "template": {
-                    "metadata": {
-                        "labels": {"app": name},
-                        "annotations": {"bench.example.com/revision": str(args.revision)},
-                        "finalizers": ["bench.example.com/hold"],
-                    },
-                    "spec": {
-                        "nodeSelector": {"bench.example.com/no-such-node": "true"},
-                        "containers": [{"name": "app", "image": "registry.k8s.io/pause:3.10"}],
-                    },
+        if args.part == "deployments":
+            items.append({
+                "apiVersion": "apps/v1", "kind": "Deployment",
+                "metadata": {"name": name, "namespace": args.namespace},
+                "spec": {
+                    "replicas": 4, "paused": True, "revisionHistoryLimit": 10,
+                    "progressDeadlineSeconds": 7200,
+                    "strategy": {"type": "RollingUpdate",
+                                 "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1}},
+                    "selector": {"matchLabels": {"app": name}},
+                    "template": template(4, {"app": name}),
                 },
-            },
-        })
+            })
+            continue
+        for revision in (1, 2, 3, 4):
+            labels = {"app": name, "pod-template-hash": f"r{revision}"}
+            items.append({
+                "apiVersion": "apps/v1", "kind": "ReplicaSet",
+                "metadata": {"name": f"{name}-r{revision}", "namespace": args.namespace,
+                             "labels": labels,
+                             "annotations": {"deployment.kubernetes.io/revision": str(revision)}},
+                "spec": {"replicas": 1, "selector": {"matchLabels": labels},
+                         "template": template(revision, labels)},
+            })
     print(json.dumps({"apiVersion": "v1", "kind": "List", "items": items}))
 
 
@@ -1128,7 +1141,7 @@ def main():
     p = sub.add_parser("held-fixture")
     p.add_argument("namespace")
     p.add_argument("deployments", type=int)
-    p.add_argument("revision", type=int)
+    p.add_argument("part", choices=("replicasets", "deployments"))
     p.set_defaults(func=held_fixture)
     p = sub.add_parser("creates")
     p.add_argument("since")

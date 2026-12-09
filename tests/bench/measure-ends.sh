@@ -673,7 +673,7 @@ print(s.getsockname()[1])'
 # created: kubectl proxy, the delaying proxy and kausa on the host, all on 127.0.0.1, then $2
 # checks of four ReplicaSets each.
 held_run() {
-  local hold=$1 checks=$2 tag=$3 ns=$PREFIX-$3 kport hport mport rev pids=()
+  local hold=$1 checks=$2 tag=$3 ns=$PREFIX-$3 kport hport mport adopted=0 pending=0 pids=()
   kport=$(free_port)
   hport=$(free_port)
   mport=$(free_port)
@@ -696,14 +696,22 @@ current-context: held
 EOF
   k create namespace "$ns" >/dev/null
   echo "$tag: $checks Deployments of four revisions in $ns"
-  for rev in 1 2 3 4; do
-    $SUMMARY held-fixture "$ns" "$checks" "$rev" | k apply -f - >/dev/null
-    for _ in $(seq 1 60); do
-      [ "$(k -n "$ns" get replicasets --no-headers 2>/dev/null | wc -l)" -ge $((checks * rev)) ] &&
-        break
-      sleep 2
-    done
+  # The ReplicaSets first, then the paused Deployments, which adopt them: their replicas sum to
+  # the Deployment's from its first sync, so it scales none, and no Pod is deleted.
+  $SUMMARY held-fixture "$ns" "$checks" replicasets | k apply -f - >/dev/null
+  $SUMMARY held-fixture "$ns" "$checks" deployments | k apply -f - >/dev/null
+  for _ in $(seq 1 60); do
+    # Under pipefail a failed get would end the script: it counts as none.
+    adopted=$({ k -n "$ns" get replicasets \
+      -o jsonpath='{range .items[*]}{.metadata.ownerReferences[0].kind}{"\n"}{end}' ||
+      true; } | grep -c '^Deployment$' || true)
+    pending=$({ k -n "$ns" get pods --field-selector=status.phase=Pending --no-headers ||
+      true; } 2>/dev/null | wc -l | tr -d ' ')
+    [ "$adopted" -ge $((checks * 4)) ] && [ "$pending" -ge $((checks * 4)) ] && break
+    sleep 2
   done
+  [ "$adopted" -ge $((checks * 4)) ] && [ "$pending" -ge $((checks * 4)) ] ||
+    fail "$tag: $adopted adopted ReplicaSets and $pending Pending Pods, not $((checks * 4))"
   KUBECONFIG=$WORK/kubeconfig "$BINARY" run --incidents --report-end --report-remediations \
     --outcome-window-minutes "$WINDOW" --notify-url-file "$WORK/notify-url-host" \
     --notify-token-file "$WORK/notify-token" --notify-allow-http --notify-max-per-hour 3600 \
