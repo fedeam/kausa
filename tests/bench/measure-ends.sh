@@ -410,6 +410,39 @@ hold_loop() {
   echo "stop $stop cont $(date +%s)" >> "$RUN/loop-held.txt"
 }
 
+# As hold_loop, but the process is stopped on the kind node right after the API server's audit
+# log shows one of kausa's gets of a ReplicaSet in the namespaces named $2*: the read slot's next
+# get is at least 312.5 ms away then, so no get is sent before the hold and received after it.
+# Fails when no such get comes within 300 seconds.
+hold_after_get() {
+  local pid stop
+  pid=$(node_pids "$(kausa_pod)" | head -n 1)
+  [ -n "$pid" ] || fail "no kausa process on the node"
+  on_exit "node_signal CONT $pid 2>/dev/null"
+  # The audit log holds finished requests only (tests/bench/audit-policy.yaml), one JSON object
+  # a line; objectRef's resource comes before its namespace.
+  stop=$(docker exec -i "$CLUSTER-control-plane" sh -s "$AUDIT_LOG" "$SA_USER" "$2" "$pid" <<'NODE'
+d=$(mktemp -d)
+mkfifo "$d/lines"
+timeout 300 tail -n 0 -F "$1" > "$d/lines" &
+t=$!
+grep --line-buffered -F "\"username\":\"$2\"" < "$d/lines" |
+  grep --line-buffered -F '"verb":"get"' | {
+    if grep -q -F "\"resource\":\"replicasets\",\"namespace\":\"$3"; then
+      kill -STOP "$4"
+      date +%s
+    fi
+    kill "$t" 2>/dev/null
+  }
+rm -r "$d"
+NODE
+  )
+  [ -n "$stop" ] || fail "no get of a ReplicaSet by kausa within 300 seconds"
+  sleep "$1"
+  node_signal CONT "$pid"
+  echo "stop $stop cont $(date +%s)" >> "$RUN/loop-held.txt"
+}
+
 # Prints the summary of the mode and keeps it in RUN/summary.txt; the script's status is its.
 summarize() {
   local status=0
@@ -590,7 +623,7 @@ bar5() {
   sleep 20
   record_memory accepted "$RUN/memory.txt"
   # The run loop held once while the read slot is busy: its later starts must keep their spacing.
-  hold_loop 15
+  hold_after_get 15 "$PREFIX-failing-"
   wait_logged "incident outcome" "$CHECKS" $((WINDOW * 60 + 600)) "$RUN/kausa.log" ||
     echo "WARNING: fewer than $CHECKS outcomes; the figures are partial"
   record_memory after "$RUN/memory.txt"

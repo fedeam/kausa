@@ -183,8 +183,10 @@ tests/bench/measure-ends.sh bar5 --image kausa:bench
 About 10,000 parked Pods and 500 failing Deployments (`thousands-of-pods.py --parked` and
 `--failing`), 500 `D005` Incidents, then 500 `rollout-undo` Remediations created right after a
 tick starts (`kausa_tick_last_start_timestamp_seconds` changes) by 20 kubectl processes at once,
-so that one tick accepts them, which the summary checks. Twenty seconds later kausa's process is
-stopped for 15 seconds on the kind node (`SIGSTOP`, then `SIGCONT`): the run loop held. It waits
+so that one tick accepts them, which the summary checks. Twenty seconds later, right after the
+audit log shows one of kausa's `get`s of a ReplicaSet, kausa's process is stopped for 15 seconds
+on the kind node (`SIGSTOP`, then `SIGCONT`): the run loop held, with the read slot's next `get`
+at least 312.5 ms away, so that no `get` is sent before the hold and received after it. It waits
 for the 500 outcomes, at most `W` minutes and 10 more. One to two hours.
 
 It scrapes kausa's metrics once a second into `metrics-1hz.txt` and reads the `get`s of
