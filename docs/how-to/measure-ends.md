@@ -153,8 +153,14 @@ it on, which restarts kausa: one minute idle, three readings of the memory 10 se
 Deployments, their Incidents, one `rollout-undo` Remediation each, one minute, three readings
 again; then the Deployments, Remediations and Incidents go and the namespaces stay. Each phase's
 table is the median of the full readings less the median of the idle ones, `±` twice the largest
-spread of three readings, since each median is off by at most that spread. The names are the longest a Deployment's Pods allow; the Incidents' apiVersion
-and kind stay `apps/v1` and `Deployment`, shorter than the unit test's longest values.
+spread of three readings, since each median is off by at most that spread. The names are the
+longest that still yield Pods: namespaces of 63 bytes and Deployments of 242, since a
+ReplicaSet's name adds a dash and a hash of up to 10 characters and must stay within 253 (a
+reading of the Deployment controller; a run that reports every Remediation shows that 242
+works). The Incidents' apiVersion and kind stay `apps/v1` and `Deployment`, so this is not the
+absolute worst case of 253 and 63 bytes in every field: the unit test
+`a_full_table_of_the_longest_entries_is_within_bar_3` in `src/incident_resource/table.rs`
+pins that one.
 
 The preconditions: `--checks` Remediations reported (`kausa_remediation_notifications_total`
 with `outcome="sent"`), none ignored but as a duplicate, no `incident outcome` line (each check
@@ -162,9 +168,9 @@ still pending) and 100 listed namespaces; otherwise both clauses are `NOT SHOWN`
 clause holds when the `on` phase's table and its margin are within 512 KiB; above, it is
 `NOT SHOWN`, since the figure holds the Pods, Deployments, Events and messages too. The share,
 `on` less `off`, a difference of two such differences, holds within 64 KiB less four times the
-spread, fails beyond 64 KiB plus four times the spread, and is `NOT SHOWN` between: an RSS spread
-of about 100 KiB, as 0028's runs saw, leaves it `NOT SHOWN`. The unit tests in `src/incident_resource/table.rs` and `src/outcome.rs` pin the
-bytes. About 1.5 hours.
+spread, fails beyond 64 KiB plus four times the spread, and is `NOT SHOWN` between: an RSS
+spread of about 100 KiB, as 0028's runs saw, leaves it `NOT SHOWN`. The unit tests in
+`src/incident_resource/table.rs` and `src/outcome.rs` pin the bytes. About 1.5 hours.
 
 ## Bar 5: the tick
 

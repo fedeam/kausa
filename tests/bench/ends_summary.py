@@ -666,9 +666,13 @@ def bar4(args):
     if "on" not in added or "off" not in added:
         not_shown(f"0028's table at {n} entries", "a phase has no memory readings")
         return
-    table = (f"0028's table at {n} entries, each at the longest values with a pending "
-             f"rollout-undo check, takes at most 0.5 MiB: {added['on']} KiB, ±{2 * noise}, "
-             f"against {TABLE_KIB}")
+    # The fixture's Incidents are about Deployments: a namespace of 63 bytes and a name of 242,
+    # the longest whose ReplicaSet's name stays within 253, with apiVersion apps/v1 and kind
+    # Deployment. The absolute worst case, every field at 253 or 63 bytes, is the unit test
+    # a_full_table_of_the_longest_entries_is_within_bar_3 in src/incident_resource/table.rs.
+    table = (f"0028's table at {n} entries, each about a Deployment of the longest names that "
+             f"yield Pods (namespace 63 bytes, name 242) with a pending rollout-undo check, "
+             f"takes at most 0.5 MiB: {added['on']} KiB, ±{2 * noise}, against {TABLE_KIB}")
     if UNMET:
         not_shown(table, "a precondition is unmet")
     elif added["on"] + 2 * noise <= TABLE_KIB:
