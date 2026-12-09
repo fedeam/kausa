@@ -482,8 +482,9 @@ bar3() {
 # Bar 1's scenario in phase $1 (previous, current or count): Deployments alone and shared in
 # PREFIX-n, Pending for good, and a Pod in PREFIX-m whose controller reference names shared's UID,
 # kept by a finalizer when the garbage collector deletes it, as in bar12; with $2 "remediate", one
-# rollout-undo Remediation about alone. Then kausa's log, Events, messages and /metrics, and the
-# scenario goes.
+# rollout-undo Remediation about alone. Two incident lines, alone and shared in PREFIX-n: the
+# stray Pod is grouped by shared's UID and has none of its own. Then kausa's log, Events,
+# messages and /metrics, and the scenario goes.
 bar1_scenario() {
   local phase=$1 n=$PREFIX-n m=$PREFIX-m uid lines=1 pin
   pin='      nodeSelector: {bench.example.com/no-such-node: "true"}'
@@ -508,8 +509,8 @@ spec:
   nodeSelector: {bench.example.com/no-such-node: "true"}
   containers: [{name: app, image: $PAUSE, command: $GOOD}]
 EOF
-  wait_logged incident 3 900 "$RUN/kausa-$phase.log" ||
-    echo "$phase: fewer than 3 incident lines after 15 minutes"
+  wait_logged incident 2 900 "$RUN/kausa-$phase.log" ||
+    echo "$phase: fewer than 2 incident lines after 15 minutes"
   if [ "${2:-}" = remediate ]; then
     wait_incident_of "$n" alone 300 || fail "$phase: no Incident about alone"
     remediate "$n" rollout-undo --objects alone

@@ -349,8 +349,7 @@ class Bar1(unittest.TestCase):
         later = {"previous": 0, "current": 3600, "count": 7200}[phase]
         log = [{"ts": stamp(T0 + later), "level": "info", "msg": "started", "version": "1"},
                self.incident("alone", "bench0029-n", 1, suffix=suffix),
-               self.incident("shared", "bench0029-n", shared, suffix=suffix),
-               self.incident("shared", "bench0029-m", shared, suffix=suffix)] + (extra or [])
+               self.incident("shared", "bench0029-n", shared, suffix=suffix)] + (extra or [])
         write(os.path.join(run, f"kausa-{phase}.log"),
               "".join(json.dumps(line) + "\n" for line in log) + (raw or ""))
         if phase == "count":
@@ -422,8 +421,7 @@ class Bar1(unittest.TestCase):
         self.phase(run, "previous", 1, "abcde", extra=[ended])
         write(os.path.join(run, "kausa-current.log"), "".join(json.dumps(line) + "\n" for line in [
             {"ts": stamp(T0), "level": "info", "msg": "started", "version": "1"},
-            self.incident("shared", "bench0029-n", 1, suffix="fghij"),
-            self.incident("shared", "bench0029-m", 1, suffix="fghij"), ended,
+            self.incident("shared", "bench0029-n", 1, suffix="fghij"), ended,
             self.incident("alone", "bench0029-n", 1, suffix="fghij")]))
         code, found, _ = self.verdicts(run)
         self.assertEqual((code, found), (1, ["FAIL", "PASS", "PASS", "PASS", "PASS"]))
@@ -433,8 +431,7 @@ class Bar1(unittest.TestCase):
         later = [self.incident("alone", "bench0029-n", 1, suffix="fghij")]
         write(os.path.join(run, "kausa-current.log"), "".join(json.dumps(line) + "\n" for line in [
             {"ts": stamp(T0), "level": "info", "msg": "started", "version": "1"},
-            self.incident("shared", "bench0029-n", 1, suffix="fghij"),
-            self.incident("shared", "bench0029-m", 1, suffix="fghij")] + later))
+            self.incident("shared", "bench0029-n", 1, suffix="fghij")] + later))
         code, found, _ = self.verdicts(run)
         self.assertEqual((code, found), (0, ["PASS"] * 5))
 
@@ -467,6 +464,19 @@ class Bar1(unittest.TestCase):
     def test_a_count_equal_before_and_after_fails(self):
         code, found, _ = self.verdicts(self.run_dir(count=1))
         self.assertEqual((code, found[-1]), (1, "FAIL"))
+
+    def test_phases_with_one_incident_line_leave_the_comparisons_unmet(self):
+        """Without shared's incident the count has no after, which fails."""
+        run = self.run_dir()
+        for phase, suffix in (("previous", "abcde"), ("current", "fghij")):
+            write(os.path.join(run, f"kausa-{phase}.log"), "".join(
+                json.dumps(line) + "\n" for line in [
+                    {"ts": stamp(T0), "level": "info", "msg": "started", "version": "1"},
+                    self.incident("alone", "bench0029-n", 1, suffix=suffix)]))
+        code, found, lines = self.verdicts(run)
+        self.assertEqual(found, ["UNMET"] * 4 + ["FAIL"], lines)
+        self.assertIn("RECORD: UNMET: current: fewer than 2 incidents, or no Event or message",
+                      lines)
 
 
 class Bar3(unittest.TestCase):

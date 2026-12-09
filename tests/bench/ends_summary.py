@@ -529,9 +529,9 @@ def bar1(args):
         record(f"{phase}: {len(sides[phase]['logs'])} log lines, {incidents} incident lines, "
                f"{len(sides[phase]['Events'])} Events, {len(sides[phase]['messages'])} "
                f"messages, {len(sides[phase]['/metrics'])} lines of /metrics")
-        if incidents < 3 or not sides[phase]["Events"] or not sides[phase]["messages"]:
+        if incidents < 2 or not sides[phase]["Events"] or not sides[phase]["messages"]:
             UNMET.append(phase)
-            record(f"UNMET: {phase}: fewer than 3 incidents, or no Event or message")
+            record(f"UNMET: {phase}: fewer than 2 incidents, or no Event or message")
     for what, how in (("logs", "every line, JSON or not, in its source's order"),
                       ("Events", "whole, in kubectl's order"),
                       ("messages", "status, path and raw body, in their source's order"),

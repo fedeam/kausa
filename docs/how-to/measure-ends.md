@@ -78,8 +78,10 @@ tests/bench/measure-ends.sh bar1 --image kausa:bench --previous-image kausa:prev
 One scenario, run three times: Deployments `alone` and `shared` in `bench0029-n`, whose Pods ask
 for a node label no node has (`D005`), and a Pod `stray` in `bench0029-m` whose controller
 reference names `shared`'s UID, kept by a finalizer as in `bar12`; one `rollout-undo` Remediation
-about `alone`; two minutes after the third `incident` line, kausa's log, the Events in both
-namespaces, the messages and `/metrics` are saved, and the scenario goes. The first run is
+about `alone`; two minutes after the second `incident` line, kausa's log, the Events in both
+namespaces, the messages and `/metrics` are saved, and the scenario goes. The two lines are
+about `alone` and `shared` in `bench0029-n`: kausa groups `stray` by `shared`'s UID, and no
+release writes an incident of its own about it in `bench0029-m`. The first run is
 `--previous-image`, the second `--image`, both with this chart, `incidents.enabled`,
 `incidents.reportRemediations` and a JSON webhook on and `incidents.reportEnd` off (the chart's
 render with 0029's switches off is the previous release's). The fake endpoint answers its first
