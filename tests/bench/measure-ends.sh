@@ -740,7 +740,10 @@ EOF
   python3 -I -c 'import time; print(f"{time.time():.6f}")' > "$WORK/accepted"
   mv "$WORK/accepted" "$RUN/accepted-$tag.txt"
   remediate "$ns" rollout-undo
-  local deadline=$((SECONDS + WINDOW * 60 + 120))
+  # Each check's window runs from its own baseline (src/outcome.rs), and the read slot reads one
+  # name at a time, each answer held: the last baseline comes up to about $hold seconds per
+  # name after the acceptance, so the wait takes those seconds, and one more per name, on top.
+  local deadline=$((SECONDS + WINDOW * 60 + checks * 4 * (hold + 1) + 120))
   until [ "$(logged "$RUN/kausa-$tag.log" "incident outcome")" -ge "$checks" ]; do
     [ "$SECONDS" -lt "$deadline" ] ||
       { echo "WARNING: $tag: fewer than $checks outcomes"; break; }
