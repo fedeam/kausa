@@ -841,13 +841,15 @@ for i in range(0, len(docs), size):
 }
 
 # One phase of bar6, reportEnd $1: 500 failing Deployments, scaled to 0 within one minute once
-# their Incidents exist, then 335 seconds and the drain.
+# their Incidents exist, then 335 seconds and the drain. Their progress deadline, 7200 seconds,
+# outlasts the phase: past the default 600, each would also be a D014 that its D005 handles, whose
+# closing is counted no-incident beside the 500.
 bar6_phase() {
   local phase=$1 ns lines
   kausa_metrics > "$RUN/metrics-$phase-before.txt"
   lines=$(($(wc -l < "$WORK/hooks.jsonl") + 1))
   python3 tests/bench/thousands-of-pods.py --prefix "$PREFIX-$phase" --failing 500 \
-    > "$WORK/fixture.yaml"
+    --deadline 7200 > "$WORK/fixture.yaml"
   documents_of Namespace < "$WORK/fixture.yaml" | k create -f - >/dev/null
   # kausa sends one message a second from a queue of 16 (src/notify.rs): onsets at half that
   # rate, in batches under 16, leave no detected message dropped, the summary's precondition.

@@ -670,7 +670,7 @@ class Bar4(unittest.TestCase):
 class Bar6(unittest.TestCase):
     """`bar6`: 500 Incidents closing within one minute, with reportEnd off and then on."""
 
-    def run_dir(self, relists=(1, 1), dropped=(0, 0), restarts=(0, 0)):
+    def run_dir(self, relists=(1, 1), dropped=(0, 0), restarts=(0, 0), no_incident=0):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
         for i, phase in enumerate(("off", "on")):
@@ -682,7 +682,9 @@ class Bar6(unittest.TestCase):
                   f'kausa_watch_restarts_total{{watch="pods"}} {restarts[i]}\n'
                   f'kausa_notifications_total{{outcome="sent"}} {500 - dropped[i]}\n'
                   f'kausa_notifications_total{{outcome="dropped"}} {dropped[i]}\n'
-                  f'kausa_incident_ends_total{{kind="closed",result="reported"}} {ended}\n')
+                  f'kausa_incident_ends_total{{kind="closed",result="reported"}} {ended}\n'
+                  f'kausa_incident_ends_total{{kind="closed",result="no-incident"}} '
+                  f'{no_incident if phase == "on" else 0}\n')
         write_lines(os.path.join(run, "hooks-on.jsonl"), [
             {"status": 200, "body": json.dumps({
                 "type": "closed", "fingerprint": f"fp-{i}", "first_seen": stamp(T0),
@@ -716,6 +718,15 @@ class Bar6(unittest.TestCase):
         self.assertFalse([line for line in lines if line.startswith("PASS: ")], lines)
         self.assertTrue([line for line in lines if line.startswith("UNMET: no more relists")],
                         lines)
+
+    def test_a_closing_with_no_incident_leaves_the_bar_unmet(self):
+        status, lines = self.run_dir(no_incident=270)
+        self.assertTrue([line for line in lines if line.startswith(
+            "RECORD: UNMET: 270 closings counted no-incident, not 0")], lines)
+        self.assertFalse([line for line in lines if line.startswith("PASS: ")], lines)
+        self.assertTrue([line for line in lines if line.startswith(
+            "FAIL: the closed messages received (500)")], lines)
+        self.assertEqual(status, 1, lines)
 
 
 class Creates(unittest.TestCase):

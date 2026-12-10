@@ -310,7 +310,11 @@ Deployments, created 5 every 10 seconds, their Incidents, then all scaled to 0 w
 and 335 seconds and the drain. kausa sends one message a second from a queue of 16
 (`src/notify.rs`), so the onsets come at half that rate: the precondition is that no `detected`
 message is dropped by the queue in either phase (`kausa_notifications_total` with
-`outcome="dropped"`), otherwise the clauses are `UNMET`. The clauses: no watch error or restart,
+`outcome="dropped"`), otherwise the clauses are `UNMET`. The Deployments' progress deadline is
+7200 seconds (`--deadline` of `thousands-of-pods.py`): with the default 600, those created more
+than ten minutes before the scaling are also `D014`s that their `D005` handles, whose closings are
+counted `no-incident`, so a second precondition is that no closing is counted `no-incident`. The
+clauses: no watch error or restart,
 and no more relists with `reportEnd` on than off; the `closed` messages received plus those
 counted `failed`, `capped` or `dropped` plus the closings counted `no-incident` equal 500; nothing
 counted lost; no Incident in two `closed` messages; the `detected` messages sent equal in both

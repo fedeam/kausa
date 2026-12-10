@@ -55,11 +55,18 @@ Two more, added on 2026-12-09 for ADR 0029's bars 3 and 4 (docs/how-to/measure-e
 - --per-namespace K, with --failing, puts K Deployments in each failing-NN namespace instead of
   128: 500 Deployments at 5 a namespace fill 100 namespaces.
 
+One more, added on 2026-12-10 for ADR 0029's bar 6:
+
+- --deadline S, with --failing, gives each Deployment progressDeadlineSeconds S instead of the
+  default 600: a Deployment created more than ten minutes before its Pods are gone reports
+  ProgressDeadlineExceeded, kausa's D014, which its own D005 handles and whose closing kausa
+  counts no-incident.
+
 Usage: python3 thousands-of-pods.py [--prefix P] [--probes] [--unschedulable | --parked]
        [namespaces] [deployments per namespace] [replicas]
        python3 thousands-of-pods.py [--prefix P] --forged N
        python3 thousands-of-pods.py [--prefix P] --failing N [--padded M] [--longest]
-       [--per-namespace K]
+       [--per-namespace K] [--deadline S]
 """
 import sys
 
@@ -87,6 +94,9 @@ padded = option("--padded")
 per_namespace = option("--per-namespace")
 if per_namespace is not None and not 1 <= per_namespace <= 128:
     sys.exit("--per-namespace takes 1 to 128")
+failing_deadline = option("--deadline")
+if failing_deadline is not None and failing_deadline < 1:
+    sys.exit("--deadline takes 1 or more")
 longest = "--longest" in argv
 if longest:
     argv.remove("--longest")
@@ -104,8 +114,8 @@ if failing is not None and (flags or positional):
     sys.exit("--failing takes no other option or argument but --padded and --prefix")
 if padded is not None and failing is None:
     sys.exit("--padded needs --failing")
-if (longest or per_namespace is not None) and failing is None:
-    sys.exit("--longest and --per-namespace need --failing")
+if (longest or per_namespace is not None or failing_deadline is not None) and failing is None:
+    sys.exit("--longest, --per-namespace and --deadline need --failing")
 if {"--unschedulable", "--parked"} <= flags:
     sys.exit("--unschedulable and --parked exclude each other")
 args = positional + ["20", "50", "3"][len(positional) :]
@@ -197,6 +207,9 @@ FAILING_PER_NAMESPACE = 128
 
 if failing is not None:
     step = per_namespace or FAILING_PER_NAMESPACE
+    progress = ""
+    if failing_deadline is not None:
+        progress = f"\n  progressDeadlineSeconds: {failing_deadline}"
     for d in range(failing):
         if d % step == 0:
             n = d // step
@@ -216,7 +229,7 @@ metadata:
   name: {full}
   namespace: {ns}{annotations}
 spec:
-  replicas: 1
+  replicas: 1{progress}
   selector: {{matchLabels: {{app: {name}}}}}
   template:
     metadata: {{labels: {{app: {name}}}}}

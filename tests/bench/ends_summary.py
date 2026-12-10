@@ -1005,6 +1005,13 @@ def bar6(args):
             UNMET.append(f"dropped-{phase}")
             record(f"UNMET: reportEnd {phase}: {dropped} detected messages dropped by the queue, "
                    f"not 0; the onsets came faster than the webhook takes them")
+    # And no closing that took no Incident: the scenario's only closings are the 500 D005s.
+    no_incident = delta("on", "kausa_incident_ends_total", 'kind="closed"',
+                        'result="no-incident"')
+    if no_incident:
+        UNMET.append("no-incident")
+        record(f"UNMET: {no_incident} closings counted no-incident, not 0; a D014 its D005 "
+               f"handled (a progress deadline shorter than the phase) is one")
     relists = {}
     for phase in ("off", "on"):
         moved = {w: delta(phase, f"kausa_watch_{w}_total") for w in ("errors", "restarts")}
@@ -1017,8 +1024,6 @@ def bar6(args):
     closed = bodies(os.path.join(run, "hooks-on.jsonl"), "closed")
     counted = {o: delta("on", "kausa_end_notifications_total", 'type="closed"',
                         f'outcome="{o}"') for o in ("failed", "capped", "dropped")}
-    no_incident = delta("on", "kausa_incident_ends_total", 'kind="closed"',
-                        'result="no-incident"')
     dropped = delta("on", "kausa_incident_ends_total", 'kind="closed"')
     whole = len(closed) + sum(counted.values()) + no_incident
     clause(whole == n and dropped == n,
