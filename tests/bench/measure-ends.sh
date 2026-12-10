@@ -887,6 +887,9 @@ bar6() {
   curl -fsS -o /dev/null -X POST --data '{}' "http://127.0.0.1:$PORT$HOOK_PATH" 2>/dev/null ||
     [ "$(wc -l < "$WORK/hooks.jsonl")" -eq 1 ] || fail "the fake endpoint took no first hook"
   bar6_phase off
+  # The upgrade replaces the Pod: its log, the only record of why a detected message was retried
+  # or dropped in this phase, is saved first. The fake endpoint's own record is hooks-off.jsonl.
+  save_log "" "$RUN/kausa-off.log"
   delete_prefixed "$PREFIX-off-"
   h upgrade "$RELEASE" charts/kausa -n "$NAMESPACE" --reuse-values \
     --set incidents.reportEnd=true >/dev/null
