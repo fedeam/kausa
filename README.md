@@ -5,7 +5,8 @@
 ![license: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-0969da) ![rust: 1.99+](https://img.shields.io/badge/rust-1.99%2B-0969da) [![CI](https://github.com/fedeam/kausa/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fedeam/kausa/actions/workflows/ci.yml) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/fedeam/kausa/badge)](https://scorecard.dev/viewer/?uri=github.com/fedeam/kausa) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16024/badge)](https://www.bestpractices.dev/projects/16024)
 
 > **What it does:** when a workload fails, kausa groups its failures into one incident and reports
-> it as facts in a Kubernetes Event on the failing object, with or without a model; with a model
+> it as facts in a Kubernetes Event on the failing object, with or without a model (on `main`, not
+> yet released); with a model
 > endpoint it adds a redacted, budgeted LLM explanation, marked as the model's.
 >
 > **Who it is for:** people who run Kubernetes and want a readable first answer in `kubectl
@@ -14,11 +15,14 @@
 > **Status: pre-alpha.** The latest release,
 > [v0.6.3](https://github.com/fedeam/kausa/releases/tag/v0.6.3), publishes a signed image for
 > linux/amd64 and linux/arm64 and the Helm chart; see [Limits / Known gaps](#limits--known-gaps).
+> Status as of 2026-12-10: the `Detected` Event, facts without a model, `--incidents` and
+> `--report-remediations` are on `main`, not yet released; they are under `Unreleased` in the
+> [Changelog](CHANGELOG.md), and v0.6.3 writes only the model's `Explained` Event.
 >
 > The `internet: no` badge means kausa serves nothing on the internet: it only calls the Kubernetes
 > API server, the model endpoint you configure and, if you set one, one webhook.
 
-A tiny Kubernetes controller that reports failing workloads and, optionally, explains them with an LLM: one `Detected` Event of facts per incident, with or without a model, and with a model endpoint one redacted, budgeted explanation, marked as the model's, written as an Event on the object itself. It reads the cluster and writes nothing but its own Events and, with `--history` (off by default), its own Explanation objects, with `--incidents` (off by default), its own Incident objects and, with `--leader-lease` (the chart's `replicaCount: 2`), a merge patch of the `spec` of its one Lease.
+A tiny Kubernetes controller that reports failing workloads and, optionally, explains them with an LLM: one `Detected` Event of facts per incident, with or without a model (on `main`, not yet released), and with a model endpoint one redacted, budgeted explanation, marked as the model's, written as an Event on the object itself. It reads the cluster and writes nothing but its own Events and, with `--history` (off by default), its own Explanation objects, with `--incidents` (off by default; on `main`, not yet released), its own Incident objects and, with `--leader-lease` (the chart's `replicaCount: 2`), a merge patch of the `spec` of its one Lease.
 
 ## The problem
 
@@ -43,7 +47,7 @@ they usually mean.
 
 kausa watches Warning events, Pod status and Deployments. When a failure persists, it groups the
 failing Pods of one workload into one incident, takes the relevant status, events and last log
-lines. It writes a `Detected` Event on the Deployment with the facts it read, such as the
+lines. On `main`, not yet released, it writes a `Detected` Event on the Deployment with the facts it read, such as the
 detection, the reason and the exit code, with or without a model. With `--endpoint` it also
 redacts the context and asks one OpenAI-compatible model endpoint for an explanation, within a
 call and token budget, and writes the answer as another Event, marked `Model's explanation, not
@@ -67,6 +71,8 @@ Events:
                                    medium)
 ```
 
+The `Detected` Event and the `Model's explanation, not verified:` mark are on `main`, not yet
+released: v0.6.3 writes only the `Explained` Event, without the mark, and only with `--endpoint`.
 The `Explained` Event of this shape was seen on a live cluster on 2026-10-26, before the mark; the
 wording is the model's. The `Detected` line is written by hand from the format of [Detection and
 redaction rules](docs/reference/rules.md#fact-statements), not seen live. What the model saw was
@@ -177,12 +183,14 @@ sources are in [Competitive landscape](docs/research/2026-10-23-competitive-land
 
 ## Status
 
-Pre-alpha. v0.6.3 is released (2026-11-20). What there is:
+Pre-alpha. v0.6.3 is released (2026-11-20). What there is, with what is on `main` and not yet
+released marked as such (the `Detected` Event, the webhook without a model, `--notify-max-per-hour`,
+`--incidents` and `--report-remediations`; see `Unreleased` in the [Changelog](CHANGELOG.md)):
 
 - **Detection, facts and explanation:** `kausa run` watches Pods, Warning events and Deployments,
-  in the whole cluster or in a list of namespaces, and groups failures by workload. For each
-  settled incident it writes a `Detected` Event on the failing workload, with or without a model:
-  one line of facts that kausa read, never text a tenant or a model wrote ([Detection and redaction
+  in the whole cluster or in a list of namespaces, and groups failures by workload. On `main`, not
+  yet released, for each settled incident it writes a `Detected` Event on the failing workload,
+  with or without a model: one line of facts that kausa read, never text a tenant or a model wrote ([Detection and redaction
   rules](docs/reference/rules.md#fact-statements)). With `--endpoint` it also builds a redacted
   context with the failed container's log, asks the model within a call budget (or logs the
   request with `--dry-run`), reuses explanations of repeated incidents and writes each explanation
@@ -193,8 +201,8 @@ Pre-alpha. v0.6.3 is released (2026-11-20). What there is:
   `deploy/prometheus/` ([Alerts](docs/reference/alerts.md)); the log lines are JSON ([Command line
   and log format](docs/reference/command-line.md)).
 - **Optional, off by default:** with `--history`, each incident's explanations are kept in an
-  Explanation object; with `--notify-url-file`, each settled incident and each new explanation is
-  posted to one webhook, with or without a model; with the chart's `replicaCount: 2`, a standby
+  Explanation object; with `--notify-url-file`, each new explanation is posted to one webhook (on
+  `main`, not yet released: each settled incident too, with or without a model); with the chart's `replicaCount: 2`, a standby
   replica takes over through a Lease.
 - **Safety of the answer:** it redacts the model's answer as it redacts the request, withholds an
   answer that holds a listed destructive command, and holds its calls behind a breaker while the

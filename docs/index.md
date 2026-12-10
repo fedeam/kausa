@@ -3,19 +3,24 @@
 kausa is a Kubernetes controller for people who run small clusters and want to know why a workload
 fails: it watches Warning events, Pod status and Deployments, groups the failures of one workload
 into one incident and reports it as facts in a `Detected` Event on the failing object, with or
-without a model. With a model endpoint it also sends a redacted context to one OpenAI-compatible
+without a model (on `main`, not yet released). With a model endpoint it also sends a redacted context to one OpenAI-compatible
 endpoint within a call and token budget and writes the explanation as another Event, marked as the
 model's and not verified; neither Event waits for the other, so either can be written first. It
 never reads Secrets or ConfigMaps, never changes a workload, and writes nothing but its own Events
 (none with `--no-events`) and, with `--history` (off by default), its own Explanation objects,
-with `--incidents` (off by default), its own immutable Incident objects, and,
+with `--incidents` (off by default; on `main`, not yet released), its own immutable Incident
+objects, and,
 with `--leader-lease` (the chart's `replicaCount: 2`), a merge patch of the `spec` of its one Lease. With
-`--notify-url-file` (off by default) it also posts each settled incident and each new explanation to one webhook, with or without a model.
+`--notify-url-file` (off by default) it also posts each new explanation to one webhook and, on
+`main`, not yet released, each settled incident too, with or without a model.
 With `--report-remediations` as well (off by default; in the code as of 2026-11-28, not released),
 it reads kurita's Remediations and posts what kurita proposed for each of its Incidents; it never
 acts on one.
 
-Status as of 2026-11-24: **in development** (pre-alpha). The four implementation weekends of v0.1
+Status as of 2026-12-10: **in development** (pre-alpha). The latest release is v0.6.3
+(2026-11-20); the `Detected` Event, facts without a model, `--incidents` and
+`--report-remediations` are on `main`, not yet released (`Unreleased` in the
+[Changelog](../CHANGELOG.md)). The four implementation weekends of v0.1
 are done: `kausa run` watches Pods and Warning events, groups failures by
 workload, redacts their context, explains them with an OpenAI-compatible model within a call
 budget (or logs the request with `--dry-run`) and writes each explanation as an Event on the
@@ -90,8 +95,8 @@ measured in kind on 2026-10-29 ([Standby and failover](research/2026-10-29-stand
 - **License:** `MIT OR Apache-2.0` ([`LICENSE-MIT`](../LICENSE-MIT),
   [`LICENSE-APACHE`](../LICENSE-APACHE)).
 - **CI:** `docker build --target ci .` on two forges, then the image (`--target runtime`).
-  GitHub Actions (linux/amd64, plus an arm64 image build and the kind test) checks every pull
-  request; Gitea Actions (linux/arm64) checks `main` after each
+  GitHub Actions (the checks on linux/amd64 and linux/arm64, both images and the kind tests)
+  checks every pull request; Gitea Actions (linux/arm64) checks `main` after each
   sync and once a week.
 - **Dependency updates:** Dependabot on GitHub, weekly, for Cargo, GitHub Actions, and the
   `rust` image together with `rust-toolchain.toml`; the tools pinned in the `Dockerfile` and the
@@ -151,7 +156,7 @@ checks](how-to/develop.md).
   notifications](research/2026-10-28-slack-and-telegram-for-notifications.md).
 - [ARCHITECTURE.md](../ARCHITECTURE.md): the map of the code, its invariants and the path of each
   kind of change.
-- [Architecture](explanation/architecture.md): the planned pipeline, the model call, cost
+- [Architecture](explanation/architecture.md): the pipeline, the model call, cost
   controls, the Event output and the safety model.
 - [Data sent to the provider](reference/data-sent-to-the-provider.md) and
   [Permissions](reference/permissions.md): what leaves the cluster and what kausa may read.
