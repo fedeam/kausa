@@ -212,6 +212,11 @@ an object the watch brings (`Apply`, `Delete`) and no longer by a list that work
 watch that fails after every list backs off as a refused one does; kube-runtime's default backoff
 also goes back to its shortest delay after 2 minutes without an error.
 
+Update 2026-12-10: with kube-client 4.2.1, a refused resumed watch is not `WatchStartFailed`,
+as the 2026-10-28 paragraph says, but a `WatchFailed` with code `403`, like a refusal in an open
+stream; `WatchStartFailed` is a transport error. `forbidden()` in `src/run.rs` takes both since
+ADR 0029's bar 8 in kind found it; the decision is unchanged.
+
 Update 2026-10-29: [0018. Explain a Deployment past its progress deadline (`D014`) from a
 Deployment watch that is on by default, and add nothing for StatefulSets or
 DaemonSets](0018-stuck-rollouts.md) adds a third watch, on Deployments, unless `--no-rollouts`:
