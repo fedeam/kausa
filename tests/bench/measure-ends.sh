@@ -851,10 +851,12 @@ bar6_phase() {
   python3 tests/bench/thousands-of-pods.py --prefix "$PREFIX-$phase" --failing 500 \
     --deadline 7200 > "$WORK/fixture.yaml"
   documents_of Namespace < "$WORK/fixture.yaml" | k create -f - >/dev/null
-  # kausa sends one message a second from a queue of 16 (src/notify.rs): onsets at half that
-  # rate, in batches under 16, leave no detected message dropped, the summary's precondition.
-  echo "$phase: creating the 500 failing Deployments, 5 every 10 seconds"
-  create_paced "$WORK/fixture.yaml" 5 10
+  # kausa sends one message a second from a queue of 16 (src/notify.rs), and one retry of a
+  # transient failure holds the queue for 30 seconds: onsets at a quarter of a message a second,
+  # in batches under 16, queue 8 in such a stall and leave no detected message dropped, the
+  # summary's precondition. About 2,000 seconds, within the 7200-second progress deadline.
+  echo "$phase: creating the 500 failing Deployments, 5 every 20 seconds"
+  create_paced "$WORK/fixture.yaml" 5 20
   wait_incidents "$PREFIX-$phase-failing-" 500 2400 ||
     fail "$phase: fewer than 500 Incidents after 40 minutes"
   sleep 30
