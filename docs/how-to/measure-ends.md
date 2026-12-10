@@ -6,10 +6,9 @@ was observed, never that the incident was resolved, off by
 default](../adr/0029-incident-end-report.md), and read each mode's output against the bar it
 answers.
 
-Status as of 2026-12-07: written and checked without a cluster (`bash -n`, `shellcheck`, `--help`
-and an unknown mode); no mode has run. Every fixture below that a bar's wording does not fix is a
-hypothesis until its mode has run, and so is the tolerance of bar 5's tick clauses. The
-summaries of `bar5-held` have tests on synthetic run directories, with no cluster:
+Status as of 2026-12-10: every mode has run in kind, with the results in [The end report in
+kind](../research/2026-12-10-incident-end-report-in-kind.md); none has run on the Raspberry Pis.
+The summaries have tests on synthetic run directories, with no cluster:
 `python3 -I -m unittest discover -s tests/bench -p 'test_*.py'`.
 
 ## What every mode shares
@@ -287,8 +286,8 @@ time and 900 seconds and one tick after the first forced read, and no check whos
 answered a tick and a second before 900 seconds after the acceptance's time ends by then. 0029
 gives no tolerance for "then": the summary takes one tick,
 5 seconds, and 1 second more for `ended_at`, which is written to the second. That the order of
-the reads leaves some baselines untaken at 900 seconds is a hypothesis until the run; with none
-the clause fails. About 40 minutes.
+the reads leaves some baselines untaken at 900 seconds held in kind on 2026-12-10, 8 of 64; with
+none the clause fails. About 40 minutes.
 
 ```sh
 tests/bench/measure-ends.sh bar5-peak --image kausa:bench
@@ -335,9 +334,9 @@ a rollout and by an in-place resize of the Pod; `D002` (an image that is not the
 scheduling gate past a 20-second progress deadline) undone; an owner scaled to 0; `D009` (an
 `emptyDir` past its size limit) scaled to 0; `D008` (a Job past its deadline); `D011` (a
 `priorityClassName` that does not exist) scaled to 0. `acts.txt` holds each act's time and its
-rollout's seconds. The clauses are bar 7's, one per row. Which detection each fixture gives is a
-hypothesis until the run, and so is the resize's: the `resize` subresource needs Kubernetes 1.33
-or later. About 45 minutes.
+rollout's seconds. The clauses are bar 7's, one per row. Each fixture gave its detection in kind
+on 2026-12-09, the resize included, on Kubernetes 1.36.4: the `resize` subresource needs 1.33 or
+later. About 45 minutes.
 
 ## Bar 8: a revoked Pods permission
 
