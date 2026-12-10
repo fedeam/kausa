@@ -900,8 +900,11 @@ before this ADR is accepted, and after 0028's bars:
    `source-lost`.
 9. **Killing the leader** during an open `D001` with a pending check gives no `closed` and no
    `outcome` for that Incident. The failure goes on into the new term, whose leader creates its own
-   Incident of the same fingerprint; then the Deployment is fixed by hand, and more than 330 and at
-   most 335 seconds after its last signal the new Incident gets one `closed`.
+   Incident of the same fingerprint; then the Deployment is fixed by hand, and the new Incident
+   gets one `closed`, at the first tick more than 330 s after its last signal, which a unit test
+   shows (`closings_come_at_the_bounds_of_their_basis` in `src/incident.rs`); in kind, the close's
+   gap to the last signal over 330 s and the tick before it at most 330 s, within the tick's
+   250 ms tolerance of point 5.
 10. **31 acting Remediations within an hour,** written by a test principal, give 30 `outcome`
     messages and 1 counted `capped`, and change no `detected` count. The scenario: `W` at 20; 31
     `D001` Incidents created before the hour, whose failures go on through it, so that no
