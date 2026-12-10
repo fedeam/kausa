@@ -5,7 +5,7 @@ an existing one. What a rule needs to be accepted (an id, evidence, fixtures, ex
 in [Contributing to kausa](../../CONTRIBUTING.md#propose-a-rule); the rules themselves are in
 [Detection and redaction rules](../reference/rules.md).
 
-Status as of 2026-11-02: fourteen detection rules (`D001` to `D014`) and fourteen redaction rules
+Status as of 2026-12-10: fourteen detection rules (`D001` to `D014`) and fourteen redaction rules
 (`R001` to `R014`), after the new cases of `D002`, `D004`, `D008`, `D011` and `R003` of
 2026-11-02; the paths below are the ones in the code today.
 

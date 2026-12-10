@@ -1,12 +1,15 @@
 # Architecture
 
-How kausa is planned to work: it watches Warning events, Pod status and Deployments, turns the
+How kausa works: it watches Warning events, Pod status and Deployments, turns the
 failures of one workload into one incident with deterministic rules, sends a redacted context to
 one OpenAI-compatible endpoint within a budget, and writes the explanation as an Event on the
 failing workload. Since the release after v0.6.3 it first reports each incident as facts, with or
 without a model ([The fact path](#the-fact-path)).
 
-Status as of 2026-10-26: **the code of the four implementation weekends of v0.1 is done**:
+Status as of 2026-12-10: the code of the four implementation weekends of v0.1 was done by
+2026-10-26, and what is on `main` and not yet released is marked in [The fact path](#the-fact-path)
+and [Output](#output); the Pipeline and Safety model sections name it without the mark (the latest
+release is v0.6.3; see `Unreleased` in the [Changelog](../../CHANGELOG.md)). That code covers
 watching, detection, the settle window, owner correlation, fingerprints, the context with log
 tails, redaction, the prompt, the client, the validation of answers, dry-run, the call and token
 budget, deduplication, the Events on the failing workload and the metrics ([Command line and log
@@ -15,8 +18,8 @@ CI and published with each release: the signed image on GHCR, the chart as a sig
 listed on Artifact Hub ([0012](../adr/0012-releases.md),
 [0023](../adr/0023-oci-chart-and-sbom.md)). Measured on a Raspberry Pi 4: about 2 MiB of
 memory ([Memory and CPU on a Raspberry Pi
-4](../research/2026-10-26-resource-use-on-a-raspberry-pi.md)). This page describes the target
-for v0.1 and is updated as the code lands. Why kausa exists and what it leaves out:
+4](../research/2026-10-26-resource-use-on-a-raspberry-pi.md)). This page describes what the code
+does and is updated as the code lands. Why kausa exists and what it leaves out:
 [0001. Build a small, read-only explainer that writes one redacted explanation per
 incident](../adr/0001-scope-and-positioning.md). Status as of 2026-10-29, the namespaced mode
 is released in v0.3.0 ([0013. Offer a namespaced install mode: one watch pair
@@ -54,7 +57,8 @@ produces the same incident, the same fingerprint and the same request bytes.
 - **Three watches per namespace, or one per kind for the whole cluster:** `events.k8s.io/v1`
   Events of type `Warning` (kept only when a detection matches: about Pods, Jobs, workload
   controllers, PersistentVolumeClaims and HorizontalPodAutoscalers), Pods and, unless
-  `--no-rollouts`, `apps/v1` Deployments (two per namespace with it). Without `--namespace`, one
+  `--no-rollouts`, `apps/v1` Deployments (with `--no-rollouts` there are two watches per namespace,
+  not three). Without `--namespace`, one
   Pod watch, one event watch and one Deployment watch across all namespaces (`Api::all`); with
   `--namespace`, one of each in every
   listed namespace (`Api::namespaced`), since kube-rs has no watcher of several namespaces and a

@@ -7,8 +7,9 @@ and where secrets live.
 
 ## Supported versions
 
-Status as of 2026-11-20: the latest release is v0.6.3. Until 1.0, only the latest release will
-receive security fixes.
+Status as of 2026-12-10: the latest release is v0.6.3 (2026-11-20). Until 1.0, only the latest
+release will receive security fixes. What is on `main` and not yet released is listed under
+`Unreleased` in the [Changelog](CHANGELOG.md).
 
 ## Reporting a vulnerability
 
@@ -78,7 +79,11 @@ date with you. There is no bug bounty and no guaranteed time to a fix.
 
 ## Threat model
 
-Status as of 2026-11-20: v0.6.3 is released, with four fixes (the Pod's UID is redacted, and three
+Status as of 2026-11-20 for what is released, and as of 2026-12-10 for what is on `main` and not
+yet released (the `Detected` Event and the fact statements, the webhook without a model,
+`--notify-max-per-hour`, `--incidents` and `--report-remediations`; this policy describes them
+with the rest, and not every mention is marked "since the release after v0.6.3" or "not
+released"): v0.6.3 is released, with four fixes (the Pod's UID is redacted, and three
 in the watches and the metrics endpoint), on top of v0.6.2's two fixes (watch errors and a hint),
 v0.6.1's answers that hold a listed destructive command withheld from every sink, and v0.6.0's chart
 on GHCR as a signed OCI artifact, an
@@ -139,8 +144,9 @@ chart runs as its `helm test`, sends one synthetic request to the endpoint on de
 run` holds its calls behind a breaker while the endpoint fails ([0020. Check the model endpoint on
 demand with `kausa check-endpoint` and `helm test`, and hold calls behind a breaker while it
 fails](docs/adr/0020-check-the-endpoint.md)); the breaker and the test Pod are checked by unit tests
-and the renders, and the kind test that exercises them runs in CI. Not tested yet: long runs
-([Architecture](docs/explanation/architecture.md)).
+and the renders, and the kind test that exercises them runs in CI. Long runs were measured only
+in dry-run, on v0.5.1 ([Seven days of v0.5.1 in
+dry-run](docs/research/2026-11-23-seven-days-in-dry-run.md)).
 
 **Who controls kausa's inputs.** Anyone who can create or change a workload in a watched namespace
 controls event messages, log lines, container and volume names, image references, exit codes,
