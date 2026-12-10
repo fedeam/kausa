@@ -24,9 +24,10 @@ exercised. Bar 11 is a unit test, run in CI.
   4, 5, 6, 8, 9 and 10 (image `kausa:p9-head`). The two differ in `src/` by one commit, `6e7b82c`
   (bar 8), the only change to kausa in this part, and in `Cargo.lock` by `main`'s serde 1.0.230
   (`0374f9b`, merged as `512dc6c`). After `530bd3f`, the commits up to `9b4bc34` change only
-  `tests/bench/`, `docs/` and, in `528464a`, comments in `src/run.rs`. `dcd209a`, `main` after
-  0028, was the previous release of bar 1 (its image and its host binary), and v0.6.3 the release
-  without the correction of `Pods now`. The scripts ran at the commit each method names; a bar
+  `tests/bench/`, `docs/` and, in `528464a`, comments in `src/run.rs`: built in one checkout,
+  `530bd3f` and `528464a` give byte-identical host binaries. `dcd209a`, `main` after 0028, was the
+  previous release of bar 1 (its image and its host binary), and v0.6.3 the release without the
+  correction of `Pods now`. The scripts ran at the commit each method names; a bar
   whose summary was fixed after its run was judged again on that run's files with the fixed
   summary, as its method says.
 - **Where:** kind v0.33.0, the node image `.github/workflows/e2e.yml` pins,
