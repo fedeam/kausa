@@ -360,9 +360,13 @@ Two replicas; an open `D001` with a pending check; the leader's process killed o
 new term's leader is the standby or the killed Pod's restarted container, which takes back at
 once the Lease that still names its Pod; it creates its own Incident; the
 Deployment is then undone by hand. The clauses: no
-`closed` and no `outcome` for the first Incident, and one `closed` for the new one more than 330
-and at most 335 seconds after its last signal. A message names no Incident: the summary tells
-them apart by `first_seen`. About 20 minutes.
+`closed` and no `outcome` for the first Incident, and one `closed` for the new one at the first
+tick more than 330 seconds after its last signal: the gap over 330 seconds and the tick before it
+at most 330 seconds plus 250 ms. The summary takes both ends from kausa's log stamps, to the
+nanosecond: the close's line, and the line that logged the Incident plus 5 seconds for each tick
+between it and the last signal. The close's own fields, floored to the second, can read 330 or
+336 for a close on time, so they are only recorded. A message names no Incident: the summary
+tells them apart by `first_seen`. About 20 minutes.
 
 ## Bar 10: 31 acting Remediations within an hour
 

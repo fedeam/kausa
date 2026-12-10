@@ -760,5 +760,67 @@ class Creates(unittest.TestCase):
                            "received": rfc3339(T0 + 10)}])
 
 
+
+class Bar9(unittest.TestCase):
+    """The new term's Incident detected by the tick stamped SEEN, its close `gap` seconds later."""
+
+    SEEN = T0 + 1000.988
+
+    def run_dir(self, gap, after=0):
+        run = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
+        crash = {"apiVersion": "apps/v1", "kind": "Deployment", "name": "crash"}
+        killed = {"ts": rfc3339(T0 + 100.5), "msg": "incident", "owner": crash,
+                  "first_seen": rfc3339(T0 + 35.5)}
+        write_lines(os.path.join(run, "kausa-a-killed.log"), [killed])
+        first = self.SEEN - 65
+        last = self.SEEN + after * 5
+        detected = {"ts": rfc3339(self.SEEN), "msg": "incident", "owner": crash,
+                    "first_seen": rfc3339(first)}
+        closed = {"ts": rfc3339(self.SEEN + gap), "msg": "incident closed", "object": crash,
+                  "first_seen": stamp(first),
+                  "closed": {"at": stamp(self.SEEN + gap), "last_seen": stamp(last)}}
+        write_lines(os.path.join(run, "kausa-a.log"), [detected, closed])
+        write_lines(os.path.join(run, "hooks.jsonl"),
+                    [{"status": 200, "body": json.dumps({"type": "closed"})}])
+        return summarize("bar9", run, stamp(T0 + 35.5), "crash")
+
+    def close_clause(self, out):
+        return [line for line in out if "first tick more than 330 s" in line]
+
+    def test_a_close_a_millisecond_under_335_seconds_passes(self):
+        status, out = self.run_dir(334.999)
+        self.assertEqual(status, 0, out)
+        self.assertTrue(self.close_clause(out)[0].startswith("PASS"), out)
+
+    def test_a_close_just_over_330_seconds_passes_as_the_first_tick_over(self):
+        status, out = self.run_dir(330.0004)
+        self.assertEqual(status, 0, out)
+        self.assertTrue(self.close_clause(out)[0].startswith("PASS"), out)
+
+    def test_a_close_whose_tick_before_was_already_over_330_seconds_fails(self):
+        status, out = self.run_dir(335.4)
+        self.assertEqual(status, 1, out)
+        self.assertTrue(self.close_clause(out)[0].startswith("FAIL"), out)
+
+    def test_a_close_a_tick_past_the_first_one_over_fails(self):
+        status, out = self.run_dir(340.0)
+        self.assertEqual(status, 1, out)
+        self.assertTrue(self.close_clause(out)[0].startswith("FAIL"), out)
+
+    def test_a_close_at_330_seconds_or_sooner_fails(self):
+        status, out = self.run_dir(330.0)
+        self.assertEqual(status, 1, out)
+        self.assertTrue(self.close_clause(out)[0].startswith("FAIL"), out)
+
+    def test_a_last_signal_ticks_after_the_detecting_one_is_counted_from_its_tick(self):
+        status, out = self.run_dir(334.999 + 10, after=2)
+        self.assertEqual(status, 0, out)
+        self.assertIn("RECORD: the last signal 2 ticks after the tick that logged the Incident",
+                      out)
+        self.assertIn("RECORD: the closes' gaps to their last signal, from their fields to the "
+                      "second: [335.0] s", out)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -54,6 +54,8 @@ QUEUE_CAPACITY = 1024
 # the baseline deadline.
 TICK = 5.0
 TOLERANCE = 0.25
+# kausa's STATE_GRACE (src/incident.rs): a state is kept while its last signal is this recent.
+STATE_GRACE = 330.0
 SPACING = 0.3125
 PER_TICK = 16
 PER_HOUR = 11520
@@ -1123,11 +1125,17 @@ def bar9(args):
     """kausa-*.log (every kausa Pod's log, the killed leader's included), hooks.jsonl."""
     run = args.run
     logs = [f for f in sorted(os.listdir(run)) if f.startswith("kausa-") and f.endswith(".log")]
-    closed, outcomes = [], []
+    closed, outcomes, detected = [], [], {}
     for log in logs:
         c, o = ends_of(run, log)
         closed += c
         outcomes += o
+        # The line that logged each Incident, stamped to the nanosecond by its tick, keyed by the
+        # close's: its object and its first_seen, which the close logs to the second.
+        for line in logged(os.path.join(run, log), "incident"):
+            owner = (line.get("owner") or {}).get("name", "")
+            if line.get("first_seen"):
+                detected[(owner, int(parse_time(line["first_seen"])))] = line
 
     # A message names no Incident: the first one is told by its object and its first_seen.
     first = [e for e in closed + outcomes
@@ -1139,11 +1147,29 @@ def bar9(args):
            f"outcome for that Incident ({len(first)} log lines)")
     mine = [e for e in closed
             if name_of(e) == args.deployment and e.get("first_seen") != args.first_seen]
-    late = [parse_time(e["closed"]["at"]) - parse_time(e["closed"]["last_seen"]) for e in mine]
-    clause(len(mine) == 1 and 330 < late[0] <= 335,
-           f"more than 330 and at most 335 seconds after its last signal the new Incident gets one "
-           f"closed ({len(mine)} closed, {late} s; {len(hooked)} closed or outcome bodies "
-           "received)")
+    floored = [parse_time(e["closed"]["at"]) - parse_time(e["closed"]["last_seen"]) for e in mine]
+    record(f"the closes' gaps to their last signal, from their fields to the second: {floored} s")
+    wording = ("the new Incident gets one closed, at the first tick more than 330 s after its "
+               "last signal: the gap over 330 s and the tick before it at most 330 s, within "
+               f"{TOLERANCE * 1000:.0f} ms")
+    if len(mine) != 1:
+        clause(False, f"{wording} ({len(mine)} closed)")
+        return
+    close = mine[0]
+    line = detected.get((args.deployment, int(parse_time(close["first_seen"]))))
+    if line is None:
+        not_shown(wording, "no line logged the Incident, so no stamp to the millisecond")
+        return
+    # The close and the line are stamped as each tick logs them, and the last signal is a tick
+    # 5 s apart from the detecting one, a whole number of ticks after it: its stamp is the line's
+    # plus those ticks. That the stamps follow each tick's clock to a millisecond is a hypothesis.
+    seen = parse_time(line["ts"])
+    after = round((parse_time(close["closed"]["last_seen"]) - int(seen)) / TICK)
+    gap = parse_time(close["ts"]) - (seen + after * TICK)
+    record(f"the last signal {after} ticks after the tick that logged the Incident")
+    clause(gap > STATE_GRACE and gap - TICK <= STATE_GRACE + TOLERANCE,
+           f"{wording} ({gap:.3f} s, the tick before at {gap - TICK:.3f} s; {len(hooked)} closed "
+           "or outcome bodies received)")
 
 
 def bar10(args):
