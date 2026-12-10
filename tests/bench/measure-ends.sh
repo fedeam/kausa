@@ -880,6 +880,10 @@ bar6_phase() {
 
 bar6() {
   ends_install --set incidents.reportEnd=false
+  # The fake endpoint answers its first hook 503, and kausa's retry of it holds the queue for 30
+  # seconds: taken here, so that only a real failure makes kausa retry in either phase.
+  curl -fsS -o /dev/null -X POST --data '{}' "http://127.0.0.1:$PORT$HOOK_PATH" 2>/dev/null ||
+    [ "$(wc -l < "$WORK/hooks.jsonl")" -eq 1 ] || fail "the fake endpoint took no first hook"
   bar6_phase off
   delete_prefixed "$PREFIX-off-"
   h upgrade "$RELEASE" charts/kausa -n "$NAMESPACE" --reuse-values \
