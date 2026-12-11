@@ -847,7 +847,8 @@ class Bar9(unittest.TestCase):
 
     SEEN = T0 + 1000.988
 
-    def run_dir(self, gap, after=0, killed_log=True, failed=False):
+    def run_dir(self, gap, after=0, killed_log=True, failed=False, sent=1, outcomes=0,
+                scraped=True):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
         crash = {"apiVersion": "apps/v1", "kind": "Deployment", "name": "crash"}
@@ -856,6 +857,13 @@ class Bar9(unittest.TestCase):
         write_lines(os.path.join(run, "kausa-a-killed.log"), [killed] if killed_log else [])
         if failed:
             write_lines(os.path.join(run, "killed-log-failed.txt"), [])
+        if scraped:
+            with open(os.path.join(run, "metrics-before-kill.txt"), "w", encoding="utf-8") as sink:
+                sink.write(f'kausa_remediation_notifications_total{{outcome="sent"}} {sent}\n'
+                           'kausa_remediation_notifications_total{outcome="dropped"} 0\n'
+                           'kausa_incident_ends_total{kind="closed",result="observed"} 0\n'
+                           'kausa_incident_ends_total{kind="outcome",result="observed"} '
+                           f"{outcomes}\n")
         first = self.SEEN - 65
         last = self.SEEN + after * 5
         detected = {"ts": rfc3339(self.SEEN), "msg": "incident", "owner": crash,
@@ -881,6 +889,21 @@ class Bar9(unittest.TestCase):
 
     def test_a_failed_logs_previous_leaves_the_kill_clause_not_shown(self):
         status, out = self.run_dir(334.999, failed=True)
+        self.assertEqual(status, 0, out)
+        self.assertTrue(self.kill_clause(out)[0].startswith("NOT SHOWN"), out)
+
+    def test_no_remediation_sent_before_the_kill_leaves_the_kill_clause_not_shown(self):
+        status, out = self.run_dir(334.999, sent=0)
+        self.assertEqual(status, 0, out)
+        self.assertTrue(self.kill_clause(out)[0].startswith("NOT SHOWN"), out)
+
+    def test_an_outcome_before_the_kill_leaves_the_kill_clause_not_shown(self):
+        status, out = self.run_dir(334.999, outcomes=1)
+        self.assertEqual(status, 0, out)
+        self.assertTrue(self.kill_clause(out)[0].startswith("NOT SHOWN"), out)
+
+    def test_no_metrics_before_the_kill_leave_the_kill_clause_not_shown(self):
+        status, out = self.run_dir(334.999, scraped=False)
         self.assertEqual(status, 0, out)
         self.assertTrue(self.kill_clause(out)[0].startswith("NOT SHOWN"), out)
 

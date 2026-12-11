@@ -1188,10 +1188,24 @@ def bar9(args):
             "outcome for that Incident")
     killed = [f for f in logs if f.endswith("-killed.log")
               and os.path.getsize(os.path.join(run, f)) > 0]
+    # A remediation notification is sent only for a Remediation kausa accepted, and its check is
+    # pending while no outcome was observed: both read from the leader just before the kill.
+    before = metrics(os.path.join(run, "metrics-before-kill.txt"))
+    sent = total(before, "kausa_remediation_notifications_total", 'outcome="sent"')
+    observed = total(before, "kausa_incident_ends_total", 'kind="outcome"')
     if os.path.exists(os.path.join(run, "killed-log-failed.txt")) or not killed:
         not_shown(text, "the killed leader's log was not read: logs --previous failed or was empty")
+    elif os.path.exists(os.path.join(run, "metrics-before-kill-failed.txt")) or not any(
+            series.startswith("kausa_remediation_notifications_total") for series in before):
+        not_shown(text, "no metrics from the leader before the kill, so no evidence that it "
+                  "accepted the Remediation")
+    elif sent < 1 or observed:
+        not_shown(text, f"the leader before the kill: {sent} remediation notifications sent, "
+                  f"{observed} outcomes; no evidence of an accepted Remediation with its check "
+                  "pending")
     else:
-        clause(not first, f"{text} ({len(first)} log lines)")
+        clause(not first, f"{text} ({len(first)} log lines; before the kill, {sent} remediation "
+               "notifications sent and no outcome)")
     mine = [e for e in closed
             if name_of(e) == args.deployment and e.get("first_seen") != args.first_seen]
     floored = [parse_time(e["closed"]["at"]) - parse_time(e["closed"]["last_seen"]) for e in mine]

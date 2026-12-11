@@ -1044,6 +1044,10 @@ bar9() {
   first=$(incident_lines "$ns" | awk '$1 == "crash" { print $3; exit }')
   remediate "$ns" rollout-undo
   sleep 15
+  # The evidence that the leader accepted the Remediation and that its check is pending: its
+  # remediation notifications sent and its outcomes, from the leader just before the kill.
+  kausa_metrics > "$RUN/metrics-before-kill.txt" ||
+    echo "no metrics from the leader before the kill" | tee "$RUN/metrics-before-kill-failed.txt"
   echo "killing the leader, $leader"
   pid=$(node_pids "$leader" | head -n 1)
   [ -n "$pid" ] || fail "no process of the leader $leader on the node"
