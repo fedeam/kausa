@@ -154,7 +154,7 @@ tests/bench/measure-ends.sh bar4 --image kausa:bench
 ```
 
 It creates 32 namespaces of the longest names, the most kausa accepts (`MAX_NAMESPACES` in
-`src/cli.rs`), with up to 16 failing Deployments each (`--checks` divided by 32, rounded up),
+`src/main.rs`), with up to 16 failing Deployments each (`--checks` divided by 32, rounded up),
 installs kausa with the end report off and `rbac.scope=namespaced` listing them, then, twice,
 first with `incidents.reportEnd=false`, then after `helm upgrade` with it on, which restarts
 kausa: one minute idle, three readings of the memory 10 seconds apart, the
