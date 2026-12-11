@@ -385,7 +385,7 @@ def creates(args):
                 or not received or parse_time(received) < since):
             continue
         print(json.dumps({"namespace": ref.get("namespace"), "name": ref.get("name"),
-                          "received": received}))
+                          "received": received, "completed": event.get("stageTimestamp")}))
 
 
 # A check starts when kausa takes its Remediation from the watch, after its create: the watch's

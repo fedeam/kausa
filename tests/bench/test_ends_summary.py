@@ -817,7 +817,8 @@ class Creates(unittest.TestCase):
         entry = {"stage": "ResponseComplete", "verb": "create",
                  "objectRef": {"apiGroup": "kurita.fedeam.com", "resource": "remediations",
                                "namespace": "bench0029-failing-0", "name": "kurita.a"},
-                 "responseStatus": {"code": 201}, "requestReceivedTimestamp": rfc3339(T0 + 10)}
+                 "responseStatus": {"code": 201}, "requestReceivedTimestamp": rfc3339(T0 + 10),
+                 "stageTimestamp": rfc3339(T0 + 10.002)}
         entry.update(change)
         return json.dumps(entry)
 
@@ -838,7 +839,7 @@ class Creates(unittest.TestCase):
                               text=True, check=True)
         self.assertEqual([json.loads(line) for line in done.stdout.splitlines()],
                          [{"namespace": "bench0029-failing-0", "name": "kurita.a",
-                           "received": rfc3339(T0 + 10)}])
+                           "received": rfc3339(T0 + 10), "completed": rfc3339(T0 + 10.002)}])
 
 
 
