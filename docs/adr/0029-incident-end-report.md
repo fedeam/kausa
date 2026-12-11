@@ -882,7 +882,8 @@ before this ADR is accepted, and after 0028's bars:
    1.5 MiB of metadata as one check's, read by the read slot, the fact slot and `on_pod` at once,
    against the chart's limit.
 6. **500 Incidents closing within one minute**, in kind and on the Raspberry Pis: no watch error
-   or restart, and no more relists than the same scenario with `reportEnd` off; the `closed`
+   or restart, and no more relists than with `reportEnd` off; a relist counts as a 410's only in a
+   phase with no logged watch error; the `closed`
    messages received, plus those counted `failed`, `capped` or
    `dropped`, plus the closings counted `no-incident`, equal the 500 emitted incidents the tracker
    dropped, nothing is counted lost, and no Incident is in two `closed` messages; the `detected`

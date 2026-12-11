@@ -317,7 +317,11 @@ clauses are `UNMET`. The Deployments' progress deadline is 7200 seconds (`--dead
 `thousands-of-pods.py`): with the default 600, those created more than ten minutes before the
 scaling are also `D014`s that their `D005` handles, whose closings are counted `no-incident`, so a
 second precondition is that no closing is counted `no-incident`. The clauses: no watch error or
-restart, and no more relists with `reportEnd` on than off; the `closed` messages received plus those
+restart, and no more relists with `reportEnd` on than off; in each phase, a relist counts as a
+410's only when that phase's log (`kausa-off.log`, `kausa.log`) has no `pod watch error`, `event
+watch error` or `deployment watch error` line: kausa logs every watch error but a 410, and that
+only a 410 or a failed list makes kube-runtime 4.2.1's watcher list again is a reading of its
+source, a hypothesis; the `closed` messages received plus those
 counted `failed`, `capped` or `dropped` plus the closings counted `no-incident` equal 500; nothing
 counted lost; no Incident in two `closed` messages; the `detected` messages sent equal in both
 phases. About 2 hours.
