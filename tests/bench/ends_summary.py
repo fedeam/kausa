@@ -1209,9 +1209,12 @@ def bar9(args):
     after = round((parse_time(close["closed"]["last_seen"]) - int(seen)) / TICK)
     gap = parse_time(close["ts"]) - (seen + after * TICK)
     record(f"the last signal {after} ticks after the tick that logged the Incident")
+    # No line stamps the tick before the close: kausa logs nothing at a tick without news. Its
+    # gap is nominal, the close's less one tick.
     clause(gap > STATE_GRACE and gap - TICK <= STATE_GRACE + TOLERANCE,
-           f"{wording} ({gap:.3f} s, the tick before at {gap - TICK:.3f} s; {len(hooked)} closed "
-           "or outcome bodies received)")
+           f"{wording} ({gap:.3f} s, the tick before at {gap - TICK:.3f} s, nominal: the gap "
+           f"less {TICK:.0f} s, no line stamps that tick; {len(hooked)} closed or outcome bodies "
+           "received)")
 
 
 def bar10(args):

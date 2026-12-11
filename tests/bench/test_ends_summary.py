@@ -873,6 +873,8 @@ class Bar9(unittest.TestCase):
         status, out = self.run_dir(334.999)
         self.assertEqual(status, 0, out)
         self.assertTrue(self.close_clause(out)[0].startswith("PASS"), out)
+        self.assertIn("(334.999 s, the tick before at 329.999 s, nominal: the gap less 5 s, no "
+                      "line stamps that tick;", self.close_clause(out)[0])
 
     def test_a_close_just_over_330_seconds_passes_as_the_first_tick_over(self):
         status, out = self.run_dir(330.0004)
