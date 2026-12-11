@@ -3,21 +3,60 @@
 The "Conditions of acceptance" of [0029. Report when kausa stopped seeing an incident's failure,
 and whether the change of a proposed action was observed, never that the incident was resolved,
 off by default](../adr/0029-incident-end-report.md) were run on 2026-12-09 and 2026-12-10 in kind,
-the half without the Raspberry Pis. Bar 1 held in kind: the scenario's logs, Events, messages
-and `/metrics` with every switch off equal 0028's, the count of the stray Pod goes from 2 to 1,
-and the idle memory sits inside 0028's range. Bar 2 held in the end-to-end test. Bar 3 held as
-computed heap bytes, 1,725,440 B for a full fact queue at the longest names, which 0029 leaves
-unchanged; in kind it is **not shown**: no run filled the queue, and the memory beside it is an
-upper bound above the bar.
-Bar 4 held as computed heap bytes, 448,000 B for the table and 60,848 B for this ADR's share; its
-RSS readings are **not shown**. Bar 5 held on every clause, with the spacing of the read slot's
-`get`s shown by kausa's clock in a paused-time test and the API server's receipts recorded. With
-answers held, every baseline completed under 5 s, and `deadline-4`'s untaken checks ended
-`not-checkable` at 900 s. Bar 6 held, with 391 of the 500 `closed` messages dropped from a full
-queue and counted, as its wording allows; every end stayed in kausa's log and metrics. Bars 7, 8,
-10 and 12 held on every clause, bar 8 after a fix to kausa (`6e7b82c`); bar 9 held, with the close
-at the first tick more than 330 s after the last signal, and the takeover by the other Pod not
-exercised. Bar 11 is a unit test, run in CI.
+the half without the Raspberry Pis, and their runs were judged again on 2026-12-11 with the
+summaries' last fixes. Bar 6 **fails** in kind: its 500 closings spread over 95 s, against the
+one minute it names. Bar 9's first clause is **not shown**. The other bars hold, two of them
+only as computed.
+
+- **Bar 1** held: the scenario's logs, Events, messages and `/metrics` with every switch off
+  equal 0028's, `kausa_owner_cache_entries` compared and only `kausa_records` masked; the count of
+  the stray Pod goes from 2 to 1, and the idle memory sits inside 0028's range. **Bar 2** held in
+  the end-to-end test.
+- **Bars 3 and 4** held as computed (unit test), not measured. RSS cannot isolate either: it
+  counts every resident page of the process, which in those runs also holds the burst's watches,
+  Events and Incidents, and the allocator keeps freed pages resident and reuses them, so a
+  difference reads far above the figure (bar 3: 10,684 KiB against 2,048) or below zero (bar 4's
+  share: −212 KiB). The unit tests count the bytes asked of the allocator; musl 1.2.5's source,
+  the allocator of the image, gives each block's slot: a 64 B `Box<Check>` gets 80 B, now a fact,
+  and with every block at its slot bar 3 is 2,011,136 B against 2,097,152 and bar 4 502,208 B
+  against 524,288, with this ADR's share 61,232 B against 65,536.
+- **Bar 5** held on every clause as worded now; as first worded it failed (below).
+- **Bar 6** held on every clause but the minute: no watch error or restart and 0 relists, 391 of
+  the 500 `closed` messages dropped from a full queue and counted, as its wording allows, every
+  end in kausa's log and metrics; the last `incident closed` line 95.000 s after the first.
+- **Bars 7, 8, 10 and 12** held on every clause, bar 8 after a fix to kausa (`6e7b82c`).
+- **Bar 9**: the close at the first tick more than 330 s after the last signal held; the first
+  clause, no end for the Incident of the killed leader, is not shown: nothing in the run shows
+  that leader had accepted the Remediation before the kill. The takeover by the other Pod was not
+  exercised.
+- **Bar 11** is a unit test, run in CI.
+
+**Four bars were worded again during this part**, by the maintainer, as the part's plan allows
+for a bar kausa cannot meet as worded or a run cannot judge; each change is a commit to the ADR,
+with its how-to:
+
+- **Bar 4**, `622235d`. Was: the share "with the drop times at 100 listed namespaces". No run
+  failed it: kausa refuses more than 32 (`MAX_NAMESPACES`, `src/main.rs`), so that install cannot
+  exist; the clause now names 32, the most kausa accepts. The unit test still counts 100.
+- **Bar 5**, `98ce2fe`. Was: the read slot's `get`s "starts at least 312.5 ms apart, also after
+  the run loop was held", judged on the API server's receipts. The run at `530bd3f` **failed** it
+  (exit 1): 10 of 1,004 gaps under 312.5 ms, 3 of them 272.8 to 294.6 ms, each after a late send,
+  and 7 within 1.3 ms of the bound.
+  kausa takes a read's start when it schedules it and the request leaves on its first poll, so
+  the bound kausa can keep is between its own starts: the clause now bounds them by kausa's clock,
+  which a paused-time test shows, and at the API server asks for at most 16 in any 5 s, with the
+  smallest gap recorded.
+- **Bar 6**, `622235d` and `5defc9f`. Was: "no watch error, relist or restart". The first run, at
+  `7a6ef1d`, failed it: one relist of the Event watch in each phase, with `reportEnd` off too, the
+  answer to a `410`, which is not a watch error. The clause asked for no more relists than the
+  scenario with `reportEnd` off, and since `5defc9f` counts a relist as a `410`'s only in a phase
+  with no logged watch error. That kube-runtime 4.2.1's watcher lists again only after a `410` or
+  a failed list is a hypothesis, read from its code (`watcher.rs`).
+- **Bar 9**, `fef8ef2`. Was: the close "more than 330 and at most 335 seconds after its last
+  signal". No run failed it: the run at `530bd3f` closed 334.999 s after, 1 ms inside. But 335 s
+  is where a close on time lands, give or take the ticks' jitter, not a bound with slack: the
+  clause now asks for the first tick more than 330 s after the last signal, which a unit test
+  shows.
 
 ## What was run
 
@@ -47,7 +86,7 @@ exercised. Bar 11 is a unit test, run in CI.
 
 | Bar | Result against 0029's wording | Numbers |
 |---|---|---|
-| 1, byte identity | Held | `530bd3f`'s run, judged with `053ec2a`'s summary: logs (5 lines each), Events (2) and messages (3) byte-identical to `dcd209a`'s after the normalisation the how-to names; `/metrics`, 135 lines each, identical with the values of `kausa_records` and `kausa_owner_cache_entries` masked (`kausa_records{kind="events"}` read 4 and 5). Run again from `996d700`'s tree, with the fixed summary in place: exit 0, 847 s, the same counts, and `pods_total` 2, 1 and 1 again. |
+| 1, byte identity | Held | `530bd3f`'s run, judged with `053ec2a`'s summary: logs (5 lines each), Events (2) and messages (3) byte-identical to `dcd209a`'s after the normalisation the how-to names; `/metrics`, 135 lines each, identical with the values of `kausa_records` masked (`kausa_records{kind="events"}` read 4 and 5); `kausa_owner_cache_entries` compared, 5 in both phases. Run again from `996d700`'s tree, with the fixed summary in place: exit 0, 847 s, the same counts, and `pods_total` 2, 1 and 1 again. Both runs and `3a4c10d`'s judged again with `7da311f`'s summary, which compares `kausa_owner_cache_entries`: exit 0, 5 in both phases of each, `3a4c10d`'s an earlier run. |
 | 1, the count | Held | `pods_total` of the incident about `shared` in `bench0029-n`: 2 with v0.6.3, 1 with `dcd209a` and 1 with this release. |
 | 1, idle memory | Held | 10 interleaved rounds of `measure-start.sh` with kausa's defaults, the macOS host process: `dcd209a` 11,840 to 12,112 KiB (median 11,960), `6cc35b6` 11,936 to 12,032 KiB (median 11,984). Every reading of this release is inside the previous one's range. |
 | 1, `can-i` | Held | `tests/e2e/run.sh` in both scopes, with every switch off: `e2e: ok`. |
@@ -57,14 +96,15 @@ exercised. Bar 11 is a unit test, run in CI.
 | 4, computed | Held as computed (unit test), not measured | `this_adr_share_of_a_full_table_is_within_bar_4` (`src/outcome.rs`): the table at 500 entries 448,000 B against 524,288; this ADR's share 60,848 B against 65,536, a margin of 4,688 B, 9.4 B an entry, each `Box<Check>` at 80 B. In musl 1.2.5's slots: the table 502,208 B, about 514,880 B with the groups' overhead, estimated; the share 61,232 B, about 62,672 B. |
 | 4, RSS | **Not shown** | The table: 6,584 KiB ±8 against 512, an upper bound. The share: −212 KiB ±16, a difference RSS cannot attribute. Each phase took 500 Remediations: with `reportEnd` off 3 messages sent and 497 dropped, on 2 and 498. |
 | 5, the tick | Held | 500 checks accepted in one tick (created over 0.217 s). Longest tick 0.1994 s over 1,298 scrapes; 274 differences of starts, 4.9916 to 5.0083 s, 0 outside 5 s ± 250 ms, 0 scrape pairs more than 5 s apart. |
-| 5, the `get`s | Held | 1,005 `get`s in the hour, against at most 11,520; at most 16 in any 5 s, over the hour and in the 60 s after the hold (208 `get`s). Spacing by kausa's clock: the paused-time test. Receipts at the API server, recorded: 10 of 1,004 gaps under 312.5 ms, smallest 272.8 ms. r: at most 16, mean 3.63 over 277 ticks. |
+| 5, the `get`s | Held | 1,005 `get`s in the hour, against at most 11,520; at most 16 in any 5 s, over the hour and in the 60 s after the hold (208 `get`s; the clause now needs at least one there, `d76e0b5`). Spacing by kausa's clock: the paused-time test. Receipts at the API server, recorded: 10 of 1,004 gaps under 312.5 ms, smallest 272.8 ms. r: at most 16, mean 3.63 over 277 ticks. |
 | 5, the read slot's size | Recorded | kausa exposes no figure of it; RSS from before to after the acceptance +176 KiB, the table's 500 entries included (0029's Costs compute 4,608 B). |
 | 5, held answers | Held | Held 2, 3 and 4 s: 128 of 128 names answered 200, every check `not-observed`, none sent twice; 268, 277 and 279 `get`s from the acceptance, at most 3 a name; smallest start-to-start 2,000.5, 3,000.9 and 4,000.4 ms. Held 6 s: the 32 checks `not-checkable`, 14 to 324 s after the acceptance. `deadline-4`: 8 of 64 checks with a name unanswered at 900 s, each `not-checkable` 903 s after the acceptance; 0 of the 55 taken by then ended early; 64 of 64 outcomes. Every run: the longest tick 0.0020 s, 0 starts outside 5 s ± 250 ms. |
 | 5, peak memory | Held | VmHWM 10,236 KiB against the chart's 192 MiB, with three ReplicaSets of 1,558,611 to 1,558,613 B of metadata. |
-| 6 | Held | No watch error or restart and 0 relists in either phase. `closed`: 109 received, 391 dropped (the queue full), 0 failed, 0 capped, 0 `no-incident`, against the 500 closings the tracker counted; 0 lost; no Incident in two messages. `detected` sent in the hour: 500 with `reportEnd` on, 500 off. |
+| 6 | **Fails** | Within one minute: the last of the 500 `incident closed` lines 95.000 s after the first, against 60 (`cee4b1f`). No watch error or restart and 0 relists in either phase, 0 watch error lines in either log (`6afb882`). `closed`: 109 received, 391 dropped (the queue full), 0 failed, 0 capped, 0 `no-incident`, against the 500 closings the tracker counted; 0 lost; no Incident in two messages. `detected` sent in the hour: 500 with `reportEnd` on, 500 off. |
 | 7 | Held | All 11 clauses, `D001` undone with its `ended_at` 2 s after the undo, the rollout 1 s; `D011` with `basis: event`. |
 | 8 | Held | The revoked grant closed `D001` and `D005`, and `D006`, `D007` and `D010`, `source-lost`; the pending check ended `source-lost`. |
-| 9 | Held | No `closed` and no `outcome` for the first Incident (0 lines); the new one closed 334.999 s after its last signal, the tick before at 329.999 s; 1 body received. |
+| 9, the killed leader's Incident | **Not shown** | No `closed` and no `outcome` for it (0 lines), but no evidence the killed leader had accepted its Remediation: the run predates the metrics read before the kill (`3555970`), and no `remediation` body reached the webhook. |
+| 9, the new Incident | Held | Closed 334.999 s after its last signal, the tick before at 329.999 s, nominal (the gap less 5 s: no line stamps that tick); 1 body received. |
 | 10 | Held | 30 `outcome` messages sent and 30 received, 1 counted `capped`, 0 change of a `detected` count, 0 closings. |
 | 11 | In CI | A unit test; CI ran it on `cf954c2`. |
 | 12 | Held | `observed` and `observed`; `pods_now` 1 and 1; `Pods now` 1 and 1 in the `Detected` Events and the Incidents' `podsNow`. |
@@ -133,11 +173,21 @@ Method, bar by bar, with the run's exit code and time:
   `get`, then `deadline-4` with 64 and answers held 4 s. A ninth `deadline-4` check ended
   `not-checkable` with the 8: its last name was answered within a tick of 900 s, a band the
   clause judges neither way. The peak: `measure-ends.sh bar5-peak` at `7a6ef1d` (exit 0, 208 s).
+  The run at `530bd3f` and the `bar5-cpu1` diagnostic were judged again with `94f22ff`'s summary,
+  exit 0 each: the clauses as before, and `ACCEPT_LAG` recorded (below).
 - **Bar 6.** `measure-ends.sh bar6` at `996d700` (exit 0, 5,224 s): the scenario with `reportEnd`
   off, then the chart upgraded to on and the scenario again, each 500 failing Deployments created
   5 every 20 s and then scaled to 0. The drops are the lower classes' queue of 16 (`QUEUE_LIMIT`,
   `src/notify.rs`) full in the burst, each evicting the oldest `End` message, with one `dropped`
-  line logged; `kausa_notifications_total{outcome="dropped"}` read 0.
+  line logged; `kausa_notifications_total{outcome="dropped"}` read 0. Judged again with
+  `cee4b1f`'s summary: exit 1. The one-minute clause, which no summary checked before, reads the
+  `incident closed` lines with `reportEnd` on: the first at 07:48:43.586, the last at
+  07:50:18.586, 95.000 s, about 25 closings at each 5 s tick. The last signals span the same
+  95 s, and each Incident closes at the first tick more than 330 s after its own, so the spread
+  is the scenario's: a hypothesis is that scaling the 500 Deployments to 0, one `kubectl scale`
+  per namespace, and their Pods' termination took 95 s. The script does not hold the closings
+  to a minute; the failure is the run's, and a fix of the scenario is to be decided. The
+  relist clauses held: 0 relists and 0 watch error lines in either phase.
 - **Where a dropped `closed` message's end is still seen.** A reader of the webhook alone misses
   most ends of a mass recovery, by design: the queue is 0027's, bounded at 16, and an `End`
   message is the first one evicted. In this run each of the 500 ends shows in two places:
@@ -172,17 +222,32 @@ Method, bar by bar, with the run's exit code and time:
   `closings_come_at_the_bounds_of_their_basis` (`src/incident.rs`) shows: a last signal at 100,
   the close at 435. The run's gap is from the log stamps of the `incident` and `incident closed`
   lines, 334.999 s; that those stamps track each tick's clock to within a millisecond is a
-  hypothesis (the ticks' phase was .986 to .988 s). The bar as first worded, at most 335 s, had no
-  slack: `fef8ef2` words it by tick. The floored figure, 335.0 s, is recorded beside it. The
-  killed leader's own container came back and led the new term; the takeover by the other Pod was
-  not exercised.
+  hypothesis (the ticks' phase was .986 to .988 s). The tick before the close, 329.999 s, is
+  nominal, the gap less 5 s: kausa logs nothing at a tick without news, so no line stamps it.
+  The floored figure, 335.0 s, is recorded beside it. Judged again with `3555970`'s summary:
+  exit 0, the first clause not shown. kausa logs no acceptance and has no gauge of pending
+  checks; since `3555970` the script reads the leader's metrics just before the kill and the
+  clause needs a `remediation` notification sent and no outcome there, which this run predates.
+  The webhook received no `remediation` body from either term, and the restarted container,
+  with an empty table, logged the Remediation `remediation ignored` (`incident-unknown`).
+  Since `70a9169` a failed `logs --previous` leaves the clause not shown too; here it was read,
+  1,150 B. The killed leader's own container came back and led the new term; the takeover by the
+  other Pod was not exercised.
 - **Bar 10.** `measure-ends.sh bar10` at `530bd3f` (exit 0, 3,264 s).
 - **Bar 12.** `measure-ends.sh bar12` at `7a6ef1d` (exit 0, 474 s).
 
 ## The P8b hypotheses
 
-- **`ACCEPT_LAG`, 1 s:** held. Bar 5's 500 Remediations were created in 0.217 s right after a tick
-  began, and accepted in that tick; with a CPU limit of 1, in 0.282 s.
+- **`ACCEPT_LAG`, 1 s: not held, as measured.** The audit log of bar 5's run shows the first
+  `get` of `replicasets` 4.183 s after the last create of a Remediation (4.125 s with a CPU limit
+  of 1), 18 ms (21 ms) after a tick start. kausa accepts a Remediation as its watch delivers it,
+  between ticks, and the read slot starts its first `get` at the next tick (a reading of the code
+  that the 18 ms fit), so that figure is the wait for the tick, not the watch's delivery, which
+  the audit log cannot isolate. The 500 creates came over 0.217 s (0.282 s) right after a tick
+  began; that each was delivered before the next
+  tick, about 4.1 s later, and so accepted in one tick, as the precondition reads, is a
+  hypothesis. In the first run, at `7a6ef1d`, whose creates spread over 7.7 s and three ticks, the
+  figure is 0.313 s, which says nothing of the delivery either.
 - **A `deadline-4` with no late baseline**, which would leave its clause nothing to judge: it did
   not happen. The reads left 8 of 64 baselines untaken 900 s after the first forced read, in both
   runs, the void one at `530bd3f` and the one that counted. kausa's side of it, a `get` never
@@ -202,7 +267,12 @@ Method, bar by bar, with the run's exit code and time:
   allocator reuses pages already resident: bar 4's share read −212 KiB.
 - **Relists.** Bar 6's first run, at `7a6ef1d`, saw one relist of the Event watch in each phase,
   with `reportEnd` off too: a `410` answered by a relist, which is not a watch error. `622235d`
-  words bar 6 against the scenario with `reportEnd` off.
+  words bar 6 against the scenario with `reportEnd` off, and `5defc9f` counts a relist as a
+  `410`'s only in a phase with no logged watch error. kausa drops a `410` with no log line and
+  no counter (`expired()`, `src/run.rs`), so a relist is told from one after a watch error only
+  by the absence of the error's line. That kube-runtime 4.2.1's watcher lists again only after
+  a `410` or a failed list (`watcher.rs:584`, `:611-616`, `:687-692`, besides a missing
+  `resourceVersion`) is a hypothesis, read from its code.
 - **The runs that did not count.** The first runs, at `0979765`, are void: two images went
   missing from Docker mid-run, and its e2e runs predate the e2e fix `572cf3e`. At `7a6ef1d`,
   `bar10` waited on the fake endpoint for 2 h 20 min (a bare `wait`, `8a19356`); `e2e-cluster`
@@ -218,10 +288,8 @@ Method, bar by bar, with the run's exit code and time:
 
 ## Where the how-to and the ADR differ
 
-The ADR wins, and in this part its wording changed four times, each with its how-to: bar 4's drop
-times at 32 listed namespaces, the most kausa accepts, not 100, and bar 6's relists against the
-scenario with `reportEnd` off (`622235d`); bar 5's spacing by kausa's clock (`98ce2fe`); bar 9's
-close by tick (`fef8ef2`). Bar 1 names "the previous release": no release has 0028, so the
+The ADR wins. Its wording changed in this part for bars 4, 5, 6 and 9, each with its how-to,
+as the summary lists. Bar 1 names "the previous release": no release has 0028, so the
 baseline was `dcd209a`, `main` after 0028, and v0.6.3 the release without the correction.
 
 ## Not measured
@@ -231,4 +299,6 @@ baseline was `dcd209a`, `main` after 0028, and v0.6.3 the release without the co
 - A full fact queue in kind (bar 3): computed only, its slots from musl's source and its groups'
   overhead estimated.
 - The takeover of a killed leader's term by the other Pod (bar 9).
-- That a `Box<Check>` costs 80 B in the image's allocator (bar 4): computed, not measured.
+- Bar 4's table in kind: computed only, as bar 3.
+- Bar 9's first clause with the evidence of an accepted Remediation before the kill.
+- Bar 6's minute: no run closed its 500 Incidents within it.
