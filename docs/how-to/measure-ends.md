@@ -6,8 +6,9 @@ was observed, never that the incident was resolved, off by
 default](../adr/0029-incident-end-report.md), and read each mode's output against the bar it
 answers.
 
-Status as of 2026-12-10: every mode has run in kind, with the results in [The end report in
+Status as of 2026-12-11: every mode has run in kind, with the results in [The end report in
 kind](../research/2026-12-10-incident-end-report-in-kind.md); none has run on the Raspberry Pis.
+No run filled bar 3's fact queue, which holds as computed by its unit test.
 The summaries have tests on synthetic run directories, with no cluster:
 `python3 -I -m unittest discover -s tests/bench -p 'test_*.py'`.
 

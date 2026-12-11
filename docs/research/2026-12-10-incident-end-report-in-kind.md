@@ -5,8 +5,10 @@ and whether the change of a proposed action was observed, never that the inciden
 off by default](../adr/0029-incident-end-report.md) were run on 2026-12-09 and 2026-12-10 in kind,
 the half without the Raspberry Pis. Bar 1 held in kind: the scenario's logs, Events, messages
 and `/metrics` with every switch off equal 0028's, the count of the stray Pod goes from 2 to 1,
-and the idle memory sits inside 0028's range. Bar 2 held in the end-to-end test. Bar 3 is **not
-shown**: no run filled the fact queue, and the memory beside it is an upper bound above the bar.
+and the idle memory sits inside 0028's range. Bar 2 held in the end-to-end test. Bar 3 held as
+computed heap bytes, 1,725,440 B for a full fact queue at the longest names, which 0029 leaves
+unchanged; in kind it is **not shown**: no run filled the queue, and the memory beside it is an
+upper bound above the bar.
 Bar 4 held as computed heap bytes, 448,000 B for the table and 60,848 B for this ADR's share; its
 RSS readings are **not shown**. Bar 5 held on every clause, with the spacing of the read slot's
 `get`s shown by kausa's clock in a paused-time test and the API server's receipts recorded. With
@@ -50,7 +52,8 @@ exercised. Bar 11 is a unit test, run in CI.
 | 1, idle memory | Held | 10 interleaved rounds of `measure-start.sh` with kausa's defaults, the macOS host process: `dcd209a` 11,840 to 12,112 KiB (median 11,960), `6cc35b6` 11,936 to 12,032 KiB (median 11,984). Every reading of this release is inside the previous one's range. |
 | 1, `can-i` | Held | `tests/e2e/run.sh` in both scopes, with every switch off: `e2e: ok`. |
 | 2 | Held | The same runs, whose `can-i` rows run again with `incidents.reportEnd` on (`f15652e`): `e2e: ok` in both scopes. |
-| 3 | **Not shown** in kind | High-water mark after the drain less the RSS before: 10,684 KiB, an upper bound against 2,048 that holds the burst's watches, Events and Incidents too; the queue's length peaked at 57 of 1,024, never full. The fact queue's unit test still pins a full queue with incidents on at 1,725,440 B; `src/report.rs` and `src/fact.rs` are unchanged since `dcd209a`. |
+| 3, computed | Held | `a_full_queue_of_the_longest_entries_is_within_the_computed_bound` (`src/report.rs`): 1,024 entries at the longest names, with incidents on, 1,725,440 B against 2,097,152; 1,685 B an entry, of which a `Fact` 280 B and its Incident data 88 B, pinned with `size_of`. 0029's switches add nothing to an entry: `src/report.rs` and `src/fact.rs` are unchanged since `dcd209a`, and so is the function that fills one, `src/run.rs:2239-2301`. |
+| 3, in kind | **Not shown** | High-water mark after the drain less the RSS before: 10,684 KiB, an upper bound against 2,048 that holds the burst's watches, Events and Incidents too; the queue's length peaked at 57 of 1,024, never full. |
 | 4, computed | Held | `this_adr_share_of_a_full_table_is_within_bar_4` (`src/outcome.rs`): the table at 500 entries 448,000 B against 524,288; this ADR's share 60,848 B against 65,536, a margin of 4,688 B, 9.4 B an entry. |
 | 4, RSS | **Not shown** | The table: 6,584 KiB ±8 against 512, an upper bound. The share: −212 KiB ±16, a difference RSS cannot attribute. Each phase took 500 Remediations: with `reportEnd` off 3 messages sent and 497 dropped, on 2 and 498. |
 | 5, the tick | Held | 500 checks accepted in one tick (created over 0.217 s). Longest tick 0.1994 s over 1,298 scrapes; 274 differences of starts, 4.9916 to 5.0083 s, 0 outside 5 s ± 250 ms, 0 scrape pairs more than 5 s apart. |
@@ -76,7 +79,12 @@ Method, bar by bar, with the run's exit code and time:
   three readings, recorded: `dcd209a` 6,488, this release 6,656, v0.6.3 5,860 KiB. The `can-i`
   rows: `tests/e2e/run.sh`, `KAUSA_E2E_SCOPE=cluster` at `3a4c10d` (exit 0, 1,119 s) and
   `namespaced` at `7a6ef1d` (exit 0, 662 s), each building kausa from its tree.
-- **Bar 3.** `measure-ends.sh bar3` at `7a6ef1d` (exit 0, 1,313 s).
+- **Bar 3.** `measure-ends.sh bar3` at `7a6ef1d` (exit 0, 1,313 s). The computed figure is 0027's
+  method for its point 10 after the prototype, and 0028's for its fact queue: the unit test counts
+  the bytes each entry asks of the allocator, its 280 B in the queue's buffer and 10 heap blocks,
+  at the longest names. Like bar 4's, it leaves out the headers and size classes of musl's malloc,
+  the image's allocator: the 371,712 B left under the bar are 36 B for each of the 10,240 blocks,
+  and that this covers their rounding is a hypothesis, not checked against musl's source.
 - **Bar 4.** `measure-ends.sh bar4` at `530bd3f` (exit 0, 1,051 s), judged again with `0d72e23`'s
   summary, which takes a Remediation as taken by the sum of its message outcomes, sent or
   dropped: kausa records the acceptance before it queues the message. The method of 0028's bar 3,
@@ -203,6 +211,6 @@ baseline was `dcd209a`, `main` after 0028, and v0.6.3 the release without the co
 
 - The Raspberry Pis: bar 1's idle memory and bar 6 there, and every bar's run on k3s.
 - Bar 1 with 10,000 Pods: its scenario has a handful.
-- A full fact queue in kind (bar 3).
+- A full fact queue in kind (bar 3): computed only, with its allocator overhead a hypothesis.
 - The takeover of a killed leader's term by the other Pod (bar 9).
 - That a `Box<Check>` costs 80 B in the image's allocator (bar 4): computed, not measured.
