@@ -285,6 +285,22 @@ class Bar5(unittest.TestCase):
             "held (")], lines)
         self.assertTrue([line for line in lines if "owner lookup, which" in line], lines)
 
+    def test_the_first_get_after_the_last_create_is_recorded_as_accept_lag(self):
+        # The last create at T0 + 7.096, the tick at T0 + 10, the first get at T0 + 10.
+        status, lines = self.judge(self.reads())
+        self.assertIn("RECORD: ACCEPT_LAG: the first get of replicasets 2.904 s after the last "
+                      "create of a Remediation, 0.000 s after the tick start before it; not "
+                      "held, at most 1 s", lines)
+        status, lines = self.judge([T0 + 7.5] + self.reads())
+        self.assertIn("RECORD: ACCEPT_LAG: the first get of replicasets 0.404 s after the last "
+                      "create of a Remediation, 2.500 s after the tick start before it; held, "
+                      "at most 1 s", lines)
+
+    def test_no_get_after_the_last_create_leaves_accept_lag_not_shown(self):
+        status, lines = self.judge([T0 + 1, T0 + 2])
+        self.assertIn("RECORD: ACCEPT_LAG: not shown, no get of replicasets after the last "
+                      "create of a Remediation", lines)
+
     def test_no_get_after_the_hold_leaves_its_clause_not_shown(self):
         held = T0 + 300
         status, lines = self.judge([t for t in self.reads() if not held - 10 < t < held + 90])

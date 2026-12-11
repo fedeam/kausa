@@ -804,6 +804,7 @@ def bar5(args):
     # and r is an upper bound; a FAIL may come from an owner lookup.
     record(f"gets of replicasets in that hour, owner lookups after the acceptance included: "
            f"{len(gets)}")
+    accept_lag(run, gets, tick_starts)
     judged = len(FAILED)
     clause(len(gets) <= PER_HOUR,
            f"the gets of replicasets are counted against its bound: {len(gets)} of at most "
@@ -839,6 +840,23 @@ def bar5(args):
                f"before to after the acceptance is {found['accepted'][0] - found['before'][0]} "
                "KiB, the table's 500 entries included (0029's Costs compute 4,608 bytes)")
     throttling(run)
+
+
+def accept_lag(run, gets, tick_starts):
+    """A RECORD of ACCEPT_LAG from the audit log: the first get of replicasets after the last
+    create of a Remediation, and the tick start before that get. "held" only within ACCEPT_LAG."""
+    made = sorted(parse_time(e["received"]) for e in lines(os.path.join(run, "creates.jsonl")))
+    later = sorted(t for t in gets if made and t > made[-1])
+    if not later:
+        record("ACCEPT_LAG: not shown, no get of replicasets after the last create of a "
+               "Remediation")
+        return
+    lag = later[0] - made[-1]
+    start = max((s for s in tick_starts if s <= later[0]), default=None)
+    tick = "" if start is None else f", {later[0] - start:.3f} s after the tick start before it"
+    record(f"ACCEPT_LAG: the first get of replicasets {lag:.3f} s after the last create of a "
+           f"Remediation{tick}; {'held' if lag <= ACCEPT_LAG else 'not held'}, at most "
+           f"{ACCEPT_LAG:.0f} s")
 
 
 def throttling(run):
