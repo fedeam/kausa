@@ -912,7 +912,7 @@ class Bar9(unittest.TestCase):
     SEEN = T0 + 1000.988
 
     def run_dir(self, gap, after=0, killed_log=True, failed=False, sent=1, outcomes=0,
-                scraped=True):
+                scraped=True, unkilled=False):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
         crash = {"apiVersion": "apps/v1", "kind": "Deployment", "name": "crash"}
@@ -921,6 +921,8 @@ class Bar9(unittest.TestCase):
         write_lines(os.path.join(run, "kausa-a-killed.log"), [killed] if killed_log else [])
         if failed:
             write_lines(os.path.join(run, "killed-log-failed.txt"), [])
+        if unkilled:
+            write_lines(os.path.join(run, "not-killed.txt"), [])
         if scraped:
             with open(os.path.join(run, "metrics-before-kill.txt"), "w", encoding="utf-8") as sink:
                 sink.write(f'kausa_remediation_notifications_total{{outcome="sent"}} {sent}\n'
@@ -956,20 +958,41 @@ class Bar9(unittest.TestCase):
         self.assertEqual(status, 0, out)
         self.assertTrue(self.kill_clause(out)[0].startswith("NOT SHOWN"), out)
 
-    def test_no_remediation_sent_before_the_kill_leaves_the_kill_clause_not_shown(self):
+    def unmet(self, out, why):
+        """Both clauses UNMET, held or not, and the premise recorded with its reason."""
+        self.assertTrue(self.kill_clause(out)[0].startswith("UNMET"), out)
+        self.assertTrue(self.close_clause(out)[0].startswith("UNMET"), out)
+        premise = [line for line in out if "the scenario's premise for the kill" in line]
+        self.assertEqual(len(premise), 1, out)
+        self.assertTrue(premise[0].startswith("RECORD: UNMET: "), out)
+        self.assertIn(why, premise[0])
+
+    def test_no_remediation_sent_before_the_kill_leaves_the_bar_unmet(self):
         status, out = self.run_dir(334.999, sent=0)
-        self.assertEqual(status, 0, out)
-        self.assertTrue(self.kill_clause(out)[0].startswith("NOT SHOWN"), out)
+        self.assertEqual(status, 1, out)
+        self.unmet(out, "0 remediation notifications sent, 0 outcomes")
 
-    def test_an_outcome_before_the_kill_leaves_the_kill_clause_not_shown(self):
+    def test_an_outcome_before_the_kill_leaves_the_bar_unmet(self):
         status, out = self.run_dir(334.999, outcomes=1)
-        self.assertEqual(status, 0, out)
-        self.assertTrue(self.kill_clause(out)[0].startswith("NOT SHOWN"), out)
+        self.assertEqual(status, 1, out)
+        self.unmet(out, "1 remediation notifications sent, 1 outcomes")
 
-    def test_no_metrics_before_the_kill_leave_the_kill_clause_not_shown(self):
+    def test_no_metrics_before_the_kill_leave_the_bar_unmet(self):
         status, out = self.run_dir(334.999, scraped=False)
-        self.assertEqual(status, 0, out)
-        self.assertTrue(self.kill_clause(out)[0].startswith("NOT SHOWN"), out)
+        self.assertEqual(status, 1, out)
+        self.unmet(out, "no metrics from the leader before the kill")
+
+    def test_an_unmet_premise_does_not_hide_a_close_that_fails(self):
+        status, out = self.run_dir(340.0, sent=0)
+        self.assertEqual(status, 1, out)
+        self.assertTrue(self.close_clause(out)[0].startswith("FAIL"), out)
+
+    def test_a_leader_not_killed_leaves_the_bar_unmet_with_no_clause_judged(self):
+        status, out = self.run_dir(334.999, sent=0, unkilled=True)
+        self.assertEqual(status, 1, out)
+        self.unmet(out, "the leader not killed, the leader before the kill: 0 remediation")
+        self.assertTrue(self.kill_clause(out)[0].endswith("(the leader not killed)"), out)
+        self.assertTrue(self.close_clause(out)[0].endswith("(the leader not killed)"), out)
 
     def test_an_empty_killed_log_leaves_the_kill_clause_not_shown(self):
         status, out = self.run_dir(334.999, killed_log=False)

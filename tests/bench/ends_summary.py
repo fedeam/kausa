@@ -1222,7 +1222,8 @@ def bar8(args):
 
 
 def bar9(args):
-    """kausa-*.log (every kausa Pod's log, the killed leader's included), hooks.jsonl."""
+    """kausa-*.log (every kausa Pod's log, the killed leader's included), hooks.jsonl,
+    metrics-before-kill.txt and, when the script killed nothing, not-killed.txt."""
     run = args.run
     logs = [f for f in sorted(os.listdir(run)) if f.startswith("kausa-") and f.endswith(".log")]
     closed, outcomes, detected = [], [], {}
@@ -1244,23 +1245,40 @@ def bar9(args):
               for b in bodies(os.path.join(run, "hooks.jsonl"), kind)]
     text = ("killing the leader during an open D001 with a pending check gives no closed and no "
             "outcome for that Incident")
+    wording = ("the new Incident gets one closed, at the first tick more than 330 s after its "
+               "last signal: the gap over 330 s and the tick before it at most 330 s, within "
+               f"{TOLERANCE * 1000:.0f} ms")
     killed = [f for f in logs if f.endswith("-killed.log")
               and os.path.getsize(os.path.join(run, f)) > 0]
-    # A remediation notification is sent only for a Remediation kausa accepted, and its check is
-    # pending while no outcome was observed: both read from the leader just before the kill.
+    # The kill's premise: a remediation notification is sent only for a Remediation kausa
+    # accepted, and its check is pending while no outcome was observed, both read from the leader
+    # just before the kill. The script kills only with that evidence, and without it within its
+    # bound leaves `not-killed.txt` and kills nothing.
     before = metrics(os.path.join(run, "metrics-before-kill.txt"))
     sent = total(before, "kausa_remediation_notifications_total", 'outcome="sent"')
     observed = total(before, "kausa_incident_ends_total", 'kind="outcome"')
-    if os.path.exists(os.path.join(run, "killed-log-failed.txt")) or not killed:
-        not_shown(text, "the killed leader's log was not read: logs --previous failed or was empty")
-    elif os.path.exists(os.path.join(run, "metrics-before-kill-failed.txt")) or not any(
-            series.startswith("kausa_remediation_notifications_total") for series in before):
-        not_shown(text, "no metrics from the leader before the kill, so no evidence that it "
-                  "accepted the Remediation")
+    accepted = None
+    if not any(series.startswith("kausa_remediation_notifications_total") for series in before):
+        accepted = "no metrics from the leader before the kill"
     elif sent < 1 or observed:
-        not_shown(text, f"the leader before the kill: {sent} remediation notifications sent, "
-                  f"{observed} outcomes; no evidence of an accepted Remediation with its check "
-                  "pending")
+        accepted = (f"the leader before the kill: {sent} remediation notifications sent, "
+                    f"{observed} outcomes")
+    unkilled = os.path.exists(os.path.join(run, "not-killed.txt"))
+    if unkilled:
+        accepted = f"the leader not killed, {accepted or 'no reason recorded'}"
+    if accepted:
+        UNMET.append("accepted")
+        FAILED.append("accepted")
+        record(f"UNMET: {accepted}: no evidence of an accepted Remediation with its check "
+               "pending, the scenario's premise for the kill")
+    if unkilled:
+        print(f"UNMET: {text} (the leader not killed)")
+        print(f"UNMET: {wording} (the leader not killed)")
+        return
+    if accepted:
+        print(f"UNMET: {text} ({len(first)} log lines; {accepted})")
+    elif os.path.exists(os.path.join(run, "killed-log-failed.txt")) or not killed:
+        not_shown(text, "the killed leader's log was not read: logs --previous failed or was empty")
     else:
         clause(not first, f"{text} ({len(first)} log lines; before the kill, {sent} remediation "
                "notifications sent and no outcome)")
@@ -1268,9 +1286,6 @@ def bar9(args):
             if name_of(e) == args.deployment and e.get("first_seen") != args.first_seen]
     floored = [parse_time(e["closed"]["at"]) - parse_time(e["closed"]["last_seen"]) for e in mine]
     record(f"the closes' gaps to their last signal, from their fields to the second: {floored} s")
-    wording = ("the new Incident gets one closed, at the first tick more than 330 s after its "
-               "last signal: the gap over 330 s and the tick before it at most 330 s, within "
-               f"{TOLERANCE * 1000:.0f} ms")
     if len(mine) != 1:
         clause(False, f"{wording} ({len(mine)} closed)")
         return
