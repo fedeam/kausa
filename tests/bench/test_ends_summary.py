@@ -213,7 +213,8 @@ class Bar5(unittest.TestCase):
     """`bar5`: the gets of replicasets from the audit log, owner lookups and all, and the
     precondition that one tick accepted the 500 checks."""
 
-    def judge(self, gets, made=None, held_ticks=False, long_tick=None, throttled=None):
+    def judge(self, gets, made=None, held_ticks=False, long_tick=None, throttled=None,
+              hold=True):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
         held = T0 + 300
@@ -222,7 +223,7 @@ class Bar5(unittest.TestCase):
         else:
             ticks(os.path.join(run, "metrics-1hz.txt"), T0, T0 + 1200, long_tick)
         with open(os.path.join(run, "loop-held.txt"), "w", encoding="utf-8") as sink:
-            sink.write(f"stop {held} cont {held + 15}\n")
+            sink.write(f"stop {held} cont {held + 15}\n" if hold else "")
         write_lines(os.path.join(run, "audit.jsonl"), [
             {"verb": "get", "resource": "replicasets", "namespace": "bench0029-failing-0",
              "name": f"rs-{i}", "received": rfc3339(at)} for i, at in enumerate(gets)])
@@ -283,6 +284,21 @@ class Bar5(unittest.TestCase):
             "FAIL: at most 16 started in any half-open 5 seconds also after the run loop was "
             "held (")], lines)
         self.assertTrue([line for line in lines if "owner lookup, which" in line], lines)
+
+    def test_no_get_after_the_hold_leaves_its_clause_not_shown(self):
+        held = T0 + 300
+        status, lines = self.judge([t for t in self.reads() if not held - 10 < t < held + 90])
+        self.assertIn("NOT SHOWN: at most 16 started in any half-open 5 seconds also after the "
+                      "run loop was held (no get in the 60 s after it, 1 holds in "
+                      "loop-held.txt)", lines)
+        self.assertFalse([line for line in lines if "also after the run loop was held" in line
+                          and line.startswith(("PASS", "FAIL"))], lines)
+
+    def test_no_hold_leaves_its_clause_not_shown(self):
+        status, lines = self.judge(self.reads(), hold=False)
+        self.assertIn("NOT SHOWN: at most 16 started in any half-open 5 seconds also after the "
+                      "run loop was held (no get in the 60 s after it, 0 holds in "
+                      "loop-held.txt)", lines)
 
     def test_a_scrape_stamped_as_the_loop_is_held_does_not_judge_the_hold(self):
         status, lines = self.judge(self.reads(), held_ticks=True)

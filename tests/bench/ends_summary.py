@@ -818,9 +818,11 @@ def bar5(args):
     receipts("", gets, gets)
     after = [t for t in gets if any(end - TICK - 1 <= t <= end + 60 for _, end in spans)]
     most = most_in_five(after)
-    clause(bool(spans) and most <= PER_TICK,
-           f"at most 16 started in any half-open 5 seconds also after the run loop was held "
-           f"({len(after)} gets in the 60 s after it; most: {most})")
+    text = "at most 16 started in any half-open 5 seconds also after the run loop was held"
+    if not after:
+        not_shown(text, f"no get in the 60 s after it, {len(spans)} holds in loop-held.txt")
+    else:
+        clause(most <= PER_TICK, f"{text} ({len(after)} gets in the 60 s after it; most: {most})")
     receipts(" also after the run loop was held", after, gets)
     r = per_tick(gets, tick_starts)
     if r:
