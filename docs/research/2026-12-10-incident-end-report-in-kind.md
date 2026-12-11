@@ -52,9 +52,9 @@ exercised. Bar 11 is a unit test, run in CI.
 | 1, idle memory | Held | 10 interleaved rounds of `measure-start.sh` with kausa's defaults, the macOS host process: `dcd209a` 11,840 to 12,112 KiB (median 11,960), `6cc35b6` 11,936 to 12,032 KiB (median 11,984). Every reading of this release is inside the previous one's range. |
 | 1, `can-i` | Held | `tests/e2e/run.sh` in both scopes, with every switch off: `e2e: ok`. |
 | 2 | Held | The same runs, whose `can-i` rows run again with `incidents.reportEnd` on (`f15652e`): `e2e: ok` in both scopes. |
-| 3, computed | Held | `a_full_queue_of_the_longest_entries_is_within_the_computed_bound` (`src/report.rs`): 1,024 entries at the longest names, with incidents on, 1,725,440 B against 2,097,152; 1,685 B an entry, of which a `Fact` 280 B and its Incident data 88 B, pinned with `size_of`. 0029's switches add nothing to an entry: `src/report.rs` and `src/fact.rs` are unchanged since `dcd209a`, and so is the function that fills one, `src/run.rs:2239-2301`. |
+| 3, computed | Held as computed (unit test), not measured | `a_full_queue_of_the_longest_entries_is_within_the_computed_bound` (`src/report.rs`): 1,024 entries at the longest names, with incidents on, 1,725,440 B asked of the allocator against 2,097,152; 1,685 B an entry, of which a `Fact` 280 B and its Incident data 88 B, pinned with `size_of`. 0029's switches add nothing to an entry: `src/report.rs` and `src/fact.rs` are unchanged since `dcd209a`, and so is the function that fills one, `src/run.rs:2239-2301`. In musl 1.2.5's slots: each entry's 10 blocks, 1,405 B asked, take 1,680 B, and the queue's buffer of 286,720 B, over `MMAP_THRESHOLD`, takes 290,816 B in 4 KiB pages: 2,011,136 B; with the groups' headers and meta areas, estimated, 2,070,912 B, a margin of 26,240 B. |
 | 3, in kind | **Not shown** | High-water mark after the drain less the RSS before: 10,684 KiB, an upper bound against 2,048 that holds the burst's watches, Events and Incidents too; the queue's length peaked at 57 of 1,024, never full. |
-| 4, computed | Held | `this_adr_share_of_a_full_table_is_within_bar_4` (`src/outcome.rs`): the table at 500 entries 448,000 B against 524,288; this ADR's share 60,848 B against 65,536, a margin of 4,688 B, 9.4 B an entry. |
+| 4, computed | Held as computed (unit test), not measured | `this_adr_share_of_a_full_table_is_within_bar_4` (`src/outcome.rs`): the table at 500 entries 448,000 B against 524,288; this ADR's share 60,848 B against 65,536, a margin of 4,688 B, 9.4 B an entry, each `Box<Check>` at 80 B. In musl 1.2.5's slots: the table 502,208 B, about 514,880 B with the groups' overhead, estimated; the share 61,232 B, about 62,672 B. |
 | 4, RSS | **Not shown** | The table: 6,584 KiB ±8 against 512, an upper bound. The share: −212 KiB ±16, a difference RSS cannot attribute. Each phase took 500 Remediations: with `reportEnd` off 3 messages sent and 497 dropped, on 2 and 498. |
 | 5, the tick | Held | 500 checks accepted in one tick (created over 0.217 s). Longest tick 0.1994 s over 1,298 scrapes; 274 differences of starts, 4.9916 to 5.0083 s, 0 outside 5 s ± 250 ms, 0 scrape pairs more than 5 s apart. |
 | 5, the `get`s | Held | 1,005 `get`s in the hour, against at most 11,520; at most 16 in any 5 s, over the hour and in the 60 s after the hold (208 `get`s). Spacing by kausa's clock: the paused-time test. Receipts at the API server, recorded: 10 of 1,004 gaps under 312.5 ms, smallest 272.8 ms. r: at most 16, mean 3.63 over 277 ticks. |
@@ -82,24 +82,41 @@ Method, bar by bar, with the run's exit code and time:
 - **Bar 3.** `measure-ends.sh bar3` at `7a6ef1d` (exit 0, 1,313 s). The computed figure is 0027's
   method for its point 10 after the prototype, and 0028's for its fact queue: the unit test counts
   the bytes each entry asks of the allocator, its 280 B in the queue's buffer and 10 heap blocks,
-  at the longest names. Like bar 4's, it leaves out the headers and size classes of musl's malloc,
-  the image's allocator: the 371,712 B left under the bar are 36 B for each of the 10,240 blocks,
-  and that this covers their rounding is a hypothesis, not checked against musl's source.
+  at the longest names. The slots those blocks get are read from musl 1.2.5's source, below.
 - **Bar 4.** `measure-ends.sh bar4` at `530bd3f` (exit 0, 1,051 s), judged again with `0d72e23`'s
   summary, which takes a Remediation as taken by the sum of its message outcomes, sent or
   dropped: kausa records the acceptance before it queues the message. The method of 0028's bar 3,
   the computed bytes, isolates the table: `this_adr_share_of_a_full_table_is_within_bar_4`
   (`src/outcome.rs`) beside 0028's `a_full_table_of_the_longest_entries_is_within_bar_3`. It pins
   the marks at 24 B, the pointer at 8 B and a `Check` at 64 B with `size_of`, and counts each
-  `Box<Check>` at 80 B, a hypothesis: 64 B with the header and size class of musl's malloc, the
-  image's allocator (`x86_64` and `aarch64-unknown-linux-musl`, no global allocator). That
-  malloc is mallocng: the `libc.a` that the build stage's Rust 1.99.1 installs for
-  `aarch64-unknown-linux-musl` holds `donate.lo` and defines `__malloc_context` and
-  `__malloc_alloc_meta`; the `x86_64` archive was not listed. Its size classes were not checked
-  against musl's source here, so the 80 B stays a hypothesis. At 96 B a check, the share would
-  be 68,848 B, over the bar. It counts the drop times at 100 namespaces, 4,848 B, more than the
-  1,584 B of the 32 the bar names. The RSS readings: three each, idle and full, with `reportEnd`
-  off and on.
+  `Box<Check>` at 80 B, its slot in musl's malloc, below. It counts the drop times at 100
+  namespaces, 4,848 B, more than the 1,584 B of the 32 the bar names. The RSS readings: three
+  each, idle and full, with `reportEnd` off and on.
+- **The allocator, for bars 3 and 4.** The image links musl's malloc, mallocng (`x86_64` and
+  `aarch64-unknown-linux-musl`, no global allocator): the `libc.a` that the build stage's Rust
+  1.99.1 installs for `aarch64-unknown-linux-musl` holds `donate.lo` and defines
+  `__malloc_context` and `__malloc_alloc_meta`; the `x86_64` archive was not listed. Rust 1.99.1
+  builds it from musl 1.2.5 (`MUSL=musl-1.2.5`, `src/ci/docker/scripts/musl.sh:30` in Rust's
+  tree; its CVE patches touch no malloc file). Rust's `System` allocator calls `malloc(size)`
+  when the alignment is at most 16 and at most the size (`library/std/src/sys/alloc/unix.rs:30-31`),
+  which holds for every block counted here. In musl 1.2.5's `src/malloc/mallocng/`, `meta.h:14-15`
+  set `UNIT` to 16 and `IB`, the in-band header, to 4; `size_to_class` (`meta.h:229-238`) takes
+  a request n to the class of `(n + IB - 1) >> 4` units in `size_classes[]` (`malloc.c:12-25`),
+  and the slot is that class's units times 16. A 64 B `Box<Check>` gets class 4, 80 B: the
+  hypothesis the unit test took is a fact. A fact entry's blocks, 63, 63, 317, 63, 253, 36, 253,
+  16, 88 and 253 B, get 80, 80, 400, 80, 288, 48, 288, 32, 96 and 288 B: 1,680 B for 1,405 asked.
+  A block over `MMAP_THRESHOLD`, 131,052 B (`meta.h:12`), is mapped in whole pages: the queue's
+  buffer of 286,720 B takes 290,816 B. The table's slots buffer of 76,000 B is under it, but its
+  class's group is over half a page, so with low usage it gets a mapping of its own in whole
+  pages (`malloc.c:210`, `:237-246`): 77,824 B. Bar 3 at its slots: 1,024 × 1,680 + 290,816 =
+  2,011,136 B. Bar 4 at its slots: the slots buffer 77,824, the names 368,000 (736 B × 500),
+  `ends` 12,288, the checks' vector 4,096 and the boxes 40,000, 502,208 B; the share 12,288 +
+  4,096 + 40,000 + 4,848 = 61,232 B. Each group of slots adds a 16 B header, its unused slots
+  and a meta entry: estimated from `small_cnt_tab` and `med_cnt_tab` (`malloc.c:26-38`), at full
+  groups, 2,070,912 B for bar 3 and about 514,880 and
+  62,672 B for bar 4, each under its bar. The estimate leaves out the smaller groups musl starts a
+  class with, and assumes 4 KiB pages; with 16 KiB pages, which a Raspberry Pi 5's kernel may use
+  (a hypothesis), the mapped buffer rounds to 294,912 B.
 - **Bar 5.** `measure-ends.sh bar5` at `530bd3f` (exit 1, 2,568 s, from the two spacing clauses
   as first worded; judged again with `d96deb3`'s summary, exit 0). The spacing as 0029 words it
   since `98ce2fe` is by kausa's clock:
@@ -211,6 +228,7 @@ baseline was `dcd209a`, `main` after 0028, and v0.6.3 the release without the co
 
 - The Raspberry Pis: bar 1's idle memory and bar 6 there, and every bar's run on k3s.
 - Bar 1 with 10,000 Pods: its scenario has a handful.
-- A full fact queue in kind (bar 3): computed only, with its allocator overhead a hypothesis.
+- A full fact queue in kind (bar 3): computed only, its slots from musl's source and its groups'
+  overhead estimated.
 - The takeover of a killed leader's term by the other Pod (bar 9).
 - That a `Box<Check>` costs 80 B in the image's allocator (bar 4): computed, not measured.
