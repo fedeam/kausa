@@ -207,12 +207,23 @@ audit policy of the current `measure-ends.sh kind-config`, which logs those crea
 First, the bar's precondition, that one tick accepted the 500 checks. kubectl creates a List's
 items one request at a time (500 took 7.7 seconds in one run), and kausa starts a check when it
 takes the Remediation from its watch, between ticks, so the creates can spread over several.
-kausa logs no acceptance: the summary counts the tick starts, from the gauge, after the first
-create and up to 1 second after the last, the time a create waits for its watch's delivery (a
-hypothesis) and for the tick under way (under 1 second, as bar 5 judges). With none, the checks
-were accepted in one tick. With any, or without the 500 creates in the audit log, the
-precondition is not met: it prints `UNMET`, every clause below that holds prints `UNMET`
-instead of `PASS`, and the summary exits 1. The clauses:
+kausa logs no acceptance, and the read slot paces the checks' reads, so the first `get` of each
+ReplicaSet spreads over many ticks by design (about 173 seconds at 500). The summary reads the
+acceptance from the audit log: one tick accepted the checks when
+
+- every create completed (the audit event's `stageTimestamp`, kept in `creates.jsonl`) before
+  kausa's first `get` of a ReplicaSet;
+- that `get` came between the first tick start after the last create, from the gauge, and the
+  next;
+- at least 500 ReplicaSets were got;
+- and their first `get`s followed one another with no pause longer than 5 seconds, but across a
+  hold of the run loop.
+
+A Remediation the watch delivers after that tick started would be accepted a tick later, which
+the audit log cannot show: a hypothesis, which would not lower the peak the bar measures.
+Otherwise, or without the 500 creates or their completion times in the audit log, the
+precondition is not met: it prints `UNMET` with the reasons, every clause below that holds
+prints `UNMET` instead of `PASS`, and the summary exits 1. The clauses:
 
 - every `kausa_tick_last_duration_seconds` under 1 second;
 - no two scrapes more than 5 seconds apart;
@@ -235,16 +246,14 @@ suspended laptop) moves a difference by the step, so it invalidates that clause 
 whatever it printed. The same holds for `bar5-held`, whose kausa reads the host's clock. A
 standby shows no tick gauge: kausa clears both at a step-down, until its next term's first tick.
 
-Recorded: r, the `get`s started per tick, memory `before` and after the acceptance, and
-`ACCEPT_LAG`: the first `get` of `replicasets` in the audit log after the last create, from that
-create and from the tick start before it, marked held only within 1 second. In the runs at
-`530bd3f` that `get` came 18 and 21 ms after a tick start, as the read slot's first: the figure
-includes the wait for that tick, not the watch's delivery alone, so the precondition's 1 second
-stays a hypothesis. kausa
-exposes no figure of the read slot's size: the summary records the RSS difference across the
-acceptance, which includes the table's 500 entries. The audit log cannot tell the read slot's
-`get`s from the owner lookups': both are the same metadata `get` of the same ReplicaSet by the
-same client, and the audit policy logs no header. Counting from the acceptance on leaves the
+Recorded: r, the `get`s started per tick, memory `before` and after the acceptance, and the
+first `get` of `replicasets` in the audit log after the last create, from that create and from
+the tick start before it. In the runs at `530bd3f` it came 4.183 and 4.125 seconds after the last
+create, 18 and 21 ms after a tick start, as the read slot's first: the wait for the next tick,
+not the watch's delivery. kausa exposes no figure of the read slot's size: the summary records
+the RSS difference across the acceptance, which includes the table's 500 entries. The audit log
+cannot tell the read slot's `get`s from the owner lookups': both are the same metadata `get` of
+the same ReplicaSet by the same client, and the audit policy logs no header. Counting from the acceptance on leaves the
 detection's out; any later owner lookup stays in. The clauses stay sound for the read slot: its
 `get`s are a subset of those counted, and a subset has no more in the hour, no more in any 5
 seconds and no smaller spacing, so a PASS holds for it. A FAIL may come from an owner lookup;
