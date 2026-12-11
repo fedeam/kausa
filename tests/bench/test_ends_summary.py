@@ -492,18 +492,22 @@ class Bar1(unittest.TestCase):
         self.assertEqual((code, found), (1, ["PASS", "PASS", "PASS", "FAIL", "PASS"]))
 
     def test_held_gauges_that_differ_pass_and_are_recorded(self):
-        """kausa_records and kausa_owner_cache_entries sample the cluster at the last tick."""
-        code, found, lines = self.verdicts(self.run_dir(held=(5, 3)))
+        """kausa_records samples the cluster at the last tick."""
+        code, found, lines = self.verdicts(self.run_dir(held=(5, 2)))
         self.assertEqual((code, found), (0, ["PASS"] * 5))
         for line in ('RECORD: previous: held at the last tick, not compared: '
                      'kausa_records{kind="events"} 4',
                      'RECORD: current: held at the last tick, not compared: '
                      'kausa_records{kind="events"} 5',
-                     "RECORD: current: held at the last tick, not compared: "
-                     "kausa_owner_cache_entries 3",
                      "RECORD: current: Warnings of any namespace, not kausa's, last seen at most "
                      "600 s before the last tick: 1"):
             self.assertIn(line, lines)
+        self.assertFalse([line for line in lines if "kausa_owner_cache_entries" in line])
+
+    def test_an_owner_cache_that_differs_fails_the_metrics(self):
+        """kausa_owner_cache_entries is compared: it was equal in every bar1 run."""
+        code, found, _ = self.verdicts(self.run_dir(held=(4, 3)))
+        self.assertEqual((code, found), (1, ["PASS", "PASS", "PASS", "FAIL", "PASS"]))
 
     def test_any_other_gauge_that_differs_fails_the_metrics(self):
         code, found, _ = self.verdicts(self.run_dir(tracked=2))

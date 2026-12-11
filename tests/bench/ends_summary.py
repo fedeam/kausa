@@ -446,10 +446,11 @@ VERSION = re.compile(r'("resourceVersion":\s*)"[0-9]+"')
 # /metrics: the values of the gauges that hold a Unix time, the only values that differ between
 # two runs of one scenario once it has settled.
 STAMP = re.compile(r"^(kausa_[a-z_]*_timestamp_seconds(\{[^}]*\})?) [0-9.e+]+$")
-# /metrics: the gauges of what the last tick held, which sample the whole cluster at that tick
-# (kausa_records{kind="events"} counts every Warning of any namespace still fresh), so their values
+# /metrics: the gauge of what the last tick held, which samples the whole cluster at that tick
+# (kausa_records{kind="events"} counts every Warning of any namespace still fresh), so its values
 # hang on the scrape's time, not on the scenario. bar1 records them instead of comparing them.
-HELD = re.compile(r"^((kausa_records|kausa_owner_cache_entries)(\{[^}]*\})?) ([0-9.e+]+)$")
+# kausa_owner_cache_entries is compared: it was equal between the phases of every bar1 run.
+HELD = re.compile(r"^(kausa_records(\{[^}]*\})?) ([0-9.e+]+)$")
 # How long kausa keeps an Event as a signal after it was last seen (EVENT_FRESHNESS, src/run.rs).
 FRESH = 600
 
@@ -538,7 +539,7 @@ def held_values(run, phase):
     if not os.path.exists(path):
         return []
     with open(path, encoding="utf-8") as source:
-        return [" ".join(m.group(1, 4)) for m in map(HELD.match, source.read().splitlines()) if m]
+        return [" ".join(m.group(1, 3)) for m in map(HELD.match, source.read().splitlines()) if m]
 
 
 def fresh_warnings(run, phase):
@@ -611,8 +612,7 @@ def bar1(args):
                       ("Events", "whole, in kubectl's order"),
                       ("messages", "status, path and raw body, in their source's order"),
                       ("/metrics", "every line in the order served, values included but "
-                       "those of kausa_records and kausa_owner_cache_entries, scraped after the "
-                       "scenario settled")):
+                       "those of kausa_records, scraped after the scenario settled")):
         before, after = sides["previous"][what], sides["current"][what]
         if before != after:
             for gone, new in zip(before, after):

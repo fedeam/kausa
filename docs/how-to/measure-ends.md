@@ -100,9 +100,9 @@ the Events kausa wrote, whole (`metadata.name`, `related` and `series` included)
 order and key order; the webhook's messages, their status, path and raw body; and `/metrics`,
 every line in the order served, values included, scraped after the two minutes in which the
 scenario settles, with only the values of the `_timestamp_seconds` gauges as `<TIME>` and those
-of `kausa_records` and `kausa_owner_cache_entries` as `<HELD>`. Those two sample what the last
-tick held across the whole cluster (`kausa_records{kind="events"}` counts every fresh Warning of
-any namespace), so their values hang on when the scrape falls; the summary prints them per run,
+of `kausa_records` as `<HELD>`. That gauge samples what the last tick held across the whole
+cluster (`kausa_records{kind="events"}` counts every fresh Warning of any namespace), so its
+values hang on when the scrape falls; the summary prints them per run,
 with the number of Warnings of any namespace, not kausa's, last seen at most 10 minutes before
 the last tick, from `events-<run>-all.json`, which stays in the run directory. Log lines
 and messages are compared per source (the object a line is about, or kausa itself for its own
