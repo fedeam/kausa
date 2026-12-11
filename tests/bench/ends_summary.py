@@ -1047,6 +1047,15 @@ def bar6(args):
            f"the {n} emitted incidents the tracker dropped ({whole}; closings counted: {dropped})")
     lost = delta("on", "kausa_incident_ends_lost_total")
     clause(lost == 0, f"nothing is counted lost ({lost})")
+    stamps = sorted(parse_time(e["ts"]) for e in logged(os.path.join(run, "kausa.log"),
+                                                         "incident closed"))
+    text = f"the {n} Incidents closing within one minute: the last incident closed line"
+    if len(stamps) < n:
+        not_shown(text + " at most 60 s after the first",
+                  f"{len(stamps)} incident closed lines in kausa.log, not {n}")
+    else:
+        span = stamps[-1] - stamps[0]
+        clause(span <= 60, f"{text} {span:.3f} s after the first, at most 60 s")
     keys = [(b["object"]["namespace"], b["object"]["name"], b["fingerprint"],
              b.get("first_seen")) for b in closed]
     clause(len(keys) == len(set(keys)),

@@ -675,14 +675,17 @@ class Bar6(unittest.TestCase):
     """`bar6`: 500 Incidents closing within one minute, with reportEnd off and then on."""
 
     def run_dir(self, relists=(1, 1), dropped=(0, 0), restarts=(0, 0), no_incident=0,
-                errors=(0, 0), logs=("kausa-off.log", "kausa.log")):
+                errors=(0, 0), logs=("kausa-off.log", "kausa.log"), spread=59.9, closed=500):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
         for i, log in enumerate(logs):
             write_lines(os.path.join(run, log),
                         [{"ts": stamp(T0), "level": "info", "msg": "started"}]
                         + [{"ts": stamp(T0 + 1), "level": "warn", "msg": "event watch error",
-                            "namespace": None, "error": "fake"}] * errors[i])
+                            "namespace": None, "error": "fake"}] * errors[i]
+                        + [{"ts": rfc3339(T0 + 400 + spread * k / max(closed - 1, 1)),
+                            "level": "info", "msg": "incident closed"}
+                           for k in range(closed if log == "kausa.log" else 0)])
         for i, phase in enumerate(("off", "on")):
             write(os.path.join(run, f"metrics-{phase}-before.txt"), "")
             ended = 500 if phase == "on" else 0
@@ -731,6 +734,24 @@ class Bar6(unittest.TestCase):
         status, lines = self.run_dir(logs=("kausa-off.log",))
         self.assertIn("NOT SHOWN: reportEnd on: a relist counts as a 410's only in a phase with "
                       "no logged watch error (1 relists) (no kausa.log)", lines)
+
+    def test_closings_within_one_minute_pass(self):
+        status, lines = self.run_dir()
+        self.assertIn("PASS: the 500 Incidents closing within one minute: the last incident "
+                      "closed line 59.900 s after the first, at most 60 s", lines)
+        self.assertEqual(status, 0, lines)
+
+    def test_closings_over_one_minute_fail(self):
+        status, lines = self.run_dir(spread=60.5)
+        self.assertIn("FAIL: the 500 Incidents closing within one minute: the last incident "
+                      "closed line 60.500 s after the first, at most 60 s", lines)
+        self.assertEqual(status, 1, lines)
+
+    def test_missing_closed_lines_leave_the_minute_not_shown(self):
+        status, lines = self.run_dir(closed=499)
+        self.assertIn("NOT SHOWN: the 500 Incidents closing within one minute: the last incident "
+                      "closed line at most 60 s after the first (499 incident closed lines in "
+                      "kausa.log, not 500)", lines)
 
     def test_a_restart_fails(self):
         status, lines = self.run_dir(restarts=(0, 1))
