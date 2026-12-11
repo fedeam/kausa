@@ -321,7 +321,8 @@ restart, and no more relists with `reportEnd` on than off; in each phase, a reli
 410's only when that phase's log (`kausa-off.log`, `kausa.log`) has no `pod watch error`, `event
 watch error` or `deployment watch error` line: kausa logs every watch error but a 410, and that
 only a 410 or a failed list makes kube-runtime 4.2.1's watcher list again is a reading of its
-source, a hypothesis; the `closed` messages received plus those
+source, a hypothesis; the last `incident closed` line of the phase with `reportEnd` on at most
+60 seconds after its first; the `closed` messages received plus those
 counted `failed`, `capped` or `dropped` plus the closings counted `no-incident` equal 500; nothing
 counted lost; no Incident in two `closed` messages; the `detected` messages sent equal in both
 phases. About 2 hours.
