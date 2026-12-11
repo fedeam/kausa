@@ -746,7 +746,8 @@ class Bar6(unittest.TestCase):
     """`bar6`: 500 Incidents closing within one minute, with reportEnd off and then on."""
 
     def run_dir(self, relists=(1, 1), dropped=(0, 0), restarts=(0, 0), no_incident=0,
-                errors=(0, 0), logs=("kausa-off.log", "kausa.log"), spread=59.9, closed=500):
+                errors=(0, 0), logs=("kausa-off.log", "kausa.log"), spread=59.9, closed=500,
+                signals=50, unseen=0):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
         for i, log in enumerate(logs):
@@ -755,7 +756,10 @@ class Bar6(unittest.TestCase):
                         + [{"ts": stamp(T0 + 1), "level": "warn", "msg": "event watch error",
                             "namespace": None, "error": "fake"}] * errors[i]
                         + [{"ts": rfc3339(T0 + 400 + spread * k / max(closed - 1, 1)),
-                            "level": "info", "msg": "incident closed"}
+                            "level": "info", "msg": "incident closed",
+                            "closed": {"basis": "state"} if k < unseen else {
+                                "basis": "state",
+                                "last_seen": stamp(T0 + 60 + signals * k / max(closed - 1, 1))}}
                            for k in range(closed if log == "kausa.log" else 0)])
         for i, phase in enumerate(("off", "on")):
             write(os.path.join(run, f"metrics-{phase}-before.txt"), "")
@@ -809,13 +813,33 @@ class Bar6(unittest.TestCase):
     def test_closings_within_one_minute_pass(self):
         status, lines = self.run_dir()
         self.assertIn("PASS: the 500 Incidents closing within one minute: the last incident "
-                      "closed line 59.900 s after the first, at most 60 s", lines)
+                      "closed line 59.900 s after the first, at most 60 s (the signals' "
+                      "last_seen within 50.000 s)", lines)
         self.assertEqual(status, 0, lines)
 
     def test_closings_over_one_minute_fail(self):
-        status, lines = self.run_dir(spread=60.5)
+        status, lines = self.run_dir(spread=60.5, signals=55)
         self.assertIn("FAIL: the 500 Incidents closing within one minute: the last incident "
-                      "closed line 60.500 s after the first, at most 60 s", lines)
+                      "closed line 60.500 s after the first, at most 60 s (the signals' "
+                      "last_seen within 55.000 s)", lines)
+        self.assertEqual(status, 1, lines)
+
+    def test_signals_ended_over_55_seconds_leave_the_minute_unmet(self):
+        status, lines = self.run_dir(spread=95, signals=95)
+        self.assertIn("UNMET: the 500 Incidents closing within one minute: the last incident "
+                      "closed line 95.000 s after the first (the signals' last_seen 95.000 s "
+                      "apart, not within 55 s)", lines)
+        self.assertIn("RECORD: UNMET: the signals' last_seen 95.000 s apart, not within 55 s: "
+                      "the scenario's premise for the closings' minute", lines)
+        self.assertFalse([line for line in lines if line.startswith(("PASS: ", "FAIL: "))],
+                         lines)
+        self.assertEqual(status, 1, lines)
+
+    def test_a_closed_line_with_no_last_seen_leaves_the_minute_unmet(self):
+        status, lines = self.run_dir(unseen=1)
+        self.assertIn("UNMET: the 500 Incidents closing within one minute: the last incident "
+                      "closed line 59.900 s after the first (the signals' last_seen within 55 s "
+                      "not shown, 1 closed lines with no last_seen)", lines)
         self.assertEqual(status, 1, lines)
 
     def test_missing_closed_lines_leave_the_minute_not_shown(self):

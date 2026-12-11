@@ -1043,6 +1043,12 @@ def peak(args):
            f"{hwm} KiB under {args.limit} MiB")
 
 
+# Bar 6's premise: the scenario's scale-downs end every signal within 55 seconds. An Incident
+# closes at a tick once its signals have stopped long enough, so the closings spread over the
+# signals' spread and up to one tick (5 s) more: within 55 seconds, they fit in the minute.
+SIGNALS_SPREAD = 55
+
+
 def bar6(args):
     """metrics-{off,on}-{before,after}.txt and hooks-{off,on}.jsonl."""
     run, n = args.run, args.incidents
@@ -1068,6 +1074,22 @@ def bar6(args):
         UNMET.append("no-incident")
         record(f"UNMET: {no_incident} closings counted no-incident, not 0; a D014 its D005 "
                f"handled (a progress deadline shorter than the phase) is one")
+    # And the signals ended within SIGNALS_SPREAD seconds, the minute's premise: wider, the
+    # closings' spread is the scenario's, not kausa's.
+    ends = logged(os.path.join(run, "kausa.log"), "incident closed")
+    seen = sorted(parse_time(e["closed"]["last_seen"]) for e in ends
+                  if (e.get("closed") or {}).get("last_seen"))
+    ended = None
+    if len(seen) < len(ends):
+        ended = (f"the signals' last_seen within {SIGNALS_SPREAD:.0f} s not shown, "
+                 f"{len(ends) - len(seen)} closed lines with no last_seen")
+    elif seen and seen[-1] - seen[0] > SIGNALS_SPREAD:
+        ended = (f"the signals' last_seen {seen[-1] - seen[0]:.3f} s apart, not within "
+                 f"{SIGNALS_SPREAD:.0f} s")
+    if ended:
+        UNMET.append("signals' ends")
+        FAILED.append("signals' ends")
+        record(f"UNMET: {ended}: the scenario's premise for the closings' minute")
     relists = {}
     for phase, log in (("off", "kausa-off.log"), ("on", "kausa.log")):
         moved = {w: delta(phase, f"kausa_watch_{w}_total") for w in ("errors", "restarts")}
@@ -1099,15 +1121,19 @@ def bar6(args):
            f"the {n} emitted incidents the tracker dropped ({whole}; closings counted: {dropped})")
     lost = delta("on", "kausa_incident_ends_lost_total")
     clause(lost == 0, f"nothing is counted lost ({lost})")
-    stamps = sorted(parse_time(e["ts"]) for e in logged(os.path.join(run, "kausa.log"),
-                                                         "incident closed"))
+    stamps = sorted(parse_time(e["ts"]) for e in ends)
     text = f"the {n} Incidents closing within one minute: the last incident closed line"
     if len(stamps) < n:
         not_shown(text + " at most 60 s after the first",
                   f"{len(stamps)} incident closed lines in kausa.log, not {n}")
     else:
         span = stamps[-1] - stamps[0]
-        clause(span <= 60, f"{text} {span:.3f} s after the first, at most 60 s")
+        if ended:
+            print(f"UNMET: {text} {span:.3f} s after the first ({ended})")
+        else:
+            within = seen[-1] - seen[0] if seen else 0.0
+            clause(span <= 60, f"{text} {span:.3f} s after the first, at most 60 s (the "
+                               f"signals' last_seen within {within:.3f} s)")
     keys = [(b["object"]["namespace"], b["object"]["name"], b["fingerprint"],
              b.get("first_seen")) for b in closed]
     clause(len(keys) == len(set(keys)),
