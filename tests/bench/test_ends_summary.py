@@ -674,9 +674,15 @@ class Bar4(unittest.TestCase):
 class Bar6(unittest.TestCase):
     """`bar6`: 500 Incidents closing within one minute, with reportEnd off and then on."""
 
-    def run_dir(self, relists=(1, 1), dropped=(0, 0), restarts=(0, 0), no_incident=0):
+    def run_dir(self, relists=(1, 1), dropped=(0, 0), restarts=(0, 0), no_incident=0,
+                errors=(0, 0), logs=("kausa-off.log", "kausa.log")):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
+        for i, log in enumerate(logs):
+            write_lines(os.path.join(run, log),
+                        [{"ts": stamp(T0), "level": "info", "msg": "started"}]
+                        + [{"ts": stamp(T0 + 1), "level": "warn", "msg": "event watch error",
+                            "namespace": None, "error": "fake"}] * errors[i])
         for i, phase in enumerate(("off", "on")):
             write(os.path.join(run, f"metrics-{phase}-before.txt"), "")
             ended = 500 if phase == "on" else 0
@@ -707,6 +713,24 @@ class Bar6(unittest.TestCase):
         self.assertIn("FAIL: no more relists (1) than the same scenario with reportEnd off (0)",
                       lines)
         self.assertEqual(status, 1, lines)
+
+    def test_relists_in_phases_with_no_logged_watch_error_pass(self):
+        status, lines = self.run_dir()
+        for phase, log in (("off", "kausa-off.log"), ("on", "kausa.log")):
+            self.assertIn(f"PASS: reportEnd {phase}: a relist counts as a 410's only in a phase "
+                          f"with no logged watch error (1 relists, 0 watch error lines in {log})",
+                          lines)
+
+    def test_a_relist_beside_a_logged_watch_error_fails(self):
+        status, lines = self.run_dir(errors=(0, 1))
+        self.assertIn("FAIL: reportEnd on: a relist counts as a 410's only in a phase with no "
+                      "logged watch error (1 relists, 1 watch error lines in kausa.log)", lines)
+        self.assertEqual(status, 1, lines)
+
+    def test_a_relist_without_the_phase_log_is_not_shown(self):
+        status, lines = self.run_dir(logs=("kausa-off.log",))
+        self.assertIn("NOT SHOWN: reportEnd on: a relist counts as a 410's only in a phase with "
+                      "no logged watch error (1 relists) (no kausa.log)", lines)
 
     def test_a_restart_fails(self):
         status, lines = self.run_dir(restarts=(0, 1))

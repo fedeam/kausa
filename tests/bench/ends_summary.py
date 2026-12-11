@@ -453,6 +453,8 @@ STAMP = re.compile(r"^(kausa_[a-z_]*_timestamp_seconds(\{[^}]*\})?) [0-9.e+]+$")
 HELD = re.compile(r"^(kausa_records(\{[^}]*\})?) ([0-9.e+]+)$")
 # How long kausa keeps an Event as a signal after it was last seen (EVENT_FRESHNESS, src/run.rs).
 FRESH = 600
+# kausa's log lines of a watch error (docs/reference/command-line.md); a 410 logs none.
+WATCH_ERRORS = ("pod watch error", "event watch error", "deployment watch error")
 
 
 def normal(text):
@@ -1015,11 +1017,22 @@ def bar6(args):
         record(f"UNMET: {no_incident} closings counted no-incident, not 0; a D014 its D005 "
                f"handled (a progress deadline shorter than the phase) is one")
     relists = {}
-    for phase in ("off", "on"):
+    for phase, log in (("off", "kausa-off.log"), ("on", "kausa.log")):
         moved = {w: delta(phase, f"kausa_watch_{w}_total") for w in ("errors", "restarts")}
         relists[phase] = delta(phase, "kausa_watch_relists_total")
         clause(not any(moved.values()),
                f"reportEnd {phase}: no watch error or restart ({moved})")
+        # kausa logs every watch error but a 410, after which the watcher lists again: in a phase
+        # that logged none, a relist is a 410's. kube-runtime 4.2.1 lists again only after a 410
+        # or a failed list, and kausa's restart after an error inside a watch is a logged error.
+        path = os.path.join(run, log)
+        text = (f"reportEnd {phase}: a relist counts as a 410's only in a phase with no logged "
+                f"watch error ({relists[phase]} relists")
+        if relists[phase] and not os.path.exists(path):
+            not_shown(text + ")", f"no {log}")
+            continue
+        errors = sum(len(logged(path, msg)) for msg in WATCH_ERRORS)
+        clause(not relists[phase] or not errors, text + f", {errors} watch error lines in {log})")
     clause(relists["on"] <= relists["off"],
            f"no more relists ({relists['on']}) than the same scenario with reportEnd off "
            f"({relists['off']})")
