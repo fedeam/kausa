@@ -1051,11 +1051,31 @@ bar9() {
   wait_incident_of "$ns" crash 900 || fail "no Incident about crash"
   first=$(incident_lines "$ns" | awk '$1 == "crash" { print $3; exit }')
   remediate "$ns" rollout-undo
-  sleep 15
-  # The evidence that the leader accepted the Remediation and that its check is pending: its
-  # remediation notifications sent and its outcomes, from the leader just before the kill.
-  kausa_metrics > "$RUN/metrics-before-kill.txt" ||
-    echo "no metrics from the leader before the kill" | tee "$RUN/metrics-before-kill-failed.txt"
+  # The kill waits for the evidence that the leader accepted the Remediation and that its check
+  # is pending: a remediation notification sent and no outcome, in the leader's metrics, which
+  # the last scrape leaves in metrics-before-kill.txt for the summary. Without that evidence
+  # within 120 seconds nothing is killed, and the summary leaves the bar unmet.
+  local bound=$((SECONDS + 120)) sent=0 outcomes=0
+  while :; do
+    if kausa_metrics > "$RUN/metrics-before-kill.txt"; then
+      sent=$(metric_sum kausa_remediation_notifications_total "$RUN/metrics-before-kill.txt" \
+        'outcome="sent"')
+      outcomes=$(metric_sum kausa_incident_ends_total "$RUN/metrics-before-kill.txt" \
+        'kind="outcome"')
+      [ "$sent" -ge 1 ] || [ "$outcomes" -ne 0 ] && break
+    fi
+    [ "$SECONDS" -lt "$bound" ] || break
+    sleep 2
+  done
+  if [ "$sent" -lt 1 ] || [ "$outcomes" -ne 0 ]; then
+    echo "no accepted Remediation with its check pending within 120 seconds ($sent remediation" \
+      "notifications sent, $outcomes outcomes): the leader is not killed" |
+      tee "$RUN/not-killed.txt"
+    k -n "$NAMESPACE" logs "$leader" > "$RUN/kausa-$leader.log" 2>/dev/null || true
+    hooks_copy 1 "$RUN/hooks.jsonl"
+    summarize bar9 "$RUN" "$first" crash
+    return
+  fi
   echo "killing the leader, $leader"
   pid=$(node_pids "$leader" | head -n 1)
   [ -n "$pid" ] || fail "no process of the leader $leader on the node"
