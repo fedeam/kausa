@@ -847,13 +847,15 @@ class Bar9(unittest.TestCase):
 
     SEEN = T0 + 1000.988
 
-    def run_dir(self, gap, after=0):
+    def run_dir(self, gap, after=0, killed_log=True, failed=False):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
         crash = {"apiVersion": "apps/v1", "kind": "Deployment", "name": "crash"}
         killed = {"ts": rfc3339(T0 + 100.5), "msg": "incident", "owner": crash,
                   "first_seen": rfc3339(T0 + 35.5)}
-        write_lines(os.path.join(run, "kausa-a-killed.log"), [killed])
+        write_lines(os.path.join(run, "kausa-a-killed.log"), [killed] if killed_log else [])
+        if failed:
+            write_lines(os.path.join(run, "killed-log-failed.txt"), [])
         first = self.SEEN - 65
         last = self.SEEN + after * 5
         detected = {"ts": rfc3339(self.SEEN), "msg": "incident", "owner": crash,
@@ -868,6 +870,24 @@ class Bar9(unittest.TestCase):
 
     def close_clause(self, out):
         return [line for line in out if "first tick more than 330 s" in line]
+
+    def kill_clause(self, out):
+        return [line for line in out if "killing the leader" in line]
+
+    def test_the_killed_leaders_log_with_no_close_passes(self):
+        status, out = self.run_dir(334.999)
+        self.assertEqual(status, 0, out)
+        self.assertTrue(self.kill_clause(out)[0].startswith("PASS"), out)
+
+    def test_a_failed_logs_previous_leaves_the_kill_clause_not_shown(self):
+        status, out = self.run_dir(334.999, failed=True)
+        self.assertEqual(status, 0, out)
+        self.assertTrue(self.kill_clause(out)[0].startswith("NOT SHOWN"), out)
+
+    def test_an_empty_killed_log_leaves_the_kill_clause_not_shown(self):
+        status, out = self.run_dir(334.999, killed_log=False)
+        self.assertEqual(status, 0, out)
+        self.assertTrue(self.kill_clause(out)[0].startswith("NOT SHOWN"), out)
 
     def test_a_close_a_millisecond_under_335_seconds_passes(self):
         status, out = self.run_dir(334.999)

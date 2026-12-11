@@ -1059,7 +1059,12 @@ bar9() {
   done
   undo crash "$ns" crash
   wait_logged "incident closed" 1 900 "$RUN/kausa-$new_holder.log" "$new_holder" || true
-  k -n "$NAMESPACE" logs "$leader" --previous > "$RUN/kausa-$leader-killed.log" 2>/dev/null || true
+  # Without the killed leader's log the first clause has nothing to read: a failure is recorded
+  # for the summary, which then leaves the clause not shown.
+  if ! k -n "$NAMESPACE" logs "$leader" --previous > "$RUN/kausa-$leader-killed.log" 2>/dev/null
+  then
+    echo "logs --previous of the killed leader failed" | tee "$RUN/killed-log-failed.txt"
+  fi
   k -n "$NAMESPACE" logs "$leader" > "$RUN/kausa-$leader.log" 2>/dev/null || true
   hooks_copy 1 "$RUN/hooks.jsonl"
   summarize bar9 "$RUN" "$first" crash

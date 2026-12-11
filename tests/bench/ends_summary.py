@@ -1184,9 +1184,14 @@ def bar9(args):
              if name_of(e) == args.deployment and e.get("first_seen") == args.first_seen]
     hooked = [b for kind in ("closed", "outcome")
               for b in bodies(os.path.join(run, "hooks.jsonl"), kind)]
-    clause(not first,
-           f"killing the leader during an open D001 with a pending check gives no closed and no "
-           f"outcome for that Incident ({len(first)} log lines)")
+    text = ("killing the leader during an open D001 with a pending check gives no closed and no "
+            "outcome for that Incident")
+    killed = [f for f in logs if f.endswith("-killed.log")
+              and os.path.getsize(os.path.join(run, f)) > 0]
+    if os.path.exists(os.path.join(run, "killed-log-failed.txt")) or not killed:
+        not_shown(text, "the killed leader's log was not read: logs --previous failed or was empty")
+    else:
+        clause(not first, f"{text} ({len(first)} log lines)")
     mine = [e for e in closed
             if name_of(e) == args.deployment and e.get("first_seen") != args.first_seen]
     floored = [parse_time(e["closed"]["at"]) - parse_time(e["closed"]["last_seen"]) for e in mine]
