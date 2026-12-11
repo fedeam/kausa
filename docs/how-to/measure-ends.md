@@ -246,19 +246,19 @@ suspended laptop) moves a difference by the step, so it invalidates that clause 
 whatever it printed. The same holds for `bar5-held`, whose kausa reads the host's clock. A
 standby shows no tick gauge: kausa clears both at a step-down, until its next term's first tick.
 
-Recorded: r, the `get`s started per tick, memory `before` and after the acceptance, and the
-first `get` of `replicasets` in the audit log after the last create, from that create and from
-the tick start before it. In the runs at `530bd3f` it came 4.183 and 4.125 seconds after the last
-create, 18 and 21 ms after a tick start, as the read slot's first: the wait for the next tick,
-not the watch's delivery. kausa exposes no figure of the read slot's size: the summary records
-the RSS difference across the acceptance, which includes the table's 500 entries. The audit log
-cannot tell the read slot's `get`s from the owner lookups': both are the same metadata `get` of
-the same ReplicaSet by the same client, and the audit policy logs no header. Counting from the acceptance on leaves the
+Recorded: r, the `get`s started per tick, memory `before` and after the acceptance, and the first
+`get` of `replicasets` in the audit log after the last create, from that create and from the tick
+start before it. In the runs at `530bd3f` it came 4.183 and 4.125 seconds after the last create, 18
+and 21 ms after a tick start, as the read slot's first: the wait for the next tick, not the watch's
+delivery. kausa exposes no figure of the read slot's size: the summary records the RSS difference
+across the acceptance, which includes the table's 500 entries. The audit log cannot tell the read
+slot's `get`s from the owner lookups': both are the same metadata `get` of the same ReplicaSet by
+the same client, and the audit policy logs no header. Counting from the acceptance on leaves the
 detection's out; any later owner lookup stays in. The clauses stay sound for the read slot: its
-`get`s are a subset of those counted, and a subset has no more in the hour, no more in any 5
-seconds and no smaller spacing, so a PASS holds for it. A FAIL may come from an owner lookup;
-look up the names involved in `audit.jsonl` before taking it as the read slot's. r is an upper
-bound for the same reason.
+`get`s are a subset of those counted, and a subset has no more in the hour, no more in any 5 seconds
+and no smaller spacing, so a PASS holds for it. A FAIL may come from an owner lookup; look up the
+names involved in `audit.jsonl` before taking it as the read slot's. r is an upper bound for the
+same reason.
 
 It also reads, once a second on the kind node, the `cpu.stat` of kausa's container's cgroup
 (cgroup v2) into `cpu-stat-1hz.txt`, and records the periods and the throttling over the run and
@@ -323,21 +323,27 @@ tests/bench/measure-ends.sh bar6 --image kausa:bench
 ```
 
 Twice, first with `incidents.reportEnd=false`, then after `helm upgrade` with it on: 500 failing
-Deployments, created 5 every 20 seconds, their Incidents, then all scaled to 0 within one minute,
-and 335 seconds and the drain. kausa sends one message a second from a queue of 16
+Deployments, created 5 every 20 seconds, their Incidents, then all scaled to 0 at once, one
+`kubectl scale` per namespace run together, and 335 seconds and the drain. kausa sends one message a second from a queue of 16
 (`src/notify.rs`), and one retry of a transient failure holds that queue for 30 seconds, so the
 onsets come at a quarter of that rate: the precondition is that no `detected` message is dropped by
 the queue in either phase (`kausa_notifications_total` with `outcome="dropped"`), otherwise the
 clauses are `UNMET`. The Deployments' progress deadline is 7200 seconds (`--deadline` of
 `thousands-of-pods.py`): with the default 600, those created more than ten minutes before the
 scaling are also `D014`s that their `D005` handles, whose closings are counted `no-incident`, so a
-second precondition is that no closing is counted `no-incident`. The clauses: no watch error or
+second precondition is that no closing is counted `no-incident`. The third is the minute's
+premise: the signals' ends, the `last_seen` of each `incident closed` line, within 55 seconds of
+one another, since an Incident closes at a tick once its signals have stopped long enough, so the
+closings spread over the signals' spread and up to one tick more. Wider, or with a closed line
+with no `last_seen`, the bar is `UNMET`: the scenario's failure, not kausa's. Scaled one
+namespace after another, at `996d700`, the signals ended over 95 seconds, about 25 for each
+namespace's 128 Deployments. The clauses: no watch error or
 restart, and no more relists with `reportEnd` on than off; in each phase, a relist counts as a
 410's only when that phase's log (`kausa-off.log`, `kausa.log`) has no `pod watch error`, `event
 watch error` or `deployment watch error` line: kausa logs every watch error but a 410, and that
 only a 410 or a failed list makes kube-runtime 4.2.1's watcher list again is a reading of its
-source, a hypothesis; the last `incident closed` line of the phase with `reportEnd` on at most
-60 seconds after its first; the `closed` messages received plus those
+source, a hypothesis; with the signals within 55 seconds, the last `incident closed` line of the
+phase with `reportEnd` on at most 60 seconds after its first, or `FAIL`; the `closed` messages received plus those
 counted `failed`, `capped` or `dropped` plus the closings counted `no-incident` equal 500; nothing
 counted lost; no Incident in two `closed` messages; the `detected` messages sent equal in both
 phases. About 2 hours.
