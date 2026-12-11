@@ -38,7 +38,7 @@ use k8s_openapi::jiff::Timestamp;
 use serde_json::{Map, Value};
 
 use crate::detect::Detection;
-use crate::incident_resource::table::{Entry, Slot, Table, Target as Held};
+use crate::incident_resource::table::{Accepted, Entry, Slot, Table, Target as Held};
 use crate::incident_resource::{
     DETECTIONS, Uid, is_api_version, is_fingerprint, is_kind, is_time, time,
 };
@@ -407,13 +407,22 @@ impl Proposal {
 /// queue in other modules, which can build a [`Proposal`] only from an entry.
 #[cfg(test)]
 pub(crate) fn example_entry(detection: Detection, fingerprint: &str) -> Entry {
-    use crate::incident_resource::{Facts, Missing, Object, Sample, Spec};
+    example_entry_at(detection, fingerprint, "2026-11-24T10:00:00Z")
+}
+
+/// [`example_entry`] first seen at `first_seen`, which settles a minute later; of any detection,
+/// with no Pod seen for one that sees none and the Deployment's revision for `D014`.
+#[cfg(test)]
+pub(crate) fn example_entry_at(detection: Detection, fingerprint: &str, first_seen: &str) -> Entry {
+    use crate::incident_resource::{Deployment, Facts, Missing, Object, Sample, Spec, sees_no_pod};
+    let pods_seen = usize::from(!sees_no_pod(detection));
     let at = |text: &str| text.parse::<Timestamp>().expect("a timestamp");
+    let first_seen = at(first_seen);
     let spec = Spec {
         detection,
         fingerprint: fingerprint.into(),
-        first_seen: at("2026-11-24T10:00:00Z"),
-        settled_at: at("2026-11-24T10:01:00Z"),
+        first_seen,
+        settled_at: first_seen + k8s_openapi::jiff::SignedDuration::from_secs(60),
         object: Object {
             api_version: "apps/v1".into(),
             kind: "Deployment".into(),
@@ -424,16 +433,19 @@ pub(crate) fn example_entry(detection: Detection, fingerprint: &str) -> Entry {
             reason: None,
             exit_code: None,
             container: None,
-            pods_seen: 1,
+            pods_seen,
             pods_seen_is_minimum: false,
             pods_now: 1,
         },
-        sample: Some(Sample {
+        sample: (pods_seen > 0).then(|| Sample {
             pod_name: "web-7d4b9c6f5d-abcde".into(),
             pod_uid: "00000000-0000-4000-8000-000000000001".into(),
             controller: None,
         }),
-        deployment: None,
+        deployment: (detection == Detection::RolloutStalled).then_some(Deployment {
+            generation: Some(1),
+            revision: Some(1),
+        }),
         regarding: None,
         missing: Missing::default(),
     };
@@ -458,11 +470,33 @@ fn ensure(holds: bool, reason: Reason) -> Result<(), Reason> {
 
 /// The checks of the module's documentation, in its order, of the Remediation `object` against
 /// the Incidents of `table`, at `now`.
+#[cfg(any(test, fuzzing))]
 pub(crate) fn check<'a>(object: &Value, table: &'a Table, now: Timestamp) -> Outcome<'a> {
+    checked(object, table, now).0
+}
+
+/// A record that passed every check, `none` included: its entry, its action and its `proposedAt`,
+/// which `Table::accept` keeps apart from `reported`, whatever becomes of its message
+/// (docs/adr/0029-incident-end-report.md, point 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Acceptance {
+    pub(crate) slot: Slot,
+    pub(crate) uid: Uid,
+    pub(crate) accepted: Accepted,
+}
+
+/// [`check`], with the acceptance of a record that passed every check.
+pub(crate) fn checked<'a>(
+    object: &Value,
+    table: &'a Table,
+    now: Timestamp,
+) -> (Outcome<'a>, Option<Acceptance>) {
     match evaluate(object, table, now) {
-        Ok(Some(report)) => Outcome::Report(report),
-        Ok(None) => Outcome::Nothing,
-        Err(reason) => Outcome::Ignored(reason),
+        Ok((report, acceptance)) => (
+            report.map_or(Outcome::Nothing, Outcome::Report),
+            Some(acceptance),
+        ),
+        Err(reason) => (Outcome::Ignored(reason), None),
     }
 }
 
@@ -470,7 +504,7 @@ fn evaluate<'a>(
     object: &Value,
     table: &'a Table,
     now: Timestamp,
-) -> Result<Option<Report<'a>>, Reason> {
+) -> Result<(Option<Report<'a>>, Acceptance), Reason> {
     let record = parse(object).ok_or(Reason::Invalid)?;
     let name = format!("{INCIDENT_PREFIX}{}", record.rest);
     let (slot, entry) = table
@@ -491,12 +525,21 @@ fn evaluate<'a>(
         Reason::TimeOutOfRange,
     )?;
     ensure(!entry.reported(), Reason::Duplicate)?;
-    Ok((action != Action::None).then_some(Report {
+    let acceptance = Acceptance {
+        slot,
+        uid: entry.uid(),
+        accepted: Accepted {
+            action,
+            proposed_at: record.proposed_at.as_second(),
+        },
+    };
+    let report = (action != Action::None).then_some(Report {
         action,
         proposed_at: record.proposed_at,
         slot,
         entry,
-    }))
+    });
+    Ok((report, acceptance))
 }
 
 /// The fields of one `remediation ignored` line: the reason, and the namespace and the name of
@@ -1397,6 +1440,52 @@ mod tests {
         };
         assert!(marked.mark_reported(slot, incident));
         assert_eq!(reason(&none, &marked), Reason::Duplicate);
+    }
+
+    #[test]
+    fn a_record_that_passes_every_check_is_accepted_none_included() {
+        let table = table();
+        let proposed = record()["spec"]["proposedAt"]
+            .as_str()
+            .map(at)
+            .expect("a time")
+            .as_second();
+        let (slot, incident) = table
+            .find(NAMESPACE, &format!("kausa.{}", rest()), uid(INCIDENT_UID))
+            .map(|(slot, entry)| (slot, entry.uid()))
+            .expect("the entry");
+        let acceptance = |action| Acceptance {
+            slot,
+            uid: incident,
+            accepted: Accepted {
+                action,
+                proposed_at: proposed,
+            },
+        };
+        // A rollback is reported and accepted.
+        let (reported, accepted) = checked(&record(), &table, at(NOW));
+        assert!(matches!(reported, Outcome::Report(_)), "{reported:?}");
+        assert_eq!(accepted, Some(acceptance(Action::RolloutUndo)));
+        // `none` is accepted, and still reports nothing.
+        let mut none = with(record(), "/spec/action", json!("none"));
+        none["spec"]["reason"] = json!("not-reproduced");
+        assert_eq!(
+            checked(&none, &table, at(NOW)),
+            (Outcome::Nothing, Some(acceptance(Action::None)))
+        );
+        // A record that fails a check is not accepted.
+        let wrong = with(record(), "/spec/target/name", json!("other"));
+        assert_eq!(
+            checked(&wrong, &table, at(NOW)),
+            (Outcome::Ignored(Reason::TargetMismatch), None)
+        );
+        // Nor is one after a report: the duplicate check comes first.
+        let mut marked = self::table();
+        assert!(marked.mark_reported(slot, incident));
+        assert_eq!(
+            checked(&record(), &marked, at(NOW)),
+            (Outcome::Ignored(Reason::Duplicate), None)
+        );
     }
 
     #[test]

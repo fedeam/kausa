@@ -213,6 +213,16 @@ impl Notifier {
                 Format::Slack => notification::remediation_slack_body(r),
                 Format::Telegram(chat) => notification::remediation_telegram_body(r, chat),
             },
+            Low::Closed(c) => match &self.format {
+                Format::Json => notification::closed_json_body(c, env!("CARGO_PKG_VERSION")),
+                Format::Slack => notification::closed_slack_body(c),
+                Format::Telegram(chat) => notification::closed_telegram_body(c, chat),
+            },
+            Low::Outcome(o) => match &self.format {
+                Format::Json => notification::outcome_json_body(o, env!("CARGO_PKG_VERSION")),
+                Format::Slack => notification::outcome_slack_body(o),
+                Format::Telegram(chat) => notification::outcome_telegram_body(o, chat),
+            },
         };
         self.post(body).await
     }
@@ -445,25 +455,59 @@ impl Cap {
 /// of them waits, has its own cap on the same `--notify-max-per-hour` and its own outcomes, never
 /// owes the `capped` message and is never checked against the `detected` messages sent. The
 /// classes are ranked by their order: a later one is dropped before and taken after an earlier one.
+/// `End`, the `closed` and `outcome` messages of docs/adr/0029-incident-end-report.md (point 4),
+/// ranks after `Remediation`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LowClass {
     Remediation,
+    End,
 }
 
 impl LowClass {
-    pub const ALL: [LowClass; 1] = [LowClass::Remediation];
+    pub const ALL: [LowClass; 2] = [LowClass::Remediation, LowClass::End];
 
     /// The line logged, at most once an hour, when a message of the class is dropped.
-    fn dropped_line(self) -> &'static str {
+    pub(crate) fn dropped_line(self) -> &'static str {
         match self {
             LowClass::Remediation => "remediation dropped",
+            LowClass::End => "incident end dropped",
         }
     }
 
     /// The line logged, at most once an hour, when a message of the class is over its cap.
-    fn capped_line(self) -> &'static str {
+    pub(crate) fn capped_line(self) -> &'static str {
         match self {
             LowClass::Remediation => "remediation capped",
+            LowClass::End => "incident end capped",
+        }
+    }
+}
+
+/// The type of a message of a [`LowClass`], whose outcomes are counted apart: a class may hold
+/// more than one, as `End` holds `closed` and `outcome`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LowType {
+    Remediation,
+    Closed,
+    Outcome,
+}
+
+impl LowType {
+    pub const ALL: [LowType; 3] = [LowType::Remediation, LowType::Closed, LowType::Outcome];
+
+    pub fn class(self) -> LowClass {
+        match self {
+            LowType::Remediation => LowClass::Remediation,
+            LowType::Closed | LowType::Outcome => LowClass::End,
+        }
+    }
+
+    /// The message's `type`, the `type` label of `kausa_end_notifications_total`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LowType::Remediation => "remediation",
+            LowType::Closed => "closed",
+            LowType::Outcome => "outcome",
         }
     }
 }
@@ -473,25 +517,37 @@ impl LowClass {
 pub enum Low {
     /// kurita's proposal for one of kausa's Incidents.
     Remediation(crate::remediation::Proposal),
+    /// That kausa stopped counting the signal of one of its Incidents.
+    Closed(Box<crate::end::Closed>),
+    /// Whether the change of an action kurita proposed for one of them was seen.
+    Outcome(Box<crate::end::Ended>),
 }
 
 impl Low {
-    pub fn class(&self) -> LowClass {
+    pub fn kind(&self) -> LowType {
         match self {
-            Low::Remediation(_) => LowClass::Remediation,
+            Low::Remediation(_) => LowType::Remediation,
+            Low::Closed(_) => LowType::Closed,
+            Low::Outcome(_) => LowType::Outcome,
         }
+    }
+
+    pub fn class(&self) -> LowClass {
+        self.kind().class()
     }
 
     /// The fingerprint of kausa's own incident the message is about.
     fn fingerprint(&self) -> &str {
         match self {
             Low::Remediation(r) => r.fingerprint(),
+            Low::Closed(c) => c.about().fingerprint(),
+            Low::Outcome(o) => o.about().fingerprint(),
         }
     }
 }
 
 /// What became of a message of a [`LowClass`]: the outcomes of `kausa_notifications_total`,
-/// counted apart, which the caller adds to its class's own counter.
+/// counted apart by [`LowType`], which the caller adds to its type's own counter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LowOutcome {
     Sent,
@@ -519,11 +575,12 @@ impl LowOutcome {
 }
 
 /// The messages of the lower classes waiting, oldest first, and what each class keeps apart: its
-/// cap, its outcomes not yet taken, and when its `dropped` and `capped` lines were last logged.
+/// cap, the outcomes of its types not yet taken, and when its `dropped` and `capped` lines were
+/// last logged.
 struct Lower {
     queue: VecDeque<Low>,
     caps: [Cap; LowClass::ALL.len()],
-    outcomes: [[u64; LowOutcome::ALL.len()]; LowClass::ALL.len()],
+    outcomes: [[u64; LowOutcome::ALL.len()]; LowType::ALL.len()],
     dropped_line: [Hourly; LowClass::ALL.len()],
     capped_line: [Hourly; LowClass::ALL.len()],
 }
@@ -533,14 +590,14 @@ impl Lower {
         Self {
             queue: VecDeque::new(),
             caps: std::array::from_fn(|_| Cap::new(max_per_hour)),
-            outcomes: [[0; LowOutcome::ALL.len()]; LowClass::ALL.len()],
+            outcomes: [[0; LowOutcome::ALL.len()]; LowType::ALL.len()],
             dropped_line: [Hourly::default(); LowClass::ALL.len()],
             capped_line: [Hourly::default(); LowClass::ALL.len()],
         }
     }
 
-    fn count(&mut self, class: LowClass, outcome: LowOutcome) {
-        let count = &mut self.outcomes[class as usize][outcome as usize];
+    fn count(&mut self, kind: LowType, outcome: LowOutcome) {
+        let count = &mut self.outcomes[kind as usize][outcome as usize];
         *count = count.saturating_add(1);
     }
 }
@@ -854,7 +911,7 @@ impl Outbox<'_> {
     /// the queue is full. It never owes the `capped` message.
     fn dropped(lower: &mut Lower, dropped: &Low, now: Instant) -> io::Result<()> {
         let class = dropped.class();
-        lower.count(class, LowOutcome::Dropped);
+        lower.count(dropped.kind(), LowOutcome::Dropped);
         let line = &mut lower.dropped_line[class as usize];
         if line.due(now) {
             line.warn(
@@ -905,7 +962,7 @@ impl Outbox<'_> {
                 return Ok(Some(item));
             }
             let limit = cap.limit();
-            lower.count(highest, LowOutcome::Capped);
+            lower.count(item.kind(), LowOutcome::Capped);
             let line = &mut lower.capped_line[highest as usize];
             if line.due(now) {
                 line.warn(
@@ -917,15 +974,15 @@ impl Outbox<'_> {
     }
 
     /// Sends one message of a lower class: one attempt and, after a transient failure, one more
-    /// after `RETRY_DELAY`, which is not counted apart. Counts its outcome in its class; past the
+    /// after `RETRY_DELAY`, which is not counted apart. Counts its outcome in its type; past the
     /// end of the lease term it is dropped. Then waits until the format's least interval has
     /// passed since the last attempt began, as [`Outbox::deliver`] does.
     pub async fn deliver_low(&self, item: Low) -> io::Result<()> {
-        let class = item.class();
+        let kind = item.kind();
         let mut attempt: u8 = 1;
         loop {
             if !self.term.holds() {
-                self.lower.borrow_mut().count(class, LowOutcome::Dropped);
+                self.lower.borrow_mut().count(kind, LowOutcome::Dropped);
                 return Ok(());
             }
             let started = Instant::now();
@@ -933,7 +990,7 @@ impl Outbox<'_> {
                 Ok(_) => LowOutcome::Sent,
                 Err(failure) if failure.transient && attempt == 1 => {
                     if !self.term.holds() {
-                        self.lower.borrow_mut().count(class, LowOutcome::Dropped);
+                        self.lower.borrow_mut().count(kind, LowOutcome::Dropped);
                         return Ok(());
                     }
                     tokio::time::sleep(RETRY_WAIT).await;
@@ -942,33 +999,33 @@ impl Outbox<'_> {
                 }
                 Err(_) => LowOutcome::Failed,
             };
-            self.lower.borrow_mut().count(class, outcome);
+            self.lower.borrow_mut().count(kind, outcome);
             tokio::time::sleep_until(started + self.notifier.format().min_interval()).await;
             return Ok(());
         }
     }
 
     /// Empties the lower classes' queue when a term ends: each message is counted as dropped in
-    /// its class, and none in `clear`'s count, which is of `detected` and `explained` messages.
+    /// its type, and none in `clear`'s count, which is of `detected` and `explained` messages.
     fn clear_low(&self) {
         let mut lower = self.lower.borrow_mut();
-        let cleared: Vec<LowClass> = lower.queue.drain(..).map(|q| q.class()).collect();
-        for class in cleared {
-            lower.count(class, LowOutcome::Dropped);
+        let cleared: Vec<LowType> = lower.queue.drain(..).map(|q| q.kind()).collect();
+        for kind in cleared {
+            lower.count(kind, LowOutcome::Dropped);
         }
     }
 
-    /// The outcomes of the lower classes since the last call, each with its count, and resets
-    /// them: the caller adds them to each class's counter.
-    pub fn take_low_outcomes(&self) -> Vec<(LowClass, LowOutcome, u64)> {
+    /// The outcomes of the lower classes since the last call, each with its type and its count,
+    /// and resets them: the caller adds them to each type's counter.
+    pub fn take_low_outcomes(&self) -> Vec<(LowType, LowOutcome, u64)> {
         let mut lower = self.lower.borrow_mut();
         let outcomes = std::mem::take(&mut lower.outcomes);
-        LowClass::ALL
+        LowType::ALL
             .into_iter()
-            .flat_map(|class| {
-                LowOutcome::ALL.into_iter().map(move |outcome| {
-                    (class, outcome, outcomes[class as usize][outcome as usize])
-                })
+            .flat_map(|kind| {
+                LowOutcome::ALL
+                    .into_iter()
+                    .map(move |outcome| (kind, outcome, outcomes[kind as usize][outcome as usize]))
             })
             .filter(|(_, _, count)| *count > 0)
             .collect()
@@ -2562,8 +2619,35 @@ pub(crate) mod tests {
         Low::Remediation(remediation::Proposal::new(&entry, Action::RolloutUndo, at))
     }
 
+    /// A `closed` message of 0029 about the incident with the fingerprint `label` names.
+    fn closed_for(label: &str) -> Low {
+        let entry = remediation::example_entry(Detection::CrashLoop, &fp(label));
+        let times = (
+            "2026-11-24T10:02:00Z".parse().expect("a timestamp"),
+            "2026-11-24T10:07:00Z".parse().expect("a timestamp"),
+        );
+        let how = crate::end::How::StoppedObserving;
+        let closed = crate::end::Closed::new(&entry, how, times, 1, crate::end::Recorded::No);
+        Low::Closed(Box::new(closed.expect("a detection that closes")))
+    }
+
+    /// An `outcome` message of 0029 about the incident with the fingerprint `label` names.
+    fn outcome_for(label: &str) -> Low {
+        let entry = remediation::example_entry(Detection::CrashLoop, &fp(label));
+        let proposed: Timestamp = "2026-11-24T10:00:12Z".parse().expect("a timestamp");
+        let accepted = crate::incident_resource::table::Accepted {
+            action: Action::RolloutUndo,
+            proposed_at: proposed.as_second(),
+        };
+        let verdict = crate::outcome::Verdict::Observed;
+        let end = "2026-11-24T11:00:12Z".parse().expect("a timestamp");
+        let ended =
+            crate::end::Ended::new(&entry, accepted, Duration::from_secs(3600), verdict, end);
+        Low::Outcome(Box::new(ended.expect("an action with an outcome")))
+    }
+
     /// The `remediation` outcomes recorded since the last call.
-    fn low(outbox: &Outbox<'_>) -> Vec<(LowClass, LowOutcome, u64)> {
+    fn low(outbox: &Outbox<'_>) -> Vec<(LowType, LowOutcome, u64)> {
         outbox.take_low_outcomes()
     }
 
@@ -2581,13 +2665,37 @@ pub(crate) mod tests {
 
     #[test]
     fn the_lower_classes_and_their_outcomes_have_their_names() {
-        assert_eq!(LowClass::ALL, [LowClass::Remediation]);
+        assert_eq!(LowClass::ALL, [LowClass::Remediation, LowClass::End]);
         let mut sorted = LowClass::ALL;
         sorted.sort();
         assert_eq!(sorted, LowClass::ALL, "ALL is in rank order");
         assert_eq!(remediation_for("fp").class(), LowClass::Remediation);
+        assert_eq!(closed_for("fp").class(), LowClass::End);
+        assert_eq!(outcome_for("fp").class(), LowClass::End);
         assert_eq!(LowClass::Remediation.dropped_line(), "remediation dropped");
         assert_eq!(LowClass::Remediation.capped_line(), "remediation capped");
+        assert_eq!(LowClass::End.dropped_line(), "incident end dropped");
+        assert_eq!(LowClass::End.capped_line(), "incident end capped");
+        let types: Vec<(&str, LowClass)> = LowType::ALL
+            .iter()
+            .map(|t| (t.as_str(), t.class()))
+            .collect();
+        assert_eq!(
+            types,
+            [
+                ("remediation", LowClass::Remediation),
+                ("closed", LowClass::End),
+                ("outcome", LowClass::End)
+            ]
+        );
+        for (item, kind) in [
+            (remediation_for("fp"), LowType::Remediation),
+            (closed_for("fp"), LowType::Closed),
+            (outcome_for("fp"), LowType::Outcome),
+        ] {
+            assert_eq!(item.kind(), kind);
+            assert_eq!(item.fingerprint(), fp("fp"));
+        }
         let labels: Vec<&str> = LowOutcome::ALL.iter().map(|o| o.as_str()).collect();
         assert_eq!(labels, ["sent", "failed", "dropped", "capped"]);
     }
@@ -2613,7 +2721,7 @@ pub(crate) mod tests {
         assert_eq!(queue.last(), Some(&fp("fp-16")));
         assert_eq!(
             low(&outbox),
-            [(LowClass::Remediation, LowOutcome::Dropped, 1)]
+            [(LowType::Remediation, LowOutcome::Dropped, 1)]
         );
         assert_eq!(
             outcomes(&metrics),
@@ -2646,7 +2754,7 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 low(&outbox),
-                [(LowClass::Remediation, LowOutcome::Dropped, 1)]
+                [(LowType::Remediation, LowOutcome::Dropped, 1)]
             );
             assert_eq!(outcomes(&metrics), (0, 0, 0, 0));
             assert!(!owed(&outbox));
@@ -2671,7 +2779,7 @@ pub(crate) mod tests {
             assert_eq!(queue.first(), Some(&fp("fp-r1")), "the oldest left");
             assert_eq!(
                 low(&outbox),
-                [(LowClass::Remediation, LowOutcome::Dropped, 1)]
+                [(LowType::Remediation, LowOutcome::Dropped, 1)]
             );
             assert_eq!(outcomes(&metrics), (0, 0, 0, 0), "no notification dropped");
             assert!(!owed(&outbox), "nothing owes the capped message");
@@ -2706,7 +2814,7 @@ pub(crate) mod tests {
         assert!(owed(&outbox));
         assert_eq!(
             low(&outbox),
-            [(LowClass::Remediation, LowOutcome::Dropped, 1)]
+            [(LowType::Remediation, LowOutcome::Dropped, 1)]
         );
     }
 
@@ -2803,7 +2911,7 @@ pub(crate) mod tests {
         assert_eq!(outbox.take_low(now).expect("the log"), None);
         assert_eq!(
             low(&outbox),
-            [(LowClass::Remediation, LowOutcome::Capped, 1)]
+            [(LowType::Remediation, LowOutcome::Capped, 1)]
         );
         assert_eq!(capped(&metrics), 0);
         assert!(
@@ -2869,7 +2977,7 @@ pub(crate) mod tests {
         assert!(take(34, t0 + CAP_WINDOW + every));
         assert_eq!(
             low(&outbox),
-            [(LowClass::Remediation, LowOutcome::Capped, 3)]
+            [(LowType::Remediation, LowOutcome::Capped, 3)]
         );
     }
 
@@ -2907,7 +3015,7 @@ pub(crate) mod tests {
         assert_eq!(dropped(), 2, "a second line at the hour");
         assert_eq!(
             low(&outbox),
-            [(LowClass::Remediation, LowOutcome::Dropped, 5)]
+            [(LowType::Remediation, LowOutcome::Dropped, 5)]
         );
 
         assert!(outbox.take_low(now).expect("the log").is_some());
@@ -2920,11 +3028,7 @@ pub(crate) mod tests {
         assert_eq!(capped(), 1, "one line for the whole queue");
         assert_eq!(
             low(&outbox),
-            [(
-                LowClass::Remediation,
-                LowOutcome::Capped,
-                QUEUE_LIMIT as u64
-            )]
+            [(LowType::Remediation, LowOutcome::Capped, QUEUE_LIMIT as u64)]
         );
         outbox
             .enqueue_low(remediation_for("fp-capped"), later)
@@ -2946,7 +3050,7 @@ pub(crate) mod tests {
         assert_eq!(capped(), 2, "a second line at the hour");
         assert_eq!(
             low(&outbox),
-            [(LowClass::Remediation, LowOutcome::Capped, 2)]
+            [(LowType::Remediation, LowOutcome::Capped, 2)]
         );
     }
 
@@ -2987,7 +3091,7 @@ pub(crate) mod tests {
         assert!(outbox.low_queue().is_empty());
         assert_eq!(
             low(&outbox),
-            [(LowClass::Remediation, LowOutcome::Dropped, 3)]
+            [(LowType::Remediation, LowOutcome::Dropped, 3)]
         );
     }
 
@@ -3011,10 +3115,287 @@ pub(crate) mod tests {
         assert!(outbox.low_queue().is_empty());
         assert_eq!(
             low(&outbox),
-            [(LowClass::Remediation, LowOutcome::Dropped, 3)]
+            [(LowType::Remediation, LowOutcome::Dropped, 3)]
         );
         assert_eq!(low(&outbox), [], "taken once");
         assert_eq!(outcomes(&metrics), (0, 0, 0, 0));
+    }
+
+    // --- The lower classes: the end messages of 0029 -----------------------------------------
+
+    #[test]
+    fn an_end_message_is_dropped_before_a_remediation_when_the_queue_is_full() {
+        // 0029, point 4: End ranks after Remediation, so a full queue drops it first.
+        let metrics = Metrics::default();
+        let outbox = outbox(nowhere(), &metrics, TTL);
+        let now = Instant::now();
+        outbox
+            .enqueue_low(closed_for("fp-c"), now)
+            .expect("the log");
+        for i in 0..QUEUE_LIMIT - 1 {
+            outbox
+                .enqueue_low(remediation_for(&format!("fp-r{i}")), now)
+                .expect("the log");
+        }
+        outbox
+            .enqueue_low(remediation_for("fp-new"), now)
+            .expect("the log");
+        let queue = low_fingerprints(&outbox);
+        assert_eq!(queue.len(), QUEUE_LIMIT);
+        assert!(!queue.contains(&fp("fp-c")), "the end message went");
+        assert_eq!(low(&outbox), [(LowType::Closed, LowOutcome::Dropped, 1)]);
+
+        // With no end message queued, a new one goes itself, not a remediation.
+        assert_eq!(
+            outbox
+                .enqueue_low(outcome_for("fp-o"), now)
+                .expect("the log"),
+            LowEnqueued::Dropped
+        );
+        assert_eq!(low_fingerprints(&outbox), queue);
+        assert_eq!(low(&outbox), [(LowType::Outcome, LowOutcome::Dropped, 1)]);
+
+        // A detected message evicts the end message before the remediation.
+        let term = Term::unbounded();
+        let outbox = Outbox::new(nowhere(), TTL, 30, &metrics, &term);
+        for i in 0..QUEUE_LIMIT - 2 {
+            outbox
+                .enqueue(detected_for(&format!("fp-d{i}")))
+                .expect("the log");
+        }
+        outbox
+            .enqueue_low(remediation_for("fp-r"), now)
+            .expect("the log");
+        outbox
+            .enqueue_low(outcome_for("fp-o"), now)
+            .expect("the log");
+        outbox.enqueue(detected_for("fp-new")).expect("the log");
+        assert_eq!(low_fingerprints(&outbox), [fp("fp-r")]);
+        assert_eq!(low(&outbox), [(LowType::Outcome, LowOutcome::Dropped, 1)]);
+        assert_eq!(
+            outcomes(&metrics),
+            (0, 0, 0, 0),
+            "never in kausa_notifications_total"
+        );
+        assert!(
+            !owed(&outbox),
+            "an end message dropped owes no capped message"
+        );
+    }
+
+    #[test]
+    fn a_remediation_is_taken_before_an_end_message() {
+        let metrics = Metrics::default();
+        let outbox = outbox(nowhere(), &metrics, TTL);
+        let now = Instant::now();
+        outbox
+            .enqueue_low(outcome_for("fp-o"), now)
+            .expect("the log");
+        outbox
+            .enqueue_low(closed_for("fp-c"), now)
+            .expect("the log");
+        outbox
+            .enqueue_low(remediation_for("fp-r"), now)
+            .expect("the log");
+        let taken: Vec<LowType> = std::iter::from_fn(|| outbox.take_low(now).expect("the log"))
+            .map(|item| item.kind())
+            .collect();
+        assert_eq!(
+            taken,
+            [LowType::Remediation, LowType::Outcome, LowType::Closed],
+            "the highest class first, and the oldest within it"
+        );
+        outbox.enqueue(detected_for("fp-d")).expect("the log");
+        outbox
+            .enqueue_low(closed_for("fp-c"), now)
+            .expect("the log");
+        assert_eq!(
+            outbox.take_low(now).expect("the log"),
+            None,
+            "a detected message waits"
+        );
+    }
+
+    #[test]
+    fn end_messages_have_their_own_cap_on_the_same_limit() {
+        let metrics = Metrics::default();
+        let term = Term::unbounded();
+        let outbox = Outbox::new(nowhere(), TTL, 1, &metrics, &term);
+        let now = Instant::now();
+        outbox
+            .enqueue_low(remediation_for("fp-r0"), now)
+            .expect("the log");
+        outbox
+            .enqueue_low(closed_for("fp-c0"), now)
+            .expect("the log");
+        outbox
+            .enqueue_low(outcome_for("fp-o0"), now)
+            .expect("the log");
+        outbox
+            .enqueue_low(closed_for("fp-c1"), now)
+            .expect("the log");
+        let first = outbox.take_low(now).expect("the log");
+        assert_eq!(first.map(|i| i.kind()), Some(LowType::Remediation));
+        let second = outbox.take_low(now).expect("the log");
+        assert_eq!(
+            second.map(|i| i.kind()),
+            Some(LowType::Closed),
+            "the remediations' cap is not End's"
+        );
+        assert_eq!(outbox.take_low(now).expect("the log"), None);
+        assert_eq!(
+            low(&outbox),
+            [
+                (LowType::Closed, LowOutcome::Capped, 1),
+                (LowType::Outcome, LowOutcome::Capped, 1)
+            ]
+        );
+        let lines = |class: LowClass| {
+            let lower = outbox.lower.borrow();
+            (
+                lower.capped_line[class as usize].written,
+                lower.dropped_line[class as usize].written,
+            )
+        };
+        assert_eq!(lines(LowClass::End), (1, 0), "one incident end capped line");
+        assert_eq!(lines(LowClass::Remediation), (0, 0));
+        assert_eq!(capped(&metrics), 0);
+        assert!(
+            !owed(&outbox),
+            "a capped end message owes no capped message"
+        );
+        outbox
+            .enqueue_low(remediation_for("fp-r1"), now)
+            .expect("the log");
+        assert_eq!(
+            outbox.take_low(now).expect("the log"),
+            None,
+            "the remediations' cap is full"
+        );
+        outbox
+            .enqueue_low(closed_for("fp-c2"), now + CAP_WINDOW)
+            .expect("the log");
+        let later = outbox.take_low(now + CAP_WINDOW).expect("the log");
+        assert_eq!(
+            later.map(|i| i.kind()),
+            Some(LowType::Closed),
+            "End's window passed"
+        );
+    }
+
+    #[test]
+    fn a_cleared_queue_counts_its_end_messages_in_their_types() {
+        let metrics = Metrics::default();
+        let outbox = outbox(nowhere(), &metrics, TTL);
+        let now = Instant::now();
+        outbox
+            .enqueue_low(remediation_for("fp-r"), now)
+            .expect("the log");
+        outbox
+            .enqueue_low(closed_for("fp-c0"), now)
+            .expect("the log");
+        outbox
+            .enqueue_low(closed_for("fp-c1"), now)
+            .expect("the log");
+        outbox
+            .enqueue_low(outcome_for("fp-o"), now)
+            .expect("the log");
+        assert_eq!(outbox.clear(), 0);
+        assert_eq!(
+            low(&outbox),
+            [
+                (LowType::Remediation, LowOutcome::Dropped, 1),
+                (LowType::Closed, LowOutcome::Dropped, 2),
+                (LowType::Outcome, LowOutcome::Dropped, 1)
+            ]
+        );
+        assert_eq!(outcomes(&metrics), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn with_no_end_message_queued_the_end_class_holds_nothing() {
+        // With 0029's flags off no end message is queued: the remediations behave as before,
+        // and End's cap, outcomes and lines stay empty, its cap with no allocation.
+        let metrics = Metrics::default();
+        let term = Term::unbounded();
+        let outbox = Outbox::new(nowhere(), TTL, 2, &metrics, &term);
+        let now = Instant::now();
+        for i in 0..QUEUE_LIMIT + 2 {
+            outbox
+                .enqueue_low(remediation_for(&format!("fp-r{i}")), now)
+                .expect("the log");
+        }
+        while outbox.take_low(now).expect("the log").is_some() {}
+        assert_eq!(
+            low(&outbox),
+            [
+                (LowType::Remediation, LowOutcome::Dropped, 2),
+                (
+                    LowType::Remediation,
+                    LowOutcome::Capped,
+                    QUEUE_LIMIT as u64 - 2
+                )
+            ]
+        );
+        let lower = outbox.lower.borrow();
+        let end = LowClass::End as usize;
+        assert!(lower.caps[end].starts.is_empty());
+        assert_eq!(lower.caps[end].starts.capacity(), 0);
+        assert_eq!(lower.caps[end].last_capped, None);
+        assert_eq!(lower.capped_line[end].last, None);
+        assert_eq!(lower.dropped_line[end].last, None);
+    }
+
+    #[test]
+    fn an_end_message_is_posted_in_each_format_and_counted_in_its_type() {
+        let chat = parse_chat_id("-1001234567890").expect("a chat id");
+        for item in [closed_for(FINGERPRINT), outcome_for(FINGERPRINT)] {
+            let body = |format: &Format| match (&item, format) {
+                (Low::Closed(c), Format::Json) => notification::closed_json_body(c, VERSION),
+                (Low::Closed(c), Format::Slack) => notification::closed_slack_body(c),
+                (Low::Closed(c), Format::Telegram(chat)) => {
+                    notification::closed_telegram_body(c, chat)
+                }
+                (Low::Outcome(o), Format::Json) => notification::outcome_json_body(o, VERSION),
+                (Low::Outcome(o), Format::Slack) => notification::outcome_slack_body(o),
+                (Low::Outcome(o), Format::Telegram(chat)) => {
+                    notification::outcome_telegram_body(o, chat)
+                }
+                (Low::Remediation(_), _) => panic!("an end message"),
+            };
+            for format in [Format::Json, Format::Slack, Format::Telegram(chat.clone())] {
+                let name = format.name();
+                let expected = body(&format);
+                let (metrics, low, sent) = deliver_item_with(
+                    item.clone(),
+                    vec![Answer::Status("200 OK")],
+                    format,
+                    &Term::unbounded(),
+                );
+                assert_eq!(sent.len(), 1, "{name}");
+                assert_eq!(sent[0].json(), expected, "{name}");
+                assert_eq!(low, [(item.kind(), LowOutcome::Sent, 1)], "{name}");
+                assert_eq!(outcomes(&metrics), (0, 0, 0, 0), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_class_adds_these_bytes() {
+        // 0029, Costs: End's cap holds at most one start per message admitted in the window, as
+        // many as --notify-max-per-hour, at most the end of MAX_PER_HOUR.
+        assert_eq!(std::mem::size_of::<Instant>(), 16);
+        assert_eq!(std::mem::size_of::<Cap>(), 64);
+        assert_eq!(std::mem::size_of::<Hourly>(), 24);
+        assert_eq!(*MAX_PER_HOUR.end(), 3600);
+        // The end messages are boxed, so that a queued message takes no more than before.
+        assert_eq!(
+            std::mem::size_of::<Low>(),
+            std::mem::size_of::<remediation::Proposal>()
+        );
+        assert_eq!(std::mem::size_of::<crate::end::Closed>(), 224);
+        assert_eq!(std::mem::size_of::<crate::end::Ended>(), 200);
+        assert_eq!(std::mem::size_of::<Low>(), 152);
     }
 
     /// Delivers one remediation in `format` against a fake webhook giving `answers`; returns the
@@ -3023,14 +3404,24 @@ pub(crate) mod tests {
         answers: Vec<Answer>,
         format: Format,
         term: &Term,
-    ) -> (Metrics, Vec<(LowClass, LowOutcome, u64)>, Vec<Received>) {
+    ) -> (Metrics, Vec<(LowType, LowOutcome, u64)>, Vec<Received>) {
+        deliver_item_with(remediation_for(FINGERPRINT), answers, format, term)
+    }
+
+    /// Delivers `item` as [`deliver_low_with`] does.
+    fn deliver_item_with(
+        item: Low,
+        answers: Vec<Answer>,
+        format: Format,
+        term: &Term,
+    ) -> (Metrics, Vec<(LowType, LowOutcome, u64)>, Vec<Received>) {
         let count = answers.len();
         let (base, requests) = webhook(answers);
         let n = notifier(&base, format, None);
         let metrics = Metrics::default();
         let outcomes = {
             let outbox = Outbox::new(&n, TTL, DEFAULT_MAX_PER_HOUR, &metrics, term);
-            block_on(outbox.deliver_low(remediation_for(FINGERPRINT))).expect("the log");
+            block_on(outbox.deliver_low(item)).expect("the log");
             outbox.take_low_outcomes()
         };
         let sent: Vec<Received> = (0..count)
@@ -3041,7 +3432,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_remediation_is_posted_in_each_format() {
-        let Low::Remediation(r) = remediation_for(FINGERPRINT);
+        let Low::Remediation(r) = remediation_for(FINGERPRINT) else {
+            panic!("a remediation");
+        };
         let chat = parse_chat_id("-1001234567890").expect("a chat id");
         for (format, body) in [
             (
@@ -3060,11 +3453,7 @@ pub(crate) mod tests {
             assert_eq!(sent.len(), 1, "{name}");
             assert!(sent[0].line.starts_with("POST /hook/x "), "{name}");
             assert_eq!(sent[0].json(), body, "{name}");
-            assert_eq!(
-                low,
-                [(LowClass::Remediation, LowOutcome::Sent, 1)],
-                "{name}"
-            );
+            assert_eq!(low, [(LowType::Remediation, LowOutcome::Sent, 1)], "{name}");
             assert_eq!(outcomes(&metrics), (0, 0, 0, 0), "{name}");
         }
     }
@@ -3085,7 +3474,7 @@ pub(crate) mod tests {
         // request was read, not before.
         let gap = sent[1].at.duration_since(sent[0].at);
         assert!(gap >= RETRY_WAIT, "{gap:?}");
-        assert_eq!(low, [(LowClass::Remediation, LowOutcome::Sent, 1)]);
+        assert_eq!(low, [(LowType::Remediation, LowOutcome::Sent, 1)]);
         assert_eq!(outcomes(&metrics), (0, 0, 0, 0), "no retry counted");
 
         let (metrics, low, sent) = deliver_low_with(
@@ -3098,7 +3487,7 @@ pub(crate) mod tests {
             &term,
         );
         assert_eq!(sent.len(), 2, "one retry");
-        assert_eq!(low, [(LowClass::Remediation, LowOutcome::Failed, 1)]);
+        assert_eq!(low, [(LowType::Remediation, LowOutcome::Failed, 1)]);
         assert_eq!(outcomes(&metrics), (0, 0, 0, 0));
 
         let (metrics, low, sent) = deliver_low_with(
@@ -3107,7 +3496,7 @@ pub(crate) mod tests {
             &term,
         );
         assert_eq!(sent.len(), 1, "a permanent failure is not retried");
-        assert_eq!(low, [(LowClass::Remediation, LowOutcome::Failed, 1)]);
+        assert_eq!(low, [(LowType::Remediation, LowOutcome::Failed, 1)]);
         assert_eq!(outcomes(&metrics), (0, 0, 0, 0));
     }
 
@@ -3160,7 +3549,7 @@ pub(crate) mod tests {
             &Term::closed(),
         );
         assert!(sent.is_empty(), "the webhook was called");
-        assert_eq!(low, [(LowClass::Remediation, LowOutcome::Dropped, 1)]);
+        assert_eq!(low, [(LowType::Remediation, LowOutcome::Dropped, 1)]);
         assert_eq!(outcomes(&metrics), (0, 0, 0, 0));
     }
 }

@@ -228,6 +228,42 @@ the reason of the check that failed; `kubectl -n kausa logs deploy/kausa | grep
 '"msg":"remediation'`
 shows their `remediation ignored` lines, at most one a minute per reason.
 
+## Report when kausa stopped seeing an incident
+
+Off by default, proposed and not released as of 2026-12-07 ([0029. Report when kausa stopped seeing
+an incident's failure, and whether the change of a proposed action was observed, never that the
+incident was resolved, off by default](../adr/0029-incident-end-report.md)). With incidents on,
+kausa can post one `closed` message per Incident when it stops seeing the failure and, with the
+remediation report on as well, one `outcome` message per Incident whose proposed action changes a
+workload, saying whether that change was seen within the window ([The `closed` and `outcome`
+messages](../reference/data-sent-in-notifications.md#the-closed-and-outcome-messages)):
+
+```sh
+helm upgrade kausa "$CHART" --version "$VERSION" -n kausa --reuse-values \
+  --set incidents.reportEnd=true --set incidents.outcomeWindowMinutes=60
+```
+
+The chart refuses `incidents.reportEnd` without `incidents.enabled` or with `dryRun`, and a window
+outside 20 to 360 minutes; it changes no permission. Without notifications, kausa only logs
+`incident closed` and `incident outcome`. Neither message says that the failure is resolved: a
+`closed` message says that kausa stopped counting its signal, and for `D011` to `D013` it can come
+while the failure goes on. A missing `closed` message is not an open failure either: closings
+pending at a restart or a takeover are not sent.
+
+The end messages wait behind every other message in the queue of 16: they never push out another
+kind, any new message pushes out the oldest end message first, and `closed` and `outcome` together
+have their own cap of `notifications.maxPerHour` (`--notify-max-per-hour`) and never owe the
+`capped` message. Check them with the counters:
+
+```sh
+kubectl get --raw /api/v1/namespaces/kausa/services/kausa-metrics:9090/proxy/metrics |
+  grep -E 'kausa_(incident_ends|end_notifications)'
+```
+
+`kausa_incident_ends_total{kind, result}` counts what kausa observed,
+`kausa_end_notifications_total{type, outcome}` the messages, and
+`kausa_incident_ends_lost_total{kind}` the closings and checks a term ended before they happened.
+
 ## Alert on failures
 
 A failed notification is not tried again until its incident comes back, never stops kausa and

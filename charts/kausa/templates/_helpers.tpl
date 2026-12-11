@@ -110,6 +110,25 @@ allows only with the Incidents and the notifications on
 {{- if and (eq (toString $i.reportRemediations) "true") (include "kausa.writesIncidents" .) (include "kausa.notifies" .) }}true{{ end }}
 {{- end }}
 
+{{/* kausa reports the end of its Incidents with incidents.reportEnd, which kausa.validate allows
+only with the Incidents on (docs/adr/0029-incident-end-report.md, point 7). */}}
+{{- define "kausa.reportsEnd" -}}
+{{- $i := .Values.incidents | default dict }}
+{{- if and (eq (toString $i.reportEnd) "true") (include "kausa.writesIncidents" .) }}true{{ end }}
+{{- end }}
+
+{{/* kausa checks the outcome of a reported remediation with incidents.reportEnd and
+incidents.reportRemediations both on (docs/adr/0029-incident-end-report.md, point 7). */}}
+{{- define "kausa.checksOutcomes" -}}
+{{- if and (include "kausa.reportsEnd" .) (include "kausa.reportsRemediations" .) }}true{{ end }}
+{{- end }}
+
+{{/* incidents.outcomeWindowMinutes as a string, 60 when missing; kausa.validate checks it. */}}
+{{- define "kausa.outcomeWindowMinutes" -}}
+{{- $i := .Values.incidents | default dict }}
+{{- if hasKey $i "outcomeWindowMinutes" }}{{ toString $i.outcomeWindowMinutes }}{{ else }}60{{ end }}
+{{- end }}
+
 {{/* incidents.days as a string, 1 when missing; kausa.validate checks it. */}}
 {{- define "kausa.incidentDays" -}}
 {{- $i := .Values.incidents | default dict }}
@@ -272,8 +291,8 @@ against the scope, every name, the first repeat, and the count. rbac is read nil
 release's stored values and --set rbac=null have no rbac map, and must reach the "not set"
 message, not a nil-pointer error. history.days, incidents.days, replicaCount,
 model.timeoutSeconds, endpointCheck (a map or null) and endpointCheck.enabled come next, with or
-without an endpoint, then incidents.reportRemediations, and the notification checks last, only
-with notifications.enabled.
+without an endpoint, then incidents.reportRemediations, incidents.reportEnd and
+incidents.outcomeWindowMinutes, and the notification checks last, only with notifications.enabled.
 */}}
 {{- define "kausa.validate" -}}
 {{- $rbac := .Values.rbac | default dict }}
@@ -365,6 +384,22 @@ with notifications.enabled.
 {{- if not (include "kausa.notifies" .) }}
 {{- fail "incidents.reportRemediations needs notifications.enabled: a remediation is reported only to the webhook" }}
 {{- end }}
+{{- end }}
+{{- $reportEnd := (.Values.incidents | default dict).reportEnd }}
+{{- if not (or (kindIs "invalid" $reportEnd) (kindIs "bool" $reportEnd)) }}
+{{- fail (printf "incidents.reportEnd must be true or false, not '%s'" (toString $reportEnd)) }}
+{{- end }}
+{{- if $reportEnd }}
+{{- if .Values.dryRun }}
+{{- fail "incidents.reportEnd is not used with dryRun: kausa writes no Incident" }}
+{{- end }}
+{{- if not (include "kausa.writesIncidents" .) }}
+{{- fail "incidents.reportEnd needs incidents.enabled: an end is reported only for an Incident kausa created" }}
+{{- end }}
+{{- end }}
+{{- $window := include "kausa.outcomeWindowMinutes" . }}
+{{- if not (regexMatch "^(2[0-9]|[3-9][0-9]|[12][0-9][0-9]|3[0-5][0-9]|360)$" $window) }}
+{{- fail (printf "incidents.outcomeWindowMinutes must be a whole number of minutes from 20 to 360, not '%s'" $window) }}
 {{- end }}
 {{- if include "kausa.notifies" . }}
 {{- $n := .Values.notifications | default dict }}

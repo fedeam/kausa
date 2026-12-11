@@ -1,8 +1,10 @@
 # Data sent in notifications
 
 Exactly what kausa posts to the notification webhook for each settled incident, each new
-explanation and, with `--report-remediations`, each remediation kurita proposed for one of kausa's
-Incidents, in each of its three formats, and what a notification never contains.
+explanation, with `--report-remediations` each remediation kurita proposed for one of kausa's
+Incidents and, with `--report-end`, when kausa stopped seeing an Incident's failure and whether the
+change of a proposed action was seen, in each of its three formats, and what a notification never
+contains.
 
 Status as of 2026-11-28: **released in v0.3.0, off by default; schema `v2` since the release after
 v0.6.3; the `remediation` message not released, off by default, and its kind cases not run**
@@ -18,8 +20,13 @@ real webhook. The `remediation` message comes from [0028. Publish each incident 
 Incident that only kausa writes, and report by webhook what kurita proposed for it, both off by
 default](../adr/0028-incident-resource-and-remediation-report.md), point 6, accepted on 2026-12-07
 (`src/remediation.rs` checks a Remediation, `src/remediations.rs` watches them); its bodies are
-checked by unit tests, and the kind cases that post one passed in both scopes on 2026-12-07. How to
-turn it on: [Send notifications to Slack, Telegram or a webhook](../how-to/send-notifications.md).
+checked by unit tests, and the kind cases that post one passed in both scopes on 2026-12-07. The
+`closed` and `outcome` messages come from [0029. Report when kausa stopped seeing an incident's
+failure, and whether the change of a proposed action was observed, never that the incident was
+resolved, off by default](../adr/0029-incident-end-report.md), **proposed, not accepted, not
+released, off by default, and not measured** as of 2026-12-07 (`src/end.rs` builds them,
+`src/outcome.rs` runs the checks); their bodies and lines are checked by unit tests only. How to
+turn them on: [Send notifications to Slack, Telegram or a webhook](../how-to/send-notifications.md).
 
 ## Where it goes
 
@@ -39,7 +46,8 @@ kausa reads only the status code of the answer, never its body.
 
 ## When
 
-There are three messages about incidents, and a fourth with `--report-remediations`:
+There are three messages about incidents, a fourth with `--report-remediations`, and two more
+with `--report-end`:
 
 - **`detected`**, once per settled incident, with kausa's facts and no text of a model, queued
   after its `Detected` Event (at once with `--no-events`), with or without `--endpoint`. It is
@@ -70,6 +78,14 @@ There are three messages about incidents, and a fourth with `--report-remediatio
   `incidents.reportRemediations`, which needs incidents and notifications on and no `--dry-run`):
   what kurita proposed for one of the Incidents this kausa process created, read from kurita's
   Remediation and checked first ([The `remediation` message](#the-remediation-message)).
+- **`closed`**, only with `--report-end` (the chart's `incidents.reportEnd`, which needs incidents
+  on and no `--dry-run`): kausa stopped seeing the failure of one of the Incidents this process
+  created, how, on which basis and when ([The `closed` and `outcome`
+  messages](#the-closed-and-outcome-messages)).
+- **`outcome`**, only with `--report-end` and `--report-remediations` together: whether the change
+  that kurita's proposed action makes was seen on the owner's Pods within a window
+  (`--outcome-window-minutes`, 60 minutes by default) ([The `closed` and `outcome`
+  messages](#the-closed-and-outcome-messages)).
 
 Never in `--dry-run` (a usage error with notifications), and never at start (there is no test
 message). Both tables live in memory and hold per process: after a restart or a takeover, each
@@ -139,6 +155,77 @@ Its outcomes are counted in `kausa_remediation_notifications_total{outcome}` (`s
 carries in any 60 minutes at most 30 `detected` messages, 30 `remediation` messages and 1 `capped`
 message, plus the `explained` ones.
 
+### The `closed` and `outcome` messages
+
+Neither says that the failure is resolved, fixed or over, that it will not come back, that anyone
+acted, or that a change caused anything: a test checks that no value and no fixed text holds
+`healthy`, `fixed`, `resolved`, `recovered`, `ok`, `success`, `worked`, `applied`, `succeeded`,
+`remediated` or `restored`.
+
+**`closed`** says that kausa stopped counting the signal of one detection for one Incident it
+created in this lease term. An incident closes at the tick where kausa's tracker drops it:
+
+| Detection | `closed.basis` | Closes |
+|---|---|---|
+| `D001` to `D005`, `D014` | `state` | More than 330 and at most 335 seconds after the last tick that counted the state (for `D014`, once the Deployment no longer matches the rule) |
+| `D009` | `recent-state` | More than 330 and at most 335 seconds after the last tick that counted an evicted Pod of the owner, which counts it for 10 minutes |
+| `D006`, `D007`, `D010` to `D013` | `event` | At the first tick with no fresh matching Event: at most 605 seconds after its last occurrence, or within 5 seconds of the Event or its Pod being deleted |
+| `D008` | none | Never: a failed Job is a terminal fact |
+
+`closed.how` is `source-lost` when a watch that covers the namespace dropped its records on a `403`
+after the last signal, and `stopped-observing` otherwise. The watch is the Pods watch for `D001` to
+`D005` and `D009`, the Deployments watch for `D014`, and the Events watch for the `event` basis, with
+the Pods watch as well for `D006`, `D007` and `D010`, whose Events count only while kausa holds
+their Pod. **For `D011` to `D013`, a `closed` message can come while the failure goes on,** because
+Kubernetes was seen to stop updating their Events while the failure was still there; its return
+within `--dedup-hours` is silent, as for any repeated incident ([Detection and redaction rules](rules.md#when-an-incident-closes)).
+
+**`outcome`** has a check only for an Incident whose Remediation passed every check of [The
+`remediation` message](#the-remediation-message) (whether that message was then sent or not) with
+an action that changes a workload. The action id chooses the check, and `proposedAt` is only
+reported; nothing else of the Remediation is read:
+
+| Action | `outcome.condition` | Seen when, at a tick within the window |
+|---|---|---|
+| `rollout-undo` | `revision-changed` | Every non-terminal Pod of the owner has a controller ReplicaSet whose revision is not one of those at acceptance (at most 4) |
+| `raise-memory-limit` | `memory-limit-changed` | Every non-terminal Pod with the reported container has a memory limit that differs, as written, from the one at acceptance |
+| `set-image-pull-policy` | `pull-policy-not-never` | Every non-terminal Pod with the reported container has a pull policy other than `Never` |
+
+The Pods of the owner are those kausa holds in the Incident's namespace whose top-level owner has
+the Incident's UID; non-terminal means neither `Failed` nor `Succeeded`. The window is
+`--outcome-window-minutes` (20 to 360, 60 by default), from acceptance. `outcome.result` is one of:
+
+- `observed`: the condition held at a tick of the window. Not who made the change, nor that it
+  caused anything or stayed.
+- `not-observed`: the window ended with at least one non-terminal Pod held and the condition never
+  held. Not that nobody acted, nor that the failure goes on.
+- `no-pods`: the window ended with no non-terminal Pod of the owner held.
+- `not-checkable`: kausa had no single baseline at acceptance (for `rollout-undo`, the revisions of
+  at most 4 ReplicaSets; for `raise-memory-limit`, one memory limit of the container, equal in every
+  non-terminal Pod that has it; for `set-image-pull-policy`, the policy `Never` in every such Pod),
+  decided at once; or, for `rollout-undo` only, its reads of the ReplicaSets had not all ended 900
+  seconds after acceptance, or the condition was not decided at any tick of the window's last 600
+  seconds.
+- `source-lost`: the Pods watch of the namespace dropped its records on a `403` during the window.
+
+**At most one of each per Incident**, each queued after its log line (`incident closed`, `incident
+outcome`), in either order. They are one class in the queue of 16, ranked after `remediation`: an
+end message never evicts another kind of message and is taken only when no other waits, and any
+message that arrives with the queue full evicts the oldest queued end message first. At most
+`--notify-max-per-hour` `closed` and `outcome` messages together start in any 60 minutes, counted
+apart from the others; over it, or dropped by the full queue, a message is not sent, is counted in
+`kausa_end_notifications_total{type, outcome}` and logged (`incident end capped`, `incident end
+dropped`, each at most once an hour), and never owes the `capped` message. At the default of 30,
+the webhook carries in any 60 minutes at most 30 `detected`, 30 `remediation` and 30 end messages
+and 1 `capped` message, plus the `explained` ones.
+
+**A missing `closed` message is not an open failure.** Closings and checks live in kausa's memory
+for the lease term: at the end of a term (`SIGTERM`, the lease lost) those not yet taken are counted
+in `kausa_incident_ends_lost_total` and dropped; after a crash or a restart, nothing is counted.
+An incident held back by `--dedup-hours`, and one whose entry kausa dropped after 6 hours, closes
+with no message, counted as `no-incident`; `D008` never closes. kausa reads nothing back: a new
+leader closes only the Incidents it created.
+
 ## The `json` body
 
 `--notify-format json` (the default). The `explained` body of an example, with invented values:
@@ -206,11 +293,37 @@ The `remediation` body, with `--report-remediations`:
 }
 ```
 
+The `closed` body, with `--report-end`, and the `outcome` body, with `--report-end` and
+`--report-remediations`:
+
+```json
+{"schema": "kausa.fedeam.com/notification/v2", "type": "closed", "kausa_version": "0.9.0",
+ "detection": {"id": "D003", "name": "out of memory"},
+ "object": {"apiVersion": "apps/v1", "kind": "Deployment", "namespace": "shop", "name": "web"},
+ "fingerprint": "5d0c2b7e9a1f4c38", "first_seen": "2026-11-24T09:30:05Z",
+ "closed": {"how": "stopped-observing", "basis": "state",
+            "last_seen": "2026-11-24T09:58:42Z", "at": "2026-11-24T10:04:12Z", "pods_now": 3},
+ "remediation": {"recorded": "yes", "action": "raise-memory-limit", "result": "proposed",
+                 "time": "2026-11-24T09:41:20Z"}}
+```
+
+```json
+{"schema": "kausa.fedeam.com/notification/v2", "type": "outcome", "kausa_version": "0.9.0",
+ "detection": {"id": "D003", "name": "out of memory"},
+ "object": {"apiVersion": "apps/v1", "kind": "Deployment", "namespace": "shop", "name": "web"},
+ "fingerprint": "5d0c2b7e9a1f4c38", "first_seen": "2026-11-24T09:30:05Z",
+ "outcome": {"action": "raise-memory-limit", "result_of_record": "proposed",
+             "time": "2026-11-24T09:41:20Z", "condition": "memory-limit-changed",
+             "window_seconds": 3600, "result": "observed", "ended_at": "2026-11-24T09:55:40Z"}}
+```
+
 The unit tests `the_json_body_is_the_reference_example`,
 `the_detected_json_body_is_the_reference_example_without_an_explanation`,
 `the_capped_json_body_is_the_reference_example` and `the_remediation_json_body_is_the_adr_example`
 in `src/notification.rs` compare the bodies kausa builds with these examples, parsed, and
-`the_reference_page_holds_the_golden_bodies` checks that this page holds them verbatim. kausa
+`the_reference_page_holds_the_golden_bodies` checks that this page holds them verbatim;
+`the_end_json_bodies_are_the_adr_examples` and `the_reference_page_holds_the_end_bodies_and_lines`
+do the same for the `closed` and `outcome` bodies. kausa
 serializes the keys of each object in alphabetical order;
 their order carries no meaning.
 
@@ -218,23 +331,27 @@ their order carries no meaning.
 not verified. In a `remediation` body, `remediation.action` and `remediation.time` are kurita's,
 taken from its Remediation after the checks; the detection, the object and the fingerprint come
 from kausa's own memory of the Incident, never from the Remediation or from the Incident read
-back.
+back. In a `closed` or `outcome` body, `remediation.action`, `remediation.time`, `outcome.action`
+and `outcome.time` are kurita's, the same two values; everything else is kausa's own memory of the
+Incident and its own observation.
 
 | Field | What it holds |
 |---|---|
 | `schema` | Always `kausa.fedeam.com/notification/v2`. Another version is another string |
-| `type` | `detected`, `explained`, `capped` or `remediation` |
+| `type` | `detected`, `explained`, `capped`, `remediation`, `closed` or `outcome` |
 | `kausa_version` | The version of the kausa binary that sent it |
 | `detection.id`, `detection.name` | The rule, from [Detection and redaction rules](rules.md). Not in `capped`; in `remediation`, the Incident's |
 | `object` | The incident's top-level owner, the object of the Event's `regarding`: `apiVersion`, `kind`, and its real `namespace` and `name`. No UID. Not in `capped`; in `remediation`, the Incident's `object` as kausa created it |
 | `fingerprint` | The incident fingerprint, 16 hexadecimal digits, the one in kausa's `incident` log line and in the Event's name. Not in `capped`; in `remediation`, the Incident's |
-| `first_seen` | When the failure was first seen, RFC 3339 in UTC, the same string as in the `incident` log line. Only in `detected` and `explained` |
+| `first_seen` | When the failure was first seen, RFC 3339 in UTC, the same string as in the `incident` log line. In `detected`, `explained`, `closed` and `outcome` |
 | `facts` | In `detected` and `explained`: what the [fact statement](rules.md#fact-statements) says but the detection and the container. `reason`, the sample's reason when it is on kausa's list, else `null`; `exit_code`, the sample's exit code or `null`; `pods_seen`, the Pods seen failing (`0` for a detection about the owner itself), and `pods_seen_is_minimum`, `true` when kausa may have seen only some of them; `pods_now`, the owner's Pods kausa holds now, in the incident's namespace; `revision`, the rollout's revision for `D014`, else `null` |
 | `explanation` | Only in `explained`. The model's `summary`, `cause`, `steps` (zero to five) and `confidence` (`low`, `medium` or `high`), validated, cleaned and passed through the pattern redaction rules `R003`–`R014` as for the Event ([On the model's answer](rules.md#on-the-models-answer)), with only the namespace's and the object's names mapped back ([Names](#names)). When a text held one of the [withheld command shapes](rules.md#withheld-command-shapes), in this version or in the Event's, `steps[0]` is kausa's notice, the step that held it is gone, a `summary` or `cause` that held it is kausa's other fixed text, and `confidence` is `low`: the same fields, `type` and `schema` |
 | `limit` | Only in `capped`: the value of `--notify-max-per-hour` |
-| `remediation` | Only in `remediation`: `action`, the Remediation's `spec.action`, one of [the actions table](#the-actions-kausa-reports) other than `none`; `result`, always `proposed`, kausa's fixed word, since kurita only proposes; `time`, the Remediation's `spec.proposedAt`, RFC 3339 in UTC to the second |
+| `remediation` | In `remediation`: `action`, the Remediation's `spec.action`, one of [the actions table](#the-actions-kausa-reports) other than `none`; `result`, always `proposed`, kausa's fixed word, since kurita only proposes; `time`, the Remediation's `spec.proposedAt`, RFC 3339 in UTC to the second. In `closed`: `recorded`, `yes` (a record was accepted for the Incident), `no` (none; kausa reads kurita's records), `not-read` (`--report-remediations` is off) or `source-missing` (kausa cannot read kurita's records now), and, only with `yes`, `action` (any of the table, `none` included), `result` (`proposed`) and `time` |
+| `closed` | Only in `closed`: `how` (`stopped-observing` or `source-lost`), `basis` (`state`, `recent-state` or `event`), `last_seen` (the last tick that counted the signal), `at` (the closing tick) and `pods_now` (the owner's Pods kausa held in the namespace at the closing tick, 0 to 1,000,000; absent for `D012` and `D013`, whose owner owns no Pod) |
+| `outcome` | Only in `outcome`: `action` (`rollout-undo`, `raise-memory-limit` or `set-image-pull-policy`), `result_of_record` (`proposed`), `time` (the Remediation's `spec.proposedAt`), `condition` (fixed by the action), `window_seconds` (1,200 to 21,600), `result` (one of the five above) and `ended_at` (the tick at which the condition held or the window ended) |
 
-Nothing else is in the body.
+The times of `closed` and `outcome` are RFC 3339 in UTC to the second. Nothing else is in the body.
 
 ## The text of `slack` and `telegram`
 
@@ -273,9 +390,27 @@ And the `remediation` one, a single line of the same fields as its `json` body b
 kausa: kurita proposed raise-memory-limit for out of memory (D003) in shop, Deployment web
 ```
 
+And the `closed` and `outcome` ones, one fixed line per combination of their fields (all 48 are
+in `tests/golden/notification-end-lines.txt`, pinned by `the_end_lines_are_the_golden_file`); the
+`event` basis says "a fresh Warning event" and never why it stopped, `D012` and `D013` carry no
+count of Pods, and with `--report-remediations` off the `closed` line says nothing of kurita:
+
+```text
+kausa: stopped seeing out of memory (D003) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held). kurita proposed raise-memory-limit at 09:41:20.
+```
+
+```text
+kausa: stopped seeing a fresh Warning event for volume claim cannot be provisioned (D012) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42). kurita proposed inspect at 09:41:20.
+```
+
+```text
+kausa: kurita proposed raise-memory-limit at 09:41:20 UTC for out of memory (D003) in shop, Deployment web; at 09:55:40 kausa observed that the memory limit of the reported container changed in every non-terminal Pod.
+```
+
 - The `remediation` line needs no cut: its values are fixed words and the names of kausa's own
   Incident, bounded by their patterns. Its kind and name are replaced as in the first line of the
-  others (below), and its `slack` and `telegram` bodies carry the same joiners and escapes.
+  others (below), and its `slack` and `telegram` bodies carry the same joiners and escapes. So do
+  the `closed` and `outcome` lines, whose values are fixed words, times and the same names.
 - The lines are joined with a newline, with none at the end. The `Facts:` line is the fact
   statement without its first sentence and without the container; it is left out when it would
   hold nothing. The `Check:` block is left out when the explanation has no steps.
@@ -408,6 +543,8 @@ node finds them in the Event or in kausa's log.
 - Of a Remediation, anything but its action and its `proposedAt`: not its name or namespace (the
   body's come from kausa's Incident), its `reason`, its parameters, its `preconditions`, its
   `decider`, or any name in it. Nothing read back from an Incident.
+- In a `closed` or `outcome` message, any container name, revision, memory limit or pull policy:
+  the checks compare them in kausa's memory and send only the result.
 
 "Never logs" means that no field holds a log line. The explanation is the model's text, which can
 repeat the redacted context the model was given (log and event text, probe paths, label keys), up
@@ -427,6 +564,8 @@ its fake model never echoes its input, so it cannot catch a model that does.
   a release sends one version.
 - `remediation` is a value of `type` added within `v2`: a receiver that does not know it ignores
   the message. kausa sends it only with `--report-remediations`.
+- `closed` and `outcome` are values of `type` added within `v2` the same way. kausa sends them only
+  with `--report-end`, and `outcome` only with `--report-remediations` as well.
 - **From `v1`:** `type` is `detected`, `explained` or `capped` instead of always `explained`;
   `facts` is new in `detected` and `explained`; `explanation` is only in `explained`; `capped`
   carries `limit` and none of the incident's fields. A receiver of `v1` that reads `explanation`
@@ -436,7 +575,9 @@ its fake model never echoes its input, so it cannot catch a model that does.
   sends `v1` up to v0.6.3 and `v2` from the next release on; no release sends both.
 - To drop duplicates (a send that timed out after the receiver took it, then the retry, or a
   later occurrence of the same incident), key on `fingerprint` and `first_seen`; for a
-  `remediation` message, which kausa sends at most once per Incident, on `type` and `fingerprint`.
+  `remediation` message, which kausa sends at most once per Incident, on `type` and `fingerprint`;
+  for a `closed` or `outcome` message, also sent at most once per Incident, on `type`,
+  `fingerprint` and `first_seen`.
 
 ## The fingerprint
 

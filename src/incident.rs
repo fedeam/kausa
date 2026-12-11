@@ -284,6 +284,16 @@ pub struct Incident {
     pub sample: Signal,
 }
 
+/// The end of what kausa observed of an emitted incident: its key dropped from the tracker on
+/// this tick. `first_seen` is the incident's, frozen when it was emitted, and `last_signal_at` the
+/// last check that had a signal for it (docs/adr/0029-incident-end-report.md, point 1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Closing {
+    pub key: IncidentKey,
+    pub first_seen: Timestamp,
+    pub last_signal_at: Timestamp,
+}
+
 #[derive(Debug)]
 struct Pending {
     first_seen: Timestamp,
@@ -349,7 +359,8 @@ impl Tracker {
     }
 
     /// Feeds the signals of the check at `now`. Returns the incidents that settled now, each once
-    /// while the failure lasts.
+    /// while the failure lasts, and the closings: the emitted keys dropped now, a `D014` handled
+    /// by another incident included, a failed Job (`D008`) excluded, since it is a terminal fact.
     ///
     /// - A state settles when it has been present over at least the settle window. It is
     ///   forgotten when it has been missing for longer than `STATE_GRACE`, so the moments a
@@ -373,7 +384,7 @@ impl Tracker {
     ///   not silence it.
     ///
     /// A key that starts after `D014` was emitted is still an incident.
-    pub fn tick(&mut self, now: Timestamp, signals: Vec<Signal>) -> Vec<Incident> {
+    pub fn tick(&mut self, now: Timestamp, signals: Vec<Signal>) -> (Vec<Incident>, Vec<Closing>) {
         let mut groups: BTreeMap<IncidentKey, Vec<Signal>> = BTreeMap::new();
         let mut live_events = HashSet::new();
         for signal in signals {
@@ -387,10 +398,19 @@ impl Tracker {
         }
         self.event_first_seen
             .retain(|uid, _| live_events.contains(uid));
+        let mut closings = Vec::new();
         self.pending.retain(|key, pending| {
-            groups.contains_key(key)
+            let kept = groups.contains_key(key)
                 || (key.detection.is_state()
-                    && now.duration_since(pending.last_signal_at) <= STATE_GRACE)
+                    && now.duration_since(pending.last_signal_at) <= STATE_GRACE);
+            if !kept && pending.emitted && key.detection != Detection::JobFailed {
+                closings.push(Closing {
+                    key: key.clone(),
+                    first_seen: pending.first_seen,
+                    last_signal_at: pending.last_signal_at,
+                });
+            }
+            kept
         });
 
         let (rollouts, others): (Vec<_>, Vec<_>) = groups
@@ -441,11 +461,12 @@ impl Tracker {
             }
             incidents.extend(self.emit(key, group, seen));
         }
-        incidents
+        (incidents, closings)
     }
 
     /// Records the signals of `key` seen `now` in its pending entry, and returns the entry as it
-    /// now is. `None` for an empty group.
+    /// now is. `None` for an empty group. An emitted entry keeps its `first_seen`, the incident's,
+    /// so that its closing matches it whatever later signals say.
     fn observe(&mut self, now: Timestamp, key: &IncidentKey, group: &[Signal]) -> Option<Seen> {
         let first = group.iter().map(|s| s.observed_at).min()?;
         let last = group.iter().map(|s| s.observed_at).max()?;
@@ -456,7 +477,9 @@ impl Tracker {
             pods: BTreeSet::new(),
             emitted: false,
         });
-        entry.first_seen = entry.first_seen.min(first);
+        if !entry.emitted {
+            entry.first_seen = entry.first_seen.min(first);
+        }
         entry.last_seen = entry.last_seen.max(last);
         entry.last_signal_at = now;
         entry
@@ -598,6 +621,13 @@ mod tests {
     use crate::record::{ContainerRecord, MAX_TEXT_BYTES, Regarding};
     use serde_json::{Value, json};
 
+    impl Tracker {
+        /// The incidents of `tick`, for the tests that do not look at closings.
+        fn incidents(&mut self, now: Timestamp, signals: Vec<Signal>) -> Vec<Incident> {
+            self.tick(now, signals).0
+        }
+    }
+
     fn t(seconds: i64) -> Timestamp {
         Timestamp::from_second(1_800_000_000 + seconds).expect("a valid timestamp")
     }
@@ -678,7 +708,7 @@ mod tests {
                     })
                     .collect();
                 tracker
-                    .tick(t(*at), collect_signals(&views, &[], t(*at), FRESH))
+                    .incidents(t(*at), collect_signals(&views, &[], t(*at), FRESH))
                     .len()
             })
             .collect()
@@ -702,15 +732,15 @@ mod tests {
         let mut tracker = Tracker::new(SETTLE);
         assert!(
             tracker
-                .tick(t(0), collect_signals(&views, &[], t(0), FRESH))
+                .incidents(t(0), collect_signals(&views, &[], t(0), FRESH))
                 .is_empty()
         );
         assert!(
             tracker
-                .tick(t(30), collect_signals(&views, &[], t(30), FRESH))
+                .incidents(t(30), collect_signals(&views, &[], t(30), FRESH))
                 .is_empty()
         );
-        let incidents = tracker.tick(t(60), collect_signals(&views, &[], t(60), FRESH));
+        let incidents = tracker.incidents(t(60), collect_signals(&views, &[], t(60), FRESH));
         assert_eq!(incidents.len(), 1);
         let incident = &incidents[0];
         assert_eq!(incident.key.detection, Detection::CrashLoop);
@@ -720,7 +750,7 @@ mod tests {
         assert_eq!(incident.first_seen, t(0));
         assert!(
             tracker
-                .tick(t(90), collect_signals(&views, &[], t(90), FRESH))
+                .incidents(t(90), collect_signals(&views, &[], t(90), FRESH))
                 .is_empty()
         );
     }
@@ -763,7 +793,7 @@ mod tests {
                 record,
                 owner: &deploy,
             }];
-            found.extend(tracker.tick(t(at), collect_signals(&views, &[], t(at), FRESH)));
+            found.extend(tracker.incidents(t(at), collect_signals(&views, &[], t(at), FRESH)));
         }
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].pods.iter().collect::<Vec<_>>(), ["api-a", "api-b"]);
@@ -808,7 +838,7 @@ mod tests {
                 job_owner: None,
             }];
             tracker
-                .tick(t(now), collect_signals(&views, &ev, t(now), FRESH))
+                .incidents(t(now), collect_signals(&views, &ev, t(now), FRESH))
                 .len()
         };
         let once = event("e1", "Unhealthy", "Pod", "api-a", t(0));
@@ -848,7 +878,7 @@ mod tests {
         let mut tracker = Tracker::new(SETTLE);
         assert!(
             tracker
-                .tick(t(75), collect_signals(&views, &ev, t(75), FRESH))
+                .incidents(t(75), collect_signals(&views, &ev, t(75), FRESH))
                 .is_empty()
         );
     }
@@ -873,7 +903,7 @@ mod tests {
             job_owner: None,
         }];
         let mut tracker = Tracker::new(SETTLE);
-        let incidents = tracker.tick(t(301), collect_signals(&views, &ev, t(301), FRESH));
+        let incidents = tracker.incidents(t(301), collect_signals(&views, &ev, t(301), FRESH));
         assert_eq!(incidents.len(), 1);
     }
 
@@ -917,7 +947,7 @@ mod tests {
             job_owner: Some(&cron),
         }];
         let mut tracker = Tracker::new(SETTLE);
-        let incidents = tracker.tick(t(1), collect_signals(&[], &ev, t(1), FRESH));
+        let incidents = tracker.incidents(t(1), collect_signals(&[], &ev, t(1), FRESH));
         assert_eq!(incidents.len(), 1);
         assert_eq!(incidents[0].key.owner_kind, "CronJob");
         assert_eq!(incidents[0].key.detection, Detection::JobFailed);
@@ -946,7 +976,7 @@ mod tests {
                 owner: &deploy,
             }];
             let mut tracker = Tracker::new(SignedDuration::ZERO);
-            tracker.tick(t(0), collect_signals(&views, &[], t(0), FRESH))[0]
+            tracker.incidents(t(0), collect_signals(&views, &[], t(0), FRESH))[0]
                 .fingerprint
                 .clone()
         };
@@ -979,7 +1009,7 @@ mod tests {
                 owner: &deploy,
             }];
             let mut tracker = Tracker::new(SignedDuration::ZERO);
-            let incident = &tracker.tick(t(0), collect_signals(&views, &[], t(0), FRESH))[0];
+            let incident = &tracker.incidents(t(0), collect_signals(&views, &[], t(0), FRESH))[0];
             (incident.key.detection, incident.fingerprint.clone())
         };
         let waiting = run(
@@ -998,7 +1028,7 @@ mod tests {
             owner: &deploy,
         }];
         let mut tracker = Tracker::new(SignedDuration::ZERO);
-        let waiting_oom = &tracker.tick(t(0), collect_signals(&views, &[], t(0), FRESH))[0];
+        let waiting_oom = &tracker.incidents(t(0), collect_signals(&views, &[], t(0), FRESH))[0];
         assert_eq!(waiting_oom.key.detection, Detection::OutOfMemory);
         assert_eq!(
             terminated("OOMKilled", None),
@@ -1193,7 +1223,7 @@ mod tests {
         let mut tracker = Tracker::new(SETTLE);
         let mut found = Vec::new();
         for at in [40, 75, 110] {
-            found.extend(tracker.tick(t(at), state_signals(&pods, t(at))));
+            found.extend(tracker.incidents(t(at), state_signals(&pods, t(at))));
         }
         let found_ids: Vec<_> = found.iter().map(|i| i.key.detection.id()).collect();
         assert_eq!(found_ids, ["D009"]);
@@ -1227,7 +1257,7 @@ mod tests {
             record: &timeline[120].1[0],
             owner: &deploy,
         }];
-        let found = tracker.tick(t(600), collect_signals(&views, &[], t(600), FRESH));
+        let found = tracker.incidents(t(600), collect_signals(&views, &[], t(600), FRESH));
         assert_eq!(found.len(), 1);
         let incident = &found[0];
         assert_eq!(incident.key.detection.id(), "D004");
@@ -1252,7 +1282,7 @@ mod tests {
                         owner: &deploy,
                     })
                     .collect();
-                small.tick(t(*at), collect_signals(&views, &[], t(*at), FRESH))
+                small.incidents(t(*at), collect_signals(&views, &[], t(*at), FRESH))
             })
             .collect();
         assert_eq!(small_found.len(), 1);
@@ -1331,7 +1361,7 @@ mod tests {
                 record,
                 job_owner: None,
             }];
-            tracker.tick(t(now), collect_signals(&views, &ev, t(now), FRESH))
+            tracker.incidents(t(now), collect_signals(&views, &ev, t(now), FRESH))
         };
         let ev = [EventView {
             record: &once,
@@ -1402,7 +1432,7 @@ mod tests {
         let mut tracker = Tracker::new(SETTLE);
         let mut found = Vec::new();
         for at in [5, 40, 70] {
-            found.extend(tracker.tick(t(at), state_signals(&pods, t(at))));
+            found.extend(tracker.incidents(t(at), state_signals(&pods, t(at))));
         }
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].key.detection.id(), "D009");
@@ -1525,7 +1555,7 @@ mod tests {
             .collect();
         let mut tracker = Tracker::new(SETTLE);
         let mut check = |events: &[(EventRecord, Option<OwnerRef>)], now: i64| {
-            tracker.tick(t(now), collect_signals(&[], &views(events), t(now), FRESH))
+            tracker.incidents(t(now), collect_signals(&[], &views(events), t(now), FRESH))
         };
         assert!(check(&events, 10).is_empty());
         // Then client-go folds them into one event that it keeps updating; it settles once its
@@ -1644,7 +1674,7 @@ mod tests {
             )];
             let mut tracker = Tracker::new(SignedDuration::ZERO);
             tracker
-                .tick(t(0), collect_signals(&[], &views(&events), t(0), FRESH))
+                .incidents(t(0), collect_signals(&[], &views(&events), t(0), FRESH))
                 .first()
                 .expect("a D011 incident")
                 .fingerprint
@@ -1704,7 +1734,7 @@ mod tests {
                 ),
                 None,
             )];
-            tracker.tick(
+            tracker.incidents(
                 t(last + 1),
                 collect_signals(&[], &views(&events), t(last + 1), FRESH),
             )
@@ -1776,8 +1806,9 @@ mod tests {
                 ),
                 None,
             )];
-            produced
-                .extend(tracker.tick(t(at), collect_signals(&pods, &views(&events), t(at), FRESH)));
+            produced.extend(
+                tracker.incidents(t(at), collect_signals(&pods, &views(&events), t(at), FRESH)),
+            );
         }
         let mut keys: Vec<_> = produced
             .iter()
@@ -1850,7 +1881,8 @@ mod tests {
         // Early on, both reasons of one autoscaler are one incident.
         let early = at(195, 14);
         let mut tracker = Tracker::new(SETTLE);
-        let incidents = tracker.tick(t(200), collect_signals(&[], &views(&early), t(200), FRESH));
+        let incidents =
+            tracker.incidents(t(200), collect_signals(&[], &views(&early), t(200), FRESH));
         let mut owners: Vec<_> = incidents
             .iter()
             .map(|i| (i.key.detection.id(), i.key.owner_name.as_str()))
@@ -1908,7 +1940,7 @@ mod tests {
             )];
             let mut tracker = Tracker::new(SignedDuration::ZERO);
             tracker
-                .tick(t(0), collect_signals(&[], &views(&events), t(0), FRESH))
+                .incidents(t(0), collect_signals(&[], &views(&events), t(0), FRESH))
                 .first()
                 .expect("a D011 incident")
                 .fingerprint
@@ -1979,7 +2011,7 @@ mod tests {
     ) -> Vec<Incident> {
         let mut signals = collect_signals(pods, events, t(at), FRESH);
         signals.extend(rollout_signals(rollouts, t(at)));
-        tracker.tick(t(at), signals)
+        tracker.incidents(t(at), signals)
     }
 
     /// What one check sees: the Pods with their top-level owner, the events with the owner
@@ -2484,7 +2516,8 @@ mod tests {
                 None,
             )];
             let mut tracker = Tracker::new(SETTLE);
-            let incidents = tracker.tick(t(1), collect_signals(&[], &views(&events), t(1), FRESH));
+            let incidents =
+                tracker.incidents(t(1), collect_signals(&[], &views(&events), t(1), FRESH));
             assert_eq!(incidents.len(), 1, "{reason}");
             let incident = &incidents[0];
             assert_eq!(incident.key.detection, Detection::JobFailed, "{reason}");
@@ -2520,7 +2553,7 @@ mod tests {
             )];
             let mut tracker = Tracker::new(SignedDuration::ZERO);
             tracker
-                .tick(t(0), collect_signals(&[], &views(&events), t(0), FRESH))
+                .incidents(t(0), collect_signals(&[], &views(&events), t(0), FRESH))
                 .first()
                 .expect("a D008 incident")
                 .fingerprint
@@ -2606,7 +2639,7 @@ mod tests {
         let mut tracker = Tracker::new(SETTLE);
         let mut check = |events: Vec<EventRecord>, now: i64| {
             let events = with_owner(events);
-            tracker.tick(t(now), collect_signals(&[], &views(&events), t(now), FRESH))
+            tracker.incidents(t(now), collect_signals(&[], &views(&events), t(now), FRESH))
         };
         let first = check(vec![a(0, 1)], 1);
         assert_eq!(first.len(), 1, "{first:?}");
@@ -2641,7 +2674,7 @@ mod tests {
             let events = with_owner(vec![event]);
             let mut tracker = Tracker::new(SETTLE);
             tracker
-                .tick(t(now), collect_signals(&[], &views(&events), t(now), FRESH))
+                .incidents(t(now), collect_signals(&[], &views(&events), t(now), FRESH))
                 .first()
                 .expect("a D011 incident")
                 .fingerprint
@@ -2679,7 +2712,7 @@ mod tests {
             let signals = collect_signals(&[], &views(&events), t(now), FRESH);
             assert_eq!(ids(&signals), ["D011"]);
             assert_eq!(signals[0].key.owner_kind, "CronJob");
-            tracker.tick(t(now), signals)
+            tracker.incidents(t(now), signals)
         };
         assert!(check(job_of_cronjob(0, 1), 1).is_empty());
         assert!(check(job_of_cronjob(30, 4), 31).is_empty());
@@ -2700,7 +2733,7 @@ mod tests {
             report,
         )];
         let mut tracker = Tracker::new(SETTLE);
-        let incidents = tracker.tick(t(1), collect_signals(&[], &views(&events), t(1), FRESH));
+        let incidents = tracker.incidents(t(1), collect_signals(&[], &views(&events), t(1), FRESH));
         assert_eq!(incidents.len(), 1, "{incidents:?}");
         assert_eq!(incidents[0].key.owner_kind, "CronJob");
         // Every other owner of a D011 still waits for the window: a Job of its own and a
@@ -2722,7 +2755,7 @@ mod tests {
             let signals = collect_signals(&[], &views(&events), t(1), FRESH);
             assert_eq!(ids(&signals), ["D011"], "{about:?}");
             let mut tracker = Tracker::new(SETTLE);
-            assert!(tracker.tick(t(1), signals).is_empty(), "{about:?}");
+            assert!(tracker.incidents(t(1), signals).is_empty(), "{about:?}");
         }
     }
 
@@ -2800,7 +2833,7 @@ mod tests {
                 record: &record,
                 owner: &deploy,
             }];
-            let incidents = tracker.tick(t(at), collect_signals(&views, &[], t(at), FRESH));
+            let incidents = tracker.incidents(t(at), collect_signals(&views, &[], t(at), FRESH));
             assert!(at == 60 || incidents.is_empty(), "at {at}: {incidents:?}");
             found.extend(incidents);
         }
@@ -2819,7 +2852,7 @@ mod tests {
                 owner: &deploy,
             }];
             let mut tracker = Tracker::new(SignedDuration::ZERO);
-            let incidents = tracker.tick(t(0), collect_signals(&views, &[], t(0), FRESH));
+            let incidents = tracker.incidents(t(0), collect_signals(&views, &[], t(0), FRESH));
             let incident = incidents.first().expect("a D004 incident");
             assert_eq!(incident.key.detection, Detection::ContainerCreate);
             incident.fingerprint.clone()
@@ -2847,7 +2880,7 @@ mod tests {
                 owner: &deploy,
             }];
             let mut tracker = Tracker::new(SignedDuration::ZERO);
-            let incidents = tracker.tick(t(0), collect_signals(&views, &[], t(0), FRESH));
+            let incidents = tracker.incidents(t(0), collect_signals(&views, &[], t(0), FRESH));
             let incident = incidents.first().expect("a D002 incident");
             (
                 incident.key.detection,
@@ -2886,14 +2919,15 @@ mod tests {
                 owner: &deploy,
             }];
             let mut tracker = Tracker::new(SignedDuration::ZERO);
-            let incidents = tracker.tick(t(0), collect_signals(&views, &[], t(0), FRESH));
+            let incidents = tracker.incidents(t(0), collect_signals(&views, &[], t(0), FRESH));
             let incident = incidents.first().expect("an incident");
             (incident.key.detection.id(), incident.fingerprint.clone())
         };
         let of_event = |event: EventRecord, owner: Option<OwnerRef>| {
             let events = [(event, owner)];
             let mut tracker = Tracker::new(SignedDuration::ZERO);
-            let incidents = tracker.tick(t(0), collect_signals(&[], &views(&events), t(0), FRESH));
+            let incidents =
+                tracker.incidents(t(0), collect_signals(&[], &views(&events), t(0), FRESH));
             let incident = incidents.first().expect("an incident");
             (incident.key.detection.id(), incident.fingerprint.clone())
         };
@@ -2995,5 +3029,339 @@ mod tests {
         assert_eq!((of("e1"), of("e2")), (Some("uid-api-a".into()), None));
         // The UID costs each signal and each incident 24 bytes, on a 64-bit target.
         assert_eq!((size_of::<Signal>(), size_of::<Incident>()), (416, 672));
+    }
+
+    // docs/adr/0029-incident-end-report.md, point 1: the closings `tick` returns beside the
+    // incidents. Names and numbers are invented.
+
+    /// An `Unhealthy` event about the Pod `api-a` whose own series spans the settle window: last
+    /// at `t(last)`, first 70 seconds before.
+    fn probe_series(uid: &str, last: i64) -> EventRecord {
+        let mut record = event(uid, "Unhealthy", "Pod", "api-a", t(last));
+        record.first_seen = Some(t(last - 70));
+        record.count = 30;
+        record
+    }
+
+    /// The Pod `api-a` of `api`, crash-looping or healthy.
+    fn api_pod(crashing: bool) -> (PodRecord, OwnerRef) {
+        let waiting = crashing.then_some("CrashLoopBackOff");
+        (pod("api-a", "Running", waiting), owner("Deployment", "api"))
+    }
+
+    /// The eviction of `cache-a` at `t(at)`.
+    fn evicted(at: i64) -> (PodRecord, OwnerRef) {
+        (
+            record_of(failed_pod("cache-a", "Evicted", LIMIT, 0, at)),
+            owner("Deployment", "cache"),
+        )
+    }
+
+    /// Items, each with the time of the check that returned it.
+    type Timed<T> = Vec<(i64, T)>;
+
+    /// Runs a check every 5 seconds from `from` to `to`, both included, with what `seen` gives at
+    /// each time, and returns the incidents and the closings, each with the time of its check.
+    fn ticks(
+        tracker: &mut Tracker,
+        (from, to): (i64, i64),
+        seen: impl Fn(i64) -> Seen,
+    ) -> (Timed<Incident>, Timed<Closing>) {
+        let (mut incidents, mut closings) = (Vec::new(), Vec::new());
+        for at in (from..=to).step_by(5) {
+            let seen = seen(at);
+            let pods: Vec<_> = seen
+                .pods
+                .iter()
+                .map(|(record, owner)| PodView { record, owner })
+                .collect();
+            let rollouts: Vec<_> = seen.rollouts.iter().collect();
+            let mut signals = collect_signals(&pods, &views(&seen.events), t(at), FRESH);
+            signals.extend(rollout_signals(&rollouts, t(at)));
+            let (new, closed) = tracker.tick(t(at), signals);
+            incidents.extend(new.into_iter().map(|incident| (at, incident)));
+            closings.extend(closed.into_iter().map(|closing| (at, closing)));
+        }
+        (incidents, closings)
+    }
+
+    #[test]
+    fn a_later_event_with_an_earlier_time_does_not_move_the_closing_from_its_incident() {
+        // The probe's series settles at once at 100; from 120 a second event of the same key,
+        // whose writer set its `lastTimestamp` at 5, is a signal too. Both are gone at 155.
+        let seen = |at: i64| Seen {
+            pods: vec![api_pod(false)],
+            events: [
+                (at <= 150).then(|| (probe_series("e1", 100), None)),
+                (120..=150).contains(&at).then(|| {
+                    let early = event("e2", "Unhealthy", "Pod", "api-a", t(5));
+                    (early, None)
+                }),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            ..Default::default()
+        };
+        let mut tracker = Tracker::new(SETTLE);
+        let (incidents, closings) = ticks(&mut tracker, (100, 300), seen);
+        assert_eq!(incidents.len(), 1, "{incidents:?}");
+        let (at, incident) = &incidents[0];
+        assert_eq!(*at, 100);
+        assert_ne!(incident.first_seen, t(5));
+        assert_eq!(
+            closings,
+            [(
+                155,
+                Closing {
+                    key: incident.key.clone(),
+                    first_seen: incident.first_seen,
+                    last_signal_at: t(150),
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn closings_come_at_the_bounds_of_their_basis() {
+        let ids = |closings: &[(i64, Closing)]| -> Vec<(i64, &'static str, Timestamp)> {
+            closings
+                .iter()
+                .map(|(at, c)| (*at, c.key.detection.id(), c.last_signal_at))
+                .collect()
+        };
+
+        // A state: the last check that counted it at 100, then 330 s kept, closed at 335.
+        let mut tracker = Tracker::new(SETTLE);
+        let state = |at: i64| Seen {
+            pods: vec![api_pod(at <= 100)],
+            ..Default::default()
+        };
+        let (incidents, closings) = ticks(&mut tracker, (0, 600), state);
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(ids(&closings), [(435, "D001", t(100))]);
+
+        // An event: last occurrence at 100, fresh for 600 s, closed at the next tick, 605.
+        let mut tracker = Tracker::new(SETTLE);
+        let probe = |_: i64| Seen {
+            pods: vec![api_pod(false)],
+            events: vec![(probe_series("e1", 100), None)],
+            ..Default::default()
+        };
+        let (incidents, closings) = ticks(&mut tracker, (100, 900), probe);
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(ids(&closings), [(705, "D006", t(700))]);
+
+        // An eviction at 0: a signal while it is recent, 600 s, then 330 s kept: 935.
+        let mut tracker = Tracker::new(SETTLE);
+        let eviction = |_: i64| Seen {
+            pods: vec![evicted(0)],
+            ..Default::default()
+        };
+        let (incidents, closings) = ticks(&mut tracker, (0, 1200), eviction);
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(ids(&closings), [(935, "D009", t(600))]);
+
+        // A failed Job is a terminal fact: an incident, and no closing when its event goes stale.
+        let mut tracker = Tracker::new(SETTLE);
+        let job = |_: i64| Seen {
+            events: vec![(
+                event("ej", "BackoffLimitExceeded", "Job", "report-1", t(0)),
+                None,
+            )],
+            ..Default::default()
+        };
+        let (incidents, closings) = ticks(&mut tracker, (0, 1200), job);
+        assert_eq!(incidents.len(), 1);
+        assert!(closings.is_empty(), "{closings:?}");
+    }
+
+    #[test]
+    fn a_handled_d014_closes_and_its_closing_matches_no_incident() {
+        let deploy = owner("Deployment", "checkout");
+        let record = stalled("shop", "checkout", Some(7));
+        // The crash loop clears at 200; the stall it handled lasts until 1200.
+        let seen = |at: i64| Seen {
+            pods: vec![checkout_pod(at < 200, &deploy)],
+            rollouts: if at <= 1200 {
+                vec![record.clone()]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        };
+        let mut tracker = Tracker::new(SETTLE);
+        let (incidents, closings) = ticks(&mut tracker, (0, 1700), seen);
+        let ids: Vec<_> = incidents
+            .iter()
+            .map(|(at, i)| (*at, i.key.detection.id()))
+            .collect();
+        assert_eq!(ids, [(60, "D001")]);
+        let matches = |closing: &Closing| {
+            incidents
+                .iter()
+                .any(|(_, i)| i.key == closing.key && i.first_seen == closing.first_seen)
+        };
+        let found: Vec<_> = closings
+            .iter()
+            .map(|(at, c)| (*at, c.key.detection.id(), matches(c)))
+            .collect();
+        assert_eq!(found, [(530, "D001", true), (1535, "D014", false)]);
+    }
+
+    /// The `closed` line of an `event` basis, with its two times left out: the same for each
+    /// cause of the closing (docs/adr/0029-incident-end-report.md, point 4).
+    const EVENT_CLOSED_LINE: &str = "kausa: stopped seeing a fresh Warning event for probe \
+        failures (D006) in shop, Deployment web at {at} UTC (last seen {last}; 2 Pods held).";
+
+    #[test]
+    fn an_event_closing_has_one_line_for_its_three_causes() {
+        use crate::end::{Closed, How, Recorded};
+        // The probe's series about `api-a` of `api`, last at 100, and a second Pod of `api` that
+        // stays. From 300 the Event is gone, or `api-a` is and `api-c` replaces it, or neither and
+        // the Event grows old.
+        let stays = || (pod("api-b", "Running", None), owner("Deployment", "api"));
+        /// A cause: its name and what each check sees.
+        type Cause = (&'static str, fn(i64) -> Seen);
+        let causes: [Cause; 3] = [
+            ("aged", |_| Seen {
+                pods: vec![api_pod(false)],
+                events: vec![(probe_series("e1", 100), None)],
+                ..Default::default()
+            }),
+            ("event deleted", |at| Seen {
+                pods: vec![api_pod(false)],
+                events: (at < 300)
+                    .then(|| (probe_series("e1", 100), None))
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            }),
+            ("pod deleted", |at| Seen {
+                pods: vec![if at < 300 {
+                    api_pod(false)
+                } else {
+                    (pod("api-c", "Running", None), owner("Deployment", "api"))
+                }],
+                events: vec![(probe_series("e1", 100), None)],
+                ..Default::default()
+            }),
+        ];
+        let clock = |time: Timestamp| time.strftime("%H:%M:%S").to_string();
+        let mut found = Vec::new();
+        for (cause, seen) in causes {
+            let seen = |at: i64| {
+                let mut seen = seen(at);
+                seen.pods.push(stays());
+                seen
+            };
+            let mut tracker = Tracker::new(SETTLE);
+            let (incidents, closings) = ticks(&mut tracker, (100, 900), seen);
+            assert_eq!(incidents.len(), 1, "{cause}");
+            let [(at, closing)] = closings.as_slice() else {
+                panic!("{cause}: {closings:?}");
+            };
+            assert_eq!(closing.key.detection, Detection::ProbeFailure, "{cause}");
+            found.push((cause, *at, closing.last_signal_at));
+            let entry =
+                crate::remediation::example_entry(Detection::ProbeFailure, "5d0c2b7e9a1f4c38");
+            let held = seen(*at)
+                .pods
+                .iter()
+                .filter(|(_, o)| o.name == "api")
+                .count();
+            let times = (closing.last_signal_at, t(*at));
+            let c = Closed::new(
+                &entry,
+                How::StoppedObserving,
+                times,
+                held,
+                Recorded::NotRead,
+            )
+            .expect("an event closes");
+            let line = crate::notification::closed_text(&c)
+                .replace(&clock(t(*at)), "{at}")
+                .replace(&clock(closing.last_signal_at), "{last}");
+            assert_eq!(line, EVENT_CLOSED_LINE, "{cause}");
+        }
+        // Grown old, the series is seen for 600 s; deleted, or its Pod deleted, it closes at the
+        // next tick, seconds after `last_seen`.
+        assert_eq!(
+            found,
+            [
+                ("aged", 705, t(700)),
+                ("event deleted", 300, t(295)),
+                ("pod deleted", 300, t(295)),
+            ]
+        );
+    }
+
+    /// What a run of the checks below writes, from the incidents alone: each incident with the
+    /// time of its check, every field (`Debug`), and its statement. The log line, the `Detected`
+    /// Event and the messages are built from these and from records the tracker does not touch.
+    fn rendered_timeline() -> String {
+        let deploy = owner("Deployment", "checkout");
+        let record = stalled("shop", "checkout", Some(7));
+        let seen = |at: i64| Seen {
+            pods: [
+                Some(checkout_pod(at < 200, &deploy)),
+                Some(api_pod((300..500).contains(&at))),
+                (at >= 500).then(|| evicted(500)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            events: [
+                (100..=150)
+                    .contains(&at)
+                    .then(|| (probe_series("e1", 100), None)),
+                (at >= 1000).then(|| (probe_series("e3", at), None)),
+                (120..=150).contains(&at).then(|| {
+                    let early = event("e2", "Unhealthy", "Pod", "api-a", t(5));
+                    (early, None)
+                }),
+                (at >= 50).then(|| {
+                    let failed = event("ej", "BackoffLimitExceeded", "Job", "report-1", t(50));
+                    (failed, None)
+                }),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            rollouts: if at <= 1200 || at >= 1600 {
+                vec![record.clone()]
+            } else {
+                vec![]
+            },
+        };
+        let mut tracker = Tracker::new(SETTLE);
+        let mut out = String::new();
+        for at in (0..=2000).step_by(5) {
+            let seen = seen(at);
+            let pods: Vec<_> = seen
+                .pods
+                .iter()
+                .map(|(record, owner)| PodView { record, owner })
+                .collect();
+            let rollouts: Vec<_> = seen.rollouts.iter().collect();
+            let mut signals = collect_signals(&pods, &views(&seen.events), t(at), FRESH);
+            signals.extend(rollout_signals(&rollouts, t(at)));
+            for incident in tracker.incidents(t(at), signals) {
+                let statement = crate::fact::statement(&incident, 1).text;
+                out.push_str(&format!("{at}\n{incident:?}\n{statement}\n"));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn with_no_closing_consumer_the_incidents_are_those_of_dcd209a() {
+        // The golden file is `rendered_timeline` as `dcd209a` ran it, before `tick` returned
+        // closings and before an emitted entry kept its `first_seen`: the timeline lowers that of
+        // an emitted entry (`e2`), handles a `D014`, and closes and reopens incidents.
+        assert_eq!(
+            rendered_timeline(),
+            include_str!("../tests/golden/incidents-without-closings.txt")
+        );
     }
 }

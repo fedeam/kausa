@@ -174,6 +174,198 @@ pub fn remediation_telegram_body(r: &crate::remediation::Proposal, chat: &ChatId
     telegram_json(join(remediation_text(r), |c| matches!(c, '@' | '/')), chat)
 }
 
+/// The fields every `closed` and `outcome` body starts with
+/// (docs/adr/0029-incident-end-report.md, point 4): those of `detected` but its facts, from
+/// kausa's own memory of the Incident. The messages, [`Closed`](crate::end::Closed) and
+/// [`Ended`](crate::end::Ended), are built only from kausa's own entry; they live in
+/// `src/end.rs`, and the functions of both are left out with `cfg(fuzzing)`, as those of
+/// `remediation` are.
+#[cfg(not(fuzzing))]
+fn end_body(kind: &str, a: &crate::end::About, kausa_version: &str) -> Value {
+    json!({
+        "schema": SCHEMA,
+        "type": kind,
+        "kausa_version": kausa_version,
+        "detection": {"id": a.detection().id(), "name": a.detection().name()},
+        "object": {
+            "apiVersion": a.api_version(),
+            "kind": a.kind(),
+            "namespace": a.namespace(),
+            "name": a.name(),
+        },
+        "fingerprint": a.fingerprint(),
+        "first_seen": crate::incident_resource::time(a.first_seen()),
+    })
+}
+
+/// The `json` body of a `closed` message: these fields and nothing else. `pods_now` is absent for
+/// `D012` and `D013`, and `remediation` holds the action, the result and the time only with
+/// `recorded` `yes`.
+#[cfg(not(fuzzing))]
+pub fn closed_json_body(c: &crate::end::Closed, kausa_version: &str) -> Value {
+    use crate::end::{RESULT_OF_RECORD, Recorded};
+    use crate::incident_resource::time;
+    let mut body = end_body("closed", c.about(), kausa_version);
+    body["closed"] = json!({
+        "how": c.how().as_str(),
+        "basis": c.basis().as_str(),
+        "last_seen": time(c.last_seen()),
+        "at": time(c.at()),
+    });
+    if let Some(pods) = c.pods_now() {
+        body["closed"]["pods_now"] = json!(pods);
+    }
+    body["remediation"] = match c.recorded() {
+        Recorded::Yes(action, at) => json!({
+            "recorded": "yes",
+            "action": action.as_str(),
+            "result": RESULT_OF_RECORD,
+            "time": time(at),
+        }),
+        other => json!({"recorded": other.as_str()}),
+    };
+    body
+}
+
+/// The `json` body of an `outcome` message: these fields and nothing else.
+#[cfg(not(fuzzing))]
+pub fn outcome_json_body(o: &crate::end::Ended, kausa_version: &str) -> Value {
+    use crate::incident_resource::time;
+    let mut body = end_body("outcome", o.about(), kausa_version);
+    body["outcome"] = json!({
+        "action": o.acting().action().as_str(),
+        "result_of_record": crate::end::RESULT_OF_RECORD,
+        "time": time(o.proposed_at()),
+        "condition": o.acting().condition(),
+        "window_seconds": o.window_seconds(),
+        "result": o.verdict().as_str(),
+        "ended_at": time(o.ended_at()),
+    });
+    body
+}
+
+/// `time` as `HH:MM:SS`, in UTC: the times of the end lines, all of one day or close to it.
+#[cfg(not(fuzzing))]
+fn clock(time: k8s_openapi::jiff::Timestamp) -> String {
+    time.strftime("%H:%M:%S").to_string()
+}
+
+/// The one line of a `closed` message's text formats, one fixed line per combination of `how`,
+/// `basis`, the Pod count and `recorded`: it says what kausa stopped seeing, when and how, and
+/// never why, nor that anything is over. An `event` basis has the same line whether the Event
+/// grew old, was deleted or the Pod it is about was. With the report off it says nothing of
+/// kurita. Its values are fixed words, times and the names of kausa's own Incident, so it needs
+/// no cut; the kind and the name go through [`one_line`].
+#[cfg(not(fuzzing))]
+pub fn closed_text(c: &crate::end::Closed) -> String {
+    use crate::end::{Basis, How, Recorded};
+    let a = c.about();
+    let (detection, id) = (a.detection().name(), a.detection().id());
+    let subject = match c.basis() {
+        Basis::State => format!("{detection} ({id})"),
+        Basis::RecentState => format!("a recent {detection} ({id})"),
+        Basis::Event => format!("a fresh Warning event for {detection} ({id})"),
+    };
+    let how = match c.how() {
+        How::StoppedObserving => "",
+        How::SourceLost => ", having lost the permission to see it",
+    };
+    let held = match c.pods_now() {
+        None => String::new(),
+        Some(1) => "; 1 Pod held".to_owned(),
+        Some(pods) => format!("; {pods} Pods held"),
+    };
+    let record = match c.recorded() {
+        Recorded::Yes(action, at) => {
+            format!(" kurita proposed {} at {}.", action.as_str(), clock(at))
+        }
+        Recorded::No => " kausa holds no record of kurita's for it.".to_owned(),
+        Recorded::NotRead => String::new(),
+        Recorded::SourceMissing => " kausa cannot read kurita's records.".to_owned(),
+    };
+    format!(
+        "kausa: stopped seeing {subject} in {}, {} {} at {} UTC{how} (last seen {}{held}).{record}",
+        a.namespace(),
+        one_line(a.kind()),
+        one_line(a.name()),
+        clock(c.at()),
+        clock(c.last_seen()),
+    )
+}
+
+/// The one line of an `outcome` message's text formats, one fixed line per action and result:
+/// whether kausa saw the typed change on every non-terminal Pod it holds of the owner, and never
+/// that anyone made it or what it caused.
+#[cfg(not(fuzzing))]
+pub fn outcome_text(o: &crate::end::Ended) -> String {
+    use crate::outcome::{Acting, Verdict};
+    let a = o.about();
+    let change = match o.acting() {
+        Acting::RolloutUndo => "the ReplicaSet revision of every non-terminal Pod changed",
+        Acting::RaiseMemoryLimit => {
+            "the memory limit of the reported container changed in every non-terminal Pod"
+        }
+        Acting::SetImagePullPolicy => {
+            "the image pull policy of the reported container was not Never in every non-terminal \
+             Pod"
+        }
+    };
+    let minutes = o.window_seconds() / 60;
+    let end = clock(o.ended_at());
+    let result = match o.verdict() {
+        Verdict::Observed => format!("at {end} kausa observed that {change}"),
+        Verdict::NotObserved => format!(
+            "in the {minutes}-minute window, which ended at {end}, kausa did not observe that \
+             {change}"
+        ),
+        Verdict::NoPods => format!(
+            "at the end of the {minutes}-minute window, at {end}, kausa held no non-terminal Pod \
+             of it"
+        ),
+        Verdict::NotCheckable => format!("at {end} kausa could not check whether {change}"),
+        Verdict::SourceLost => format!(
+            "in the {minutes}-minute window, which ended at {end}, kausa lost the permission to \
+             see its Pods"
+        ),
+    };
+    format!(
+        "kausa: kurita proposed {} at {} UTC for {} ({}) in {}, {} {}; {result}.",
+        o.acting().action().as_str(),
+        clock(o.proposed_at()),
+        a.detection().name(),
+        a.detection().id(),
+        a.namespace(),
+        one_line(a.kind()),
+        one_line(a.name()),
+    )
+}
+
+/// The `slack` body of a `closed` message: its line with a `JOINER` after every `@`, then
+/// escaped, as every `slack` body.
+#[cfg(not(fuzzing))]
+pub fn closed_slack_body(c: &crate::end::Closed) -> Value {
+    slack_json(join(closed_text(c), |c| c == '@'))
+}
+
+/// The `telegram` body of a `closed` message: its line with a `JOINER` after every `@` and every
+/// `/`, as every `telegram` body.
+#[cfg(not(fuzzing))]
+pub fn closed_telegram_body(c: &crate::end::Closed, chat: &ChatId) -> Value {
+    telegram_json(join(closed_text(c), |c| matches!(c, '@' | '/')), chat)
+}
+
+/// The `slack` body of an `outcome` message, as [`closed_slack_body`].
+#[cfg(not(fuzzing))]
+pub fn outcome_slack_body(o: &crate::end::Ended) -> Value {
+    slack_json(join(outcome_text(o), |c| c == '@'))
+}
+
+/// The `telegram` body of an `outcome` message, as [`closed_telegram_body`].
+#[cfg(not(fuzzing))]
+pub fn outcome_telegram_body(o: &crate::end::Ended, chat: &ChatId) -> Value {
+    telegram_json(join(outcome_text(o), |c| matches!(c, '@' | '/')), chat)
+}
+
 /// The `json` body: these fields and nothing else. `explanation` is only in `explained`.
 pub fn json_body(n: &Notice, kausa_version: &str) -> Value {
     let mut body = json!({
@@ -1474,6 +1666,327 @@ mod tests {
         let chat = ChatId::Id(-1001234567890);
         assert_eq!(
             remediation_telegram_body(&remediation(), &chat),
+            json!({
+                "chat_id": -1001234567890_i64,
+                "text": line,
+                "link_preview_options": {"is_disabled": true},
+            })
+        );
+    }
+
+    const GOLDEN_CLOSED_JSON: &str = include_str!("../tests/golden/notification-closed.json");
+    const GOLDEN_OUTCOME_JSON: &str = include_str!("../tests/golden/notification-outcome.json");
+    /// Every line of the end messages: each `closed` combination of `how`, basis, Pod count and
+    /// `recorded`, then each `outcome` action and result.
+    const GOLDEN_END_LINES: &str = include_str!("../tests/golden/notification-end-lines.txt");
+
+    fn at(text: &str) -> k8s_openapi::jiff::Timestamp {
+        text.parse().expect("a timestamp")
+    }
+
+    /// The entry of the examples of 0029's point 4, first seen at 09:30:05.
+    fn end_entry(detection: Detection) -> crate::incident_resource::table::Entry {
+        remediation::example_entry_at(detection, "5d0c2b7e9a1f4c38", "2026-11-24T09:30:05Z")
+    }
+
+    /// The `closed` example of 0029's point 4, with `how`, the Pods and the record given.
+    fn closed(
+        detection: Detection,
+        how: crate::end::How,
+        pods: usize,
+        recorded: crate::end::Recorded,
+    ) -> crate::end::Closed {
+        let times = (at("2026-11-24T09:58:42Z"), at("2026-11-24T10:04:12Z"));
+        crate::end::Closed::new(&end_entry(detection), how, times, pods, recorded)
+            .expect("a detection that closes")
+    }
+
+    /// kurita's record of the examples: `action`, proposed at 09:41:20.
+    fn accepted(action: Action) -> crate::incident_resource::table::Accepted {
+        crate::incident_resource::table::Accepted {
+            action,
+            proposed_at: at("2026-11-24T09:41:20Z").as_second(),
+        }
+    }
+
+    /// The `outcome` example of 0029's point 4, with the action and the result given.
+    fn ended(
+        detection: Detection,
+        action: Action,
+        verdict: crate::outcome::Verdict,
+    ) -> crate::end::Ended {
+        let window = std::time::Duration::from_secs(3600);
+        let end = at("2026-11-24T09:55:40Z");
+        crate::end::Ended::new(
+            &end_entry(detection),
+            accepted(action),
+            window,
+            verdict,
+            end,
+        )
+        .expect("an action with an outcome")
+    }
+
+    fn closed_example() -> crate::end::Closed {
+        let yes = crate::end::Recorded::Yes(Action::RaiseMemoryLimit, at("2026-11-24T09:41:20Z"));
+        closed(
+            Detection::OutOfMemory,
+            crate::end::How::StoppedObserving,
+            3,
+            yes,
+        )
+    }
+
+    fn outcome_example() -> crate::end::Ended {
+        let observed = crate::outcome::Verdict::Observed;
+        ended(Detection::OutOfMemory, Action::RaiseMemoryLimit, observed)
+    }
+
+    /// `text` with its runs of white space made one space: a Markdown paragraph's wrapped line.
+    fn unwrapped(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn the_end_json_bodies_are_the_adr_examples() {
+        let adr = include_str!("../docs/adr/0029-incident-end-report.md");
+        for (golden, body) in [
+            (
+                GOLDEN_CLOSED_JSON,
+                closed_json_body(&closed_example(), "0.9.0"),
+            ),
+            (
+                GOLDEN_OUTCOME_JSON,
+                outcome_json_body(&outcome_example(), "0.9.0"),
+            ),
+        ] {
+            let parsed: Value = serde_json::from_str(golden).expect("the golden JSON parses");
+            assert_eq!(body, parsed);
+            // The golden file is the ADR's block, byte for byte.
+            let block = format!("```json\n{}\n```", golden.trim_end());
+            assert!(adr.contains(&block), "the ADR lacks:\n{block}");
+        }
+    }
+
+    #[test]
+    fn the_end_json_bodies_have_these_fields_and_no_other() {
+        use crate::end::{How, Recorded};
+        let keys = |v: &Value| -> Vec<String> {
+            let mut keys: Vec<String> = v.as_object().expect("an object").keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        let common = [
+            "detection",
+            "fingerprint",
+            "first_seen",
+            "kausa_version",
+            "object",
+            "schema",
+            "type",
+        ];
+        let with = |last: &str| {
+            let mut all: Vec<String> = common.iter().map(|k| (*k).to_owned()).collect();
+            all.push(last.to_owned());
+            all.sort();
+            all
+        };
+        let body = closed_json_body(&closed_example(), "0.9.0");
+        let mut all = with("closed");
+        all.push("remediation".to_owned());
+        all.sort();
+        assert_eq!(keys(&body), all);
+        assert_eq!(
+            keys(&body["closed"]),
+            ["at", "basis", "how", "last_seen", "pods_now"]
+        );
+        assert_eq!(
+            keys(&body["remediation"]),
+            ["action", "recorded", "result", "time"]
+        );
+        // Without a record, `remediation` says only which: a `no` has no action and no time.
+        for recorded in [Recorded::No, Recorded::NotRead, Recorded::SourceMissing] {
+            let c = closed(Detection::OutOfMemory, How::SourceLost, 0, recorded);
+            let body = closed_json_body(&c, "0.9.0");
+            assert_eq!(body["remediation"], json!({"recorded": recorded.as_str()}));
+            assert_eq!(body["closed"]["how"], "source-lost");
+            assert_eq!(body["closed"]["pods_now"], 0);
+        }
+        // D012 and D013 have no count of Pods; the count stops at 1,000,000.
+        for detection in [Detection::ClaimProvisioning, Detection::AutoscalerMetrics] {
+            let c = closed(detection, How::StoppedObserving, 5, Recorded::NotRead);
+            let body = closed_json_body(&c, "0.9.0");
+            assert_eq!(keys(&body["closed"]), ["at", "basis", "how", "last_seen"]);
+            assert_eq!(body["closed"]["basis"], "event");
+        }
+        let many = closed(
+            Detection::CrashLoop,
+            How::StoppedObserving,
+            usize::MAX,
+            Recorded::No,
+        );
+        assert_eq!(
+            closed_json_body(&many, "0.9.0")["closed"]["pods_now"],
+            1_000_000
+        );
+
+        let body = outcome_json_body(&outcome_example(), "0.9.0");
+        assert_eq!(keys(&body), with("outcome"));
+        assert_eq!(
+            keys(&body["outcome"]),
+            [
+                "action",
+                "condition",
+                "ended_at",
+                "result",
+                "result_of_record",
+                "time",
+                "window_seconds"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_detection_that_never_closes_and_a_pair_with_no_outcome_have_no_message() {
+        use crate::end::{Closed, Ended, How, Recorded};
+        use crate::outcome::Verdict;
+        let times = (at("2026-11-24T09:58:42Z"), at("2026-11-24T10:04:12Z"));
+        let entry = end_entry(Detection::JobFailed);
+        assert_eq!(
+            Closed::new(&entry, How::StoppedObserving, times, 1, Recorded::No),
+            None
+        );
+        let window = std::time::Duration::from_secs(3600);
+        let end = at("2026-11-24T09:55:40Z");
+        let entry = end_entry(Detection::ProbeFailure);
+        let a = accepted(Action::RaiseMemoryLimit);
+        assert_eq!(Ended::new(&entry, a, window, Verdict::Observed, end), None);
+        let entry = end_entry(Detection::CrashLoop);
+        let a = accepted(Action::Inspect);
+        assert_eq!(Ended::new(&entry, a, window, Verdict::Observed, end), None);
+    }
+
+    /// Every line of the end messages, in the order of `GOLDEN_END_LINES`.
+    fn end_lines() -> String {
+        use crate::end::{How, Recorded};
+        use crate::outcome::Verdict;
+        let mut lines = Vec::new();
+        for how in How::ALL {
+            for detection in [
+                Detection::OutOfMemory,
+                Detection::PodEvicted,
+                Detection::ProbeFailure,
+                Detection::ClaimProvisioning,
+            ] {
+                let action = match detection {
+                    Detection::OutOfMemory => Action::RaiseMemoryLimit,
+                    _ => Action::Inspect,
+                };
+                for recorded in [
+                    Recorded::Yes(action, at("2026-11-24T09:41:20Z")),
+                    Recorded::No,
+                    Recorded::NotRead,
+                    Recorded::SourceMissing,
+                ] {
+                    lines.push(closed_text(&closed(detection, how, 3, recorded)));
+                }
+            }
+        }
+        lines.push(closed_text(&closed(
+            Detection::CrashLoop,
+            How::StoppedObserving,
+            1,
+            Recorded::NotRead,
+        )));
+        for (detection, action) in [
+            (Detection::CrashLoop, Action::RolloutUndo),
+            (Detection::OutOfMemory, Action::RaiseMemoryLimit),
+            (Detection::ImagePull, Action::SetImagePullPolicy),
+        ] {
+            for verdict in Verdict::ALL {
+                lines.push(outcome_text(&ended(detection, action, verdict)));
+            }
+        }
+        lines.join("\n") + "\n"
+    }
+
+    #[test]
+    fn the_end_lines_are_the_golden_file() {
+        let lines = end_lines();
+        if lines != GOLDEN_END_LINES {
+            eprintln!("--- end lines ---\n{lines}--- end ---");
+        }
+        assert_eq!(lines, GOLDEN_END_LINES);
+        // The ADR's example is the first line.
+        let adr = unwrapped(include_str!("../docs/adr/0029-incident-end-report.md"));
+        let first = closed_text(&closed_example());
+        assert_eq!(lines.lines().next(), Some(first.as_str()));
+        assert!(adr.contains(&first), "the ADR lacks:\n{first}");
+        // No line breaks, and nothing either receiver could turn into a mention, a command or a
+        // link.
+        for line in lines.lines() {
+            assert!(!line.contains(['@', '/', '&', '<', '>']), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_reference_page_holds_the_end_bodies_and_lines() {
+        let page = include_str!("../docs/reference/data-sent-in-notifications.md");
+        for golden in [GOLDEN_CLOSED_JSON, GOLDEN_OUTCOME_JSON] {
+            let block = format!("```json\n{}\n```", golden.trim_end());
+            assert!(page.contains(&block), "the page lacks:\n{block}");
+        }
+        // The closed example, a closing of the `event` basis with no count of Pods, and the
+        // outcome example.
+        let event = GOLDEN_END_LINES
+            .lines()
+            .find(|l| l.contains("(D012)") && l.contains("kurita proposed"))
+            .expect("a D012 line with a record");
+        for text in [
+            closed_text(&closed_example()),
+            event.to_owned(),
+            outcome_text(&outcome_example()),
+        ] {
+            let block = format!("```text\n{text}\n```");
+            assert!(page.contains(&block), "the page lacks:\n{block}");
+        }
+    }
+
+    #[test]
+    fn the_end_bodies_of_slack_and_telegram_carry_the_line() {
+        let chat = ChatId::Id(-1001234567890);
+        let line = closed_text(&closed_example());
+        assert_eq!(
+            closed_slack_body(&closed_example()),
+            json!({
+                "text": line,
+                "mrkdwn": false,
+                "unfurl_links": false,
+                "unfurl_media": false,
+                "parse": "none",
+            })
+        );
+        assert_eq!(
+            closed_telegram_body(&closed_example(), &chat),
+            json!({
+                "chat_id": -1001234567890_i64,
+                "text": line,
+                "link_preview_options": {"is_disabled": true},
+            })
+        );
+        let line = outcome_text(&outcome_example());
+        assert_eq!(
+            outcome_slack_body(&outcome_example()),
+            json!({
+                "text": line,
+                "mrkdwn": false,
+                "unfurl_links": false,
+                "unfurl_media": false,
+                "parse": "none",
+            })
+        );
+        assert_eq!(
+            outcome_telegram_body(&outcome_example(), &chat),
             json!({
                 "chat_id": -1001234567890_i64,
                 "text": line,

@@ -421,6 +421,38 @@ rollout does not progress (D014). Sample: reason ProgressDeadlineExceeded. Revis
 - Changing what a statement may hold needs an ADR (invariant 12 of
   [ARCHITECTURE.md](../../ARCHITECTURE.md)).
 
+## When an incident closes
+
+With `--report-end` (the chart's `incidents.reportEnd`, off by default), kausa says when it stopped
+seeing the failure of an Incident it created, in a `closed` log line and message ([0029. Report when
+kausa stopped seeing an incident's failure, and whether the change of a proposed action was
+observed, never that the incident was resolved, off by default](../adr/0029-incident-end-report.md),
+point 1). Status as of 2026-12-07: proposed, not accepted, not released, and not measured. An
+incident closes at the tick (every 5 seconds) where the tracker drops it:
+
+| `basis` | Detection | Closes when | The closing tick comes |
+|---|---|---|---|
+| `state` | `D001` to `D005` | No tick counted the state for more than 330 s | More than 330 s and at most 335 s after the last tick that counted it |
+| `state` | `D014` | The Deployment no longer matches the rule (progress, a new rollout, a pause, the deadline removed, the Deployment deleted), then 330 s | More than 330 s and at most 335 s after the last signal |
+| `recent-state` | `D009` | No Pod of the owner held that failed by eviction in the last 10 minutes, then 330 s | More than 330 s and at most 335 s after the last signal; at most 935 s after the last eviction, sooner when the evicted Pods are deleted |
+| `event` | `D006`, `D007`, `D010` to `D013` | The first tick with no fresh matching Event: its last occurrence more than 10 minutes old, the Event gone, or the Pod it is about gone | At most 605 s after the Event's last occurrence; within 5 s when the Event or the Pod is gone |
+| none | `D008` | Never: a failed Job is a terminal fact | n/a |
+
+The bounds assume ticks 5 seconds apart; a late tick moves the closing as late. A closing is
+`source-lost` when the watch of the signal (Pods for `D001` to `D005` and `D009`, Deployments for
+`D014`, Events for the `event` basis, and Pods as well for `D006`, `D007` and `D010`) dropped its
+records on a `403` after the last signal, and `stopped-observing` otherwise. A closing that matches
+no Incident of the term (held back by `--dedup-hours`, refused, a create that failed, a `D014` that
+yields to another incident, an entry dropped after 6 hours) sends nothing and is counted
+`no-incident`.
+
+- **A closing is not a recovery.** It says only that kausa stopped counting the signal; the
+  failure may go on where kausa does not look.
+- **For `D011` to `D013`, a `closed` can come while the failure goes on:** Kubernetes was seen on
+  kind to stop updating their Events while the failure was still there (their sections above; the
+  cause is a hypothesis), so the last occurrence ages past 10 minutes. When the Event comes back
+  within `--dedup-hours`, it is a repeated incident: no new Incident and no message.
+
 ## What kausa watches, and what it does not
 
 No report means only that no rule matched what kausa watches: kausa never says that something is
@@ -439,7 +471,9 @@ time](../adr/0026-facts-before-the-model.md), point 3).
 - **Counted when dropped:** a fact the full fact queue drops (`kausa_facts_dropped_total`), an
   explanation the full queue drops (`kausa_explanations_dropped_total`), a notification dropped
   or over the cap (`kausa_notifications_total{outcome="dropped"}` and `{outcome="capped"}`; for
-  a `remediation` message, `kausa_remediation_notifications_total`), and
+  a `remediation` message, `kausa_remediation_notifications_total`; for a `closed` or `outcome`
+  message, `kausa_end_notifications_total`), the closings and outcome checks a term ended before
+  they happened (`kausa_incident_ends_lost_total`), and
   an Event write that failed (`kausa_event_write_errors_total`). Metrics are in [Command line and
   log format](command-line.md).
 

@@ -1,0 +1,48 @@
+kausa: stopped seeing out of memory (D003) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held). kurita proposed raise-memory-limit at 09:41:20.
+kausa: stopped seeing out of memory (D003) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held). kausa holds no record of kurita's for it.
+kausa: stopped seeing out of memory (D003) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held).
+kausa: stopped seeing out of memory (D003) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held). kausa cannot read kurita's records.
+kausa: stopped seeing a recent pod evicted (D009) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held). kurita proposed inspect at 09:41:20.
+kausa: stopped seeing a recent pod evicted (D009) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held). kausa holds no record of kurita's for it.
+kausa: stopped seeing a recent pod evicted (D009) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held).
+kausa: stopped seeing a recent pod evicted (D009) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held). kausa cannot read kurita's records.
+kausa: stopped seeing a fresh Warning event for probe failures (D006) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held). kurita proposed inspect at 09:41:20.
+kausa: stopped seeing a fresh Warning event for probe failures (D006) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held). kausa holds no record of kurita's for it.
+kausa: stopped seeing a fresh Warning event for probe failures (D006) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held).
+kausa: stopped seeing a fresh Warning event for probe failures (D006) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 3 Pods held). kausa cannot read kurita's records.
+kausa: stopped seeing a fresh Warning event for volume claim cannot be provisioned (D012) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42). kurita proposed inspect at 09:41:20.
+kausa: stopped seeing a fresh Warning event for volume claim cannot be provisioned (D012) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42). kausa holds no record of kurita's for it.
+kausa: stopped seeing a fresh Warning event for volume claim cannot be provisioned (D012) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42).
+kausa: stopped seeing a fresh Warning event for volume claim cannot be provisioned (D012) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42). kausa cannot read kurita's records.
+kausa: stopped seeing out of memory (D003) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42; 3 Pods held). kurita proposed raise-memory-limit at 09:41:20.
+kausa: stopped seeing out of memory (D003) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42; 3 Pods held). kausa holds no record of kurita's for it.
+kausa: stopped seeing out of memory (D003) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42; 3 Pods held).
+kausa: stopped seeing out of memory (D003) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42; 3 Pods held). kausa cannot read kurita's records.
+kausa: stopped seeing a recent pod evicted (D009) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42; 3 Pods held). kurita proposed inspect at 09:41:20.
+kausa: stopped seeing a recent pod evicted (D009) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42; 3 Pods held). kausa holds no record of kurita's for it.
+kausa: stopped seeing a recent pod evicted (D009) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42; 3 Pods held).
+kausa: stopped seeing a recent pod evicted (D009) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42; 3 Pods held). kausa cannot read kurita's records.
+kausa: stopped seeing a fresh Warning event for probe failures (D006) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42; 3 Pods held). kurita proposed inspect at 09:41:20.
+kausa: stopped seeing a fresh Warning event for probe failures (D006) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42; 3 Pods held). kausa holds no record of kurita's for it.
+kausa: stopped seeing a fresh Warning event for probe failures (D006) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42; 3 Pods held).
+kausa: stopped seeing a fresh Warning event for probe failures (D006) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42; 3 Pods held). kausa cannot read kurita's records.
+kausa: stopped seeing a fresh Warning event for volume claim cannot be provisioned (D012) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42). kurita proposed inspect at 09:41:20.
+kausa: stopped seeing a fresh Warning event for volume claim cannot be provisioned (D012) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42). kausa holds no record of kurita's for it.
+kausa: stopped seeing a fresh Warning event for volume claim cannot be provisioned (D012) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42).
+kausa: stopped seeing a fresh Warning event for volume claim cannot be provisioned (D012) in shop, Deployment web at 10:04:12 UTC, having lost the permission to see it (last seen 09:58:42). kausa cannot read kurita's records.
+kausa: stopped seeing crash loop (D001) in shop, Deployment web at 10:04:12 UTC (last seen 09:58:42; 1 Pod held).
+kausa: kurita proposed rollout-undo at 09:41:20 UTC for crash loop (D001) in shop, Deployment web; at 09:55:40 kausa observed that the ReplicaSet revision of every non-terminal Pod changed.
+kausa: kurita proposed rollout-undo at 09:41:20 UTC for crash loop (D001) in shop, Deployment web; in the 60-minute window, which ended at 09:55:40, kausa did not observe that the ReplicaSet revision of every non-terminal Pod changed.
+kausa: kurita proposed rollout-undo at 09:41:20 UTC for crash loop (D001) in shop, Deployment web; at the end of the 60-minute window, at 09:55:40, kausa held no non-terminal Pod of it.
+kausa: kurita proposed rollout-undo at 09:41:20 UTC for crash loop (D001) in shop, Deployment web; at 09:55:40 kausa could not check whether the ReplicaSet revision of every non-terminal Pod changed.
+kausa: kurita proposed rollout-undo at 09:41:20 UTC for crash loop (D001) in shop, Deployment web; in the 60-minute window, which ended at 09:55:40, kausa lost the permission to see its Pods.
+kausa: kurita proposed raise-memory-limit at 09:41:20 UTC for out of memory (D003) in shop, Deployment web; at 09:55:40 kausa observed that the memory limit of the reported container changed in every non-terminal Pod.
+kausa: kurita proposed raise-memory-limit at 09:41:20 UTC for out of memory (D003) in shop, Deployment web; in the 60-minute window, which ended at 09:55:40, kausa did not observe that the memory limit of the reported container changed in every non-terminal Pod.
+kausa: kurita proposed raise-memory-limit at 09:41:20 UTC for out of memory (D003) in shop, Deployment web; at the end of the 60-minute window, at 09:55:40, kausa held no non-terminal Pod of it.
+kausa: kurita proposed raise-memory-limit at 09:41:20 UTC for out of memory (D003) in shop, Deployment web; at 09:55:40 kausa could not check whether the memory limit of the reported container changed in every non-terminal Pod.
+kausa: kurita proposed raise-memory-limit at 09:41:20 UTC for out of memory (D003) in shop, Deployment web; in the 60-minute window, which ended at 09:55:40, kausa lost the permission to see its Pods.
+kausa: kurita proposed set-image-pull-policy at 09:41:20 UTC for image cannot be pulled (D002) in shop, Deployment web; at 09:55:40 kausa observed that the image pull policy of the reported container was not Never in every non-terminal Pod.
+kausa: kurita proposed set-image-pull-policy at 09:41:20 UTC for image cannot be pulled (D002) in shop, Deployment web; in the 60-minute window, which ended at 09:55:40, kausa did not observe that the image pull policy of the reported container was not Never in every non-terminal Pod.
+kausa: kurita proposed set-image-pull-policy at 09:41:20 UTC for image cannot be pulled (D002) in shop, Deployment web; at the end of the 60-minute window, at 09:55:40, kausa held no non-terminal Pod of it.
+kausa: kurita proposed set-image-pull-policy at 09:41:20 UTC for image cannot be pulled (D002) in shop, Deployment web; at 09:55:40 kausa could not check whether the image pull policy of the reported container was not Never in every non-terminal Pod.
+kausa: kurita proposed set-image-pull-policy at 09:41:20 UTC for image cannot be pulled (D002) in shop, Deployment web; in the 60-minute window, which ended at 09:55:40, kausa lost the permission to see its Pods.

@@ -7,7 +7,8 @@
 //! Only with `--incidents`, which sets `Options.incidents`; its counts are the
 //! `kausa_incident*` counters of `metrics.rs`, which only then have a series.
 
-use std::cell::{Cell, RefCell};
+use std::borrow::Borrow;
+use std::cell::{Cell, LazyCell, RefCell};
 use std::io;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -24,25 +25,33 @@ use serde_json::{Value, json};
 
 use crate::history::pure::{Reason, SweepPlan};
 use crate::history::{SWEEP_PAGE, SWEEP_TIME, api_failure, times};
-use crate::incident_resource::table::{Admission, Entry, Limiter, Refusal, Table};
+use crate::incident_resource::table::{Admission, CAPACITY, Entry, Limiter, Refusal, Slot, Table};
 use crate::incident_resource::{Draft, Uid};
 use crate::leader::Term;
 use crate::leader::pure::WRITE_BOUND;
 use crate::log;
 use crate::metrics::Metrics;
+use crate::outcome::{self, Acting, ByOwner, Check, Keyed, Owner, Reads, Seen, Verdict};
 use crate::owner::{OwnerLookup, is_dns_label};
 use crate::remediations;
 use crate::report::Fact;
 
+/// How often `incident end lost` may be logged.
+const LOST_LOG_PERIOD: Duration = Duration::from_secs(3600);
+
 /// What `--incidents` sets: the window of the gate, `--dedup-hours`, the days after which the
 /// sweep deletes an Incident by its `creationTimestamp`, `--incident-days` (1 to 30, default 1),
-/// and whether kurita's Remediations of those Incidents are reported, `--report-remediations`
-/// (docs/adr/0028-incident-resource-and-remediation-report.md, point 6).
+/// whether kurita's Remediations of those Incidents are reported, `--report-remediations`
+/// (docs/adr/0028-incident-resource-and-remediation-report.md, point 6), and whether the end of
+/// each Incident is reported (docs/adr/0029-incident-end-report.md) with the window of its
+/// outcome check: internal options that no flag sets yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub window: Duration,
     pub days: u32,
     pub report_remediations: bool,
+    pub report_end: bool,
+    pub outcome_window: Duration,
 }
 
 /// The counters of `metrics::INCIDENT_COUNTERS`, in its order.
@@ -104,6 +113,18 @@ pub struct Incidents<'a> {
     table: RefCell<Table>,
     limiter: RefCell<Limiter>,
     remediations: Option<remediations::State>,
+    /// Whether the end of each Incident is reported (docs/adr/0029-incident-end-report.md).
+    report_end: bool,
+    /// When `incident end lost` was last logged: at most once an hour, across terms.
+    lost_logged: Cell<Option<Instant>>,
+    /// The pending outcome checks, one pointer per slot of the table, with the end report and the
+    /// remediation report both on (docs/adr/0029-incident-end-report.md, point 2); empty
+    /// otherwise. A check lives in its term.
+    checks: RefCell<Vec<Option<Box<Check>>>>,
+    /// The process's keyed hash, of container names and memory limits.
+    keyed: Keyed,
+    /// How long an outcome check looks for its change after its baseline.
+    outcome_window: Duration,
     /// Set from a create's request until its entry is in the table, or until it failed. One flag
     /// is enough: creates run only in the fact slot, the run loop's one `reporting` future, so at
     /// most one is in flight.
@@ -133,11 +154,25 @@ impl<'a> Incidents<'a> {
             resource: resource(),
             window: settings.window,
             days: settings.days,
-            table: RefCell::new(Table::default()),
+            // Only the end report keeps the table's marks of each entry (0029, Costs).
+            table: RefCell::new(if settings.report_end {
+                Table::with_ends()
+            } else {
+                Table::default()
+            }),
             limiter: RefCell::new(Limiter::default()),
             remediations: settings
                 .report_remediations
                 .then(remediations::State::default),
+            report_end: settings.report_end,
+            lost_logged: Cell::new(None),
+            checks: RefCell::new(if settings.report_end && settings.report_remediations {
+                vec![None; CAPACITY]
+            } else {
+                Vec::new()
+            }),
+            keyed: Keyed::default(),
+            outcome_window: settings.outcome_window,
             creating: Cell::new(false),
             waiting: Cell::new(None),
             metrics,
@@ -166,6 +201,226 @@ impl<'a> Incidents<'a> {
 
     pub(crate) fn metrics(&self) -> &Metrics {
         self.metrics
+    }
+
+    /// Whether the end of each Incident is reported (docs/adr/0029-incident-end-report.md).
+    pub(crate) fn reports_end(&self) -> bool {
+        self.report_end
+    }
+
+    /// Ends a term, the Lease lost or `SIGTERM`, with the end report: the closings of its
+    /// Incidents not yet taken are counted in `kausa_incident_ends_lost_total{kind="closed"}` and
+    /// dropped, and `incident end lost` is logged, at most once an hour
+    /// (docs/adr/0029-incident-end-report.md, point 7). A term ended by an error counts nothing,
+    /// like a crash. Nothing without the end report.
+    pub(crate) fn end_term(&self, now: Instant) -> io::Result<()> {
+        if !self.report_end {
+            return Ok(());
+        }
+        let closed = self.table.borrow_mut().end_term();
+        let outcome = self
+            .checks
+            .borrow_mut()
+            .iter_mut()
+            .filter_map(Option::take)
+            .count();
+        self.lose(closed, outcome, now)
+    }
+
+    /// Counts `closed` closings and `outcome` checks dropped before they happened in
+    /// `kausa_incident_ends_lost_total`, and logs `incident end lost` when any was, at most once
+    /// an hour.
+    fn lose(&self, closed: usize, outcome: usize, now: Instant) -> io::Result<()> {
+        self.metrics
+            .add(crate::end::LOST, &[("kind", "closed")], closed as u64);
+        self.metrics
+            .add(crate::end::LOST, &[("kind", "outcome")], outcome as u64);
+        let due = self
+            .lost_logged
+            .get()
+            .is_none_or(|at| now.saturating_duration_since(at) >= LOST_LOG_PERIOD);
+        if closed + outcome > 0 && due {
+            self.lost_logged.set(Some(now));
+            log::warn(
+                crate::end::LOST_LINE,
+                json!({"closed": closed, "outcome": outcome}),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Whether outcome checks run: with the end report and the remediation report.
+    pub(crate) fn checks_outcomes(&self) -> bool {
+        !self.checks.borrow().is_empty()
+    }
+
+    /// Whether the check of the table slot `index` is pending.
+    pub(crate) fn checks_slot(&self, index: usize) -> bool {
+        self.checks.borrow().get(index).is_some_and(Option::is_some)
+    }
+
+    /// Whether any outcome check is pending.
+    pub(crate) fn checking(&self) -> bool {
+        self.checks.borrow().iter().any(Option::is_some)
+    }
+
+    /// Starts the check of each record accepted in this term that has none yet, from the Pods
+    /// `pods` gives, those held at `now`, the acceptance (point 2). A record whose action has no
+    /// outcome on its Incident's detection takes its outcome, so it is never looked at again; a
+    /// check with no single baseline ends at once, and is returned with its result. `pods` is
+    /// called only when a check starts, so an item of the remediation watch that starts none, a
+    /// relist's included, does not group every held Pod.
+    pub(crate) fn start_checks<'p, P: Borrow<ByOwner<'p>>>(
+        &self,
+        pods: impl FnOnce() -> P,
+        now: Instant,
+    ) -> Vec<(Slot, Verdict)> {
+        if !self.checks_outcomes() {
+            return Vec::new();
+        }
+        let starts: Vec<(Slot, Uid, Option<Acting>)> = {
+            let checks = self.checks.borrow();
+            self.table
+                .borrow()
+                .accepted_open()
+                .filter(|(slot, _, _)| checks.get(slot.index()).is_some_and(Option::is_none))
+                .map(|(slot, entry, accepted)| {
+                    (
+                        slot,
+                        entry.uid(),
+                        Acting::of(accepted.action, entry.detection()),
+                    )
+                })
+                .collect()
+        };
+        let pods = LazyCell::new(pods);
+        let mut ended = Vec::new();
+        for (slot, uid, acting) in starts {
+            let Some(acting) = acting else {
+                self.table.borrow_mut().take_outcome(slot, uid);
+                continue;
+            };
+            let started = {
+                let table = self.table.borrow();
+                let Some((_, entry)) = table.at(slot.index()) else {
+                    continue;
+                };
+                let target = entry.target().uid().map(|uid| uid.to_string());
+                let owner = Owner {
+                    namespace: entry.namespace(),
+                    uid: target.as_deref(),
+                    container: table.container(slot, uid),
+                };
+                let held = (*pods).borrow().of(owner);
+                Check::accept(acting, owner, held, &self.keyed, now)
+            };
+            match started {
+                Ok(check) => self.checks.borrow_mut()[slot.index()] = Some(Box::new(check)),
+                Err(verdict) => {
+                    self.table.borrow_mut().take_outcome(slot, uid);
+                    ended.push((slot, verdict));
+                }
+            }
+        }
+        ended
+    }
+
+    /// Each pending check at the tick `now`, after the tick's closings: the checks that ended, with
+    /// their result, each taking its Incident's outcome. `dropped` gives when the Pods watch that
+    /// covers a namespace last dropped its records on a `403`.
+    pub(crate) fn tick_checks(
+        &self,
+        pods: &ByOwner<'_>,
+        reads: &impl Reads,
+        dropped: impl Fn(&str) -> Option<Instant>,
+        now: Instant,
+    ) -> Vec<(Slot, Verdict)> {
+        let mut ended = Vec::new();
+        let mut checks = self.checks.borrow_mut();
+        for (index, pending) in checks.iter_mut().enumerate() {
+            let Some(check) = pending else { continue };
+            let table = self.table.borrow();
+            let Some((slot, entry)) = table.at(index) else {
+                *pending = None;
+                continue;
+            };
+            let uid = entry.uid();
+            let target = entry.target().uid().map(|uid| uid.to_string());
+            let owner = Owner {
+                namespace: entry.namespace(),
+                uid: target.as_deref(),
+                container: table.container(slot, uid),
+            };
+            let seen = Seen {
+                pods: pods.of(owner),
+                reads,
+                keyed: &self.keyed,
+            };
+            let window = self.outcome_window;
+            let verdict = check.tick(owner, &seen, dropped(owner.namespace), window, now);
+            drop(table);
+            if let Some(verdict) = verdict {
+                *pending = None;
+                self.table.borrow_mut().take_outcome(slot, uid);
+                ended.push((slot, verdict));
+            }
+        }
+        ended
+    }
+
+    /// The names the read slot reads next, each with the table slot of its check, as
+    /// `outcome::list` gives them for the pending checks: `last` is the slot of the check whose
+    /// read ended last, and `in_flight` the read not ended, which is not listed again.
+    pub(crate) fn listed(
+        &self,
+        pods: &ByOwner<'_>,
+        reads: &impl Reads,
+        last: Option<usize>,
+        in_flight: Option<(usize, &str, &str)>,
+    ) -> Vec<(usize, String, String)> {
+        let checks = self.checks.borrow();
+        let table = self.table.borrow();
+        let targets: Vec<(usize, Option<String>)> = checks
+            .iter()
+            .enumerate()
+            .filter(|(_, check)| check.is_some())
+            .filter_map(|(index, _)| {
+                let (_, entry) = table.at(index)?;
+                Some((index, entry.target().uid().map(|uid| uid.to_string())))
+            })
+            .collect();
+        let mut needs = Vec::new();
+        for (index, target) in &targets {
+            let (Some(Some(check)), Some((slot, entry))) = (checks.get(*index), table.at(*index))
+            else {
+                continue;
+            };
+            let owner = Owner {
+                namespace: entry.namespace(),
+                uid: target.as_deref(),
+                container: table.container(slot, entry.uid()),
+            };
+            needs.extend(check.need(*index, owner, pods.of(owner), reads));
+        }
+        outcome::list(&needs, last, in_flight)
+            .into_iter()
+            .skip(usize::from(in_flight.is_some()))
+            .map(|(slot, namespace, name)| (slot, namespace.to_owned(), name.to_owned()))
+            .collect()
+    }
+
+    /// The outcome message of the check of the entry at `slot` that ended `verdict` at `at`, if
+    /// the slot still holds it.
+    pub(crate) fn ended(
+        &self,
+        slot: Slot,
+        verdict: Verdict,
+        at: Timestamp,
+    ) -> Option<crate::end::Ended> {
+        let table = self.table.borrow();
+        let (_, entry) = table.at(slot.index())?;
+        let accepted = table.accepted(slot, entry.uid())?;
+        crate::end::Ended::new(entry, accepted, self.outcome_window, verdict, at)
     }
 
     /// The Incident of `fact`, after its `Detected` Event and its `detected` message, in this
@@ -234,12 +489,51 @@ impl<'a> Incidents<'a> {
         let inserted = Entry::new(namespace, &spec, uid, created)
             .map(|entry| self.table.borrow_mut().insert(entry, created));
         match inserted {
-            Some(Ok(_)) => Ok(()),
+            Some(Ok(_)) => {
+                let container = spec.facts.container.as_deref();
+                self.keep_end(namespace, &checked.name, uid, container, created)
+            }
             // Not reached: the check passed, and the table had room at the gate, which nothing
             // but this slot fills.
             Some(Err(_)) => self.write_failed(fact, "the table is full".to_owned()),
             None => self.write_failed(fact, "the entry was refused".to_owned()),
         }
+    }
+
+    /// What the end report keeps of the Incident `name` just put in the table: the keyed hash of
+    /// its container. The check its slot held, the one of an entry the table dropped after 6 hours
+    /// to make room, is lost (docs/adr/0029-incident-end-report.md, point 7).
+    fn keep_end(
+        &self,
+        namespace: &str,
+        name: &str,
+        uid: Uid,
+        container: Option<&str>,
+        now: Instant,
+    ) -> io::Result<()> {
+        if !self.report_end {
+            return Ok(());
+        }
+        let slot = self
+            .table
+            .borrow()
+            .find(namespace, name, uid)
+            .map(|(slot, _)| slot);
+        let Some(slot) = slot else { return Ok(()) };
+        if let Some(container) = container {
+            let hash = self.keyed.hash(container);
+            self.table.borrow_mut().keep_container(slot, uid, hash);
+        }
+        let lost = self
+            .checks
+            .borrow_mut()
+            .get_mut(slot.index())
+            .and_then(Option::take)
+            .is_some();
+        if lost {
+            return self.lose(0, 1, now);
+        }
+        Ok(())
     }
 
     /// One create of the Incident `name` in `namespace`, bounded by `WRITE_BOUND` and its answer
@@ -652,6 +946,8 @@ pub(crate) mod tests {
         window: Duration::from_secs(24 * 3600),
         days: 1,
         report_remediations: false,
+        report_end: false,
+        outcome_window: crate::outcome::DEFAULT_WINDOW,
     };
 
     /// Metrics of their own for one test's Incidents, which live as long as the test process.
@@ -798,6 +1094,335 @@ pub(crate) mod tests {
         tokio::time::timeout(STEP, remediations::next(watches, incidents))
             .await
             .expect("taken once the create ended")
+    }
+
+    #[test]
+    fn only_the_end_report_keeps_the_marks_of_each_entry() {
+        let rt = runtime();
+        let bytes = |report_end| {
+            rt.block_on(async {
+                let settings = Settings {
+                    report_end,
+                    ..SETTINGS
+                };
+                let incidents = Incidents::new(client("http://192.0.2.1"), settings, metrics());
+                assert_eq!(incidents.reports_end(), report_end);
+                incidents.table().bytes()
+            })
+        };
+        // Off, the table is 0028's, with no byte of 0029's (docs/adr/0029, Costs).
+        assert_eq!(bytes(false), Table::default().bytes());
+        assert_eq!(
+            bytes(true) - bytes(false),
+            crate::incident_resource::table::CAPACITY
+                * size_of::<crate::incident_resource::table::End>()
+        );
+    }
+
+    #[test]
+    fn a_term_ends_with_its_open_closings_counted_lost_and_logged_at_most_hourly() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let lost = |incidents: &Incidents| {
+            incidents
+                .metrics()
+                .counter(crate::end::LOST, &[("kind", "closed")])
+        };
+        let open = |incidents: &Incidents, first_seen: &str| {
+            let mut table = incidents.table_mut();
+            table.begin_term();
+            let entry = crate::remediation::example_entry_at(
+                crate::detect::Detection::CrashLoop,
+                "5d0c2b7e9a1f4c38",
+                first_seen,
+            );
+            table.insert(entry, Instant::now()).expect("room");
+        };
+        let settings = Settings {
+            report_end: true,
+            outcome_window: crate::outcome::DEFAULT_WINDOW,
+            ..SETTINGS
+        };
+        let incidents = Incidents::new(client("http://192.0.2.1"), settings, metrics());
+        let t0 = Instant::now();
+        open(&incidents, "2026-11-24T10:00:00Z");
+        incidents.end_term(t0).expect("the log");
+        assert_eq!(lost(&incidents), 1);
+        assert_eq!(incidents.lost_logged.get(), Some(t0));
+        // Ended twice (a standby stopped): nothing more.
+        incidents.end_term(t0).expect("the log");
+        assert_eq!(lost(&incidents), 1);
+        // Another term within the hour: counted, not logged.
+        open(&incidents, "2026-11-24T11:00:00Z");
+        incidents
+            .end_term(t0 + Duration::from_secs(1800))
+            .expect("the log");
+        assert_eq!(lost(&incidents), 2);
+        assert_eq!(incidents.lost_logged.get(), Some(t0));
+        // An hour later: logged again.
+        let later = t0 + LOST_LOG_PERIOD;
+        open(&incidents, "2026-11-24T12:00:00Z");
+        incidents.end_term(later).expect("the log");
+        assert_eq!(lost(&incidents), 3);
+        assert_eq!(incidents.lost_logged.get(), Some(later));
+        // Without the end report, nothing.
+        let off = Incidents::new(client("http://192.0.2.1"), SETTINGS, metrics());
+        off.table_mut()
+            .insert(
+                crate::remediation::example_entry(
+                    crate::detect::Detection::CrashLoop,
+                    "5d0c2b7e9a1f4c38",
+                ),
+                Instant::now(),
+            )
+            .expect("room");
+        off.end_term(t0).expect("the log");
+        assert!(
+            !off.metrics().render().contains(crate::end::LOST),
+            "{}",
+            off.metrics().render()
+        );
+        assert_eq!(off.lost_logged.get(), None);
+    }
+
+    /// The end report and the remediation report on: the outcome checks run.
+    const CHECKING: Settings = Settings {
+        report_remediations: true,
+        report_end: true,
+        ..SETTINGS
+    };
+
+    const FP: &str = "5d0c2b7e9a1f4c38";
+
+    /// The cache of a lookup that holds nothing.
+    struct NoReads;
+
+    impl Reads for NoReads {
+        fn read(&self, _namespace: &str, _name: &str) -> Option<outcome::Read> {
+            None
+        }
+    }
+
+    /// A running Pod of the example entry's Deployment, of the ReplicaSet `web-7d4b9c6f5`, with
+    /// its top-level owner.
+    pub(crate) fn web_pod() -> (crate::record::PodRecord, OwnerRef) {
+        let owner = |kind: &str, name: &str, uid: &str| OwnerRef {
+            api_version: "apps/v1".into(),
+            kind: kind.into(),
+            name: name.into(),
+            uid: uid.into(),
+        };
+        let pod = crate::record::PodRecord {
+            namespace: "shop".into(),
+            controller: Some(owner(
+                "ReplicaSet",
+                "web-7d4b9c6f5",
+                "00000000-0000-4000-8000-000000000004",
+            )),
+            phase: Some("Running".into()),
+            ..crate::record::PodRecord::default()
+        };
+        let top = owner("Deployment", "web", "00000000-0000-4000-8000-000000000003");
+        (pod, top)
+    }
+
+    /// Puts the example entry of `detection` in the table, at `index`, with a record accepted for
+    /// `action`: its slot and its UID.
+    pub(crate) fn accepted(
+        incidents: &Incidents,
+        index: usize,
+        detection: crate::detect::Detection,
+        action: crate::remediation::Action,
+    ) -> (Slot, Uid) {
+        let entry = crate::remediation::example_entry(detection, FP);
+        let uid = entry.uid();
+        let mut table = incidents.table_mut();
+        table.insert(entry, Instant::now()).expect("room");
+        let (slot, _) = table.at(index).expect("the entry");
+        let record = crate::incident_resource::table::Accepted {
+            action,
+            proposed_at: 1_795_500_000,
+        };
+        assert!(table.accept(slot, uid, record));
+        (slot, uid)
+    }
+
+    #[test]
+    fn the_held_pods_are_grouped_only_when_a_check_starts() {
+        use crate::detect::Detection::CrashLoop;
+        use crate::remediation::Action::{Inspect, RolloutUndo};
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (pod, top) = web_pod();
+        let t0 = Instant::now();
+        let incidents = Incidents::new(client("http://192.0.2.1"), CHECKING, metrics());
+        incidents.table_mut().begin_term();
+        let unread = || -> ByOwner<'static> { panic!("the Pods were grouped") };
+        // Nothing accepted, as on most items of a relist: no Pod is looked at.
+        assert_eq!(incidents.start_checks(unread, t0), []);
+        // An action with no outcome on the detection takes its outcome without them.
+        accepted(&incidents, 0, CrashLoop, Inspect);
+        assert_eq!(incidents.start_checks(unread, t0), []);
+        // A check that starts groups them once.
+        accepted(&incidents, 1, CrashLoop, RolloutUndo);
+        let calls = Cell::new(0);
+        let pods = || {
+            calls.set(calls.get() + 1);
+            ByOwner::new([(&pod, &top)])
+        };
+        assert_eq!(incidents.start_checks(pods, t0), []);
+        assert_eq!(calls.get(), 1);
+        // Its check pending, the next item groups nothing.
+        assert_eq!(incidents.start_checks(unread, t0), []);
+    }
+
+    #[test]
+    fn a_record_of_an_earlier_terms_incident_accepted_in_a_later_term_starts_no_check() {
+        use crate::detect::Detection::CrashLoop;
+        use crate::remediation::Action::RolloutUndo;
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (pod, top) = web_pod();
+        let pods = ByOwner::new([(&pod, &top)]);
+        let incidents = Incidents::new(client("http://192.0.2.1"), CHECKING, metrics());
+        incidents.table_mut().begin_term();
+        // Term 1 creates the Incident; no record of it is accepted before the term ends.
+        let entry = crate::remediation::example_entry(CrashLoop, FP);
+        let uid = entry.uid();
+        incidents
+            .table_mut()
+            .insert(entry, Instant::now())
+            .expect("room");
+        incidents.end_term(Instant::now()).expect("the lost line");
+        // Term 2 relists its Remediation, whose record is accepted: checks live in their term.
+        let (slot, _) = incidents.table().at(0).expect("the entry");
+        let record = crate::incident_resource::table::Accepted {
+            action: RolloutUndo,
+            proposed_at: 1_795_500_000,
+        };
+        assert!(incidents.table_mut().accept(slot, uid, record));
+        assert_eq!(incidents.table().accepted_open().count(), 0, "no outcome");
+        assert_eq!(incidents.start_checks(|| &pods, Instant::now()), []);
+        assert!(!incidents.checking());
+    }
+
+    #[test]
+    fn a_check_starts_once_at_its_acceptance_and_ends_taking_its_outcome() {
+        use crate::detect::Detection::CrashLoop;
+        use crate::remediation::Action::{Inspect, RolloutUndo};
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (pod, top) = web_pod();
+        let pods = ByOwner::new([(&pod, &top)]);
+        let t0 = Instant::now();
+        let incidents = Incidents::new(client("http://192.0.2.1"), CHECKING, metrics());
+        incidents.table_mut().begin_term();
+        // An action with no outcome on the detection takes the outcome; nothing starts.
+        accepted(&incidents, 0, CrashLoop, Inspect);
+        assert_eq!(incidents.start_checks(|| &pods, t0), []);
+        assert!(!incidents.checking());
+        // No Pod to read: `not-checkable` at once, its outcome taken.
+        let (none, _) = accepted(&incidents, 1, CrashLoop, RolloutUndo);
+        let ended = incidents.start_checks(ByOwner::default, t0);
+        assert_eq!(ended, [(none, Verdict::NotCheckable)]);
+        assert!(
+            incidents
+                .ended(none, Verdict::NotCheckable, Timestamp::now())
+                .is_some()
+        );
+        // A check that starts, once.
+        let (undo, _) = accepted(&incidents, 2, CrashLoop, RolloutUndo);
+        assert_eq!(incidents.start_checks(|| &pods, t0), []);
+        assert!(incidents.checking());
+        assert_eq!(incidents.table().accepted_open().count(), 1);
+        assert_eq!(
+            incidents.start_checks(|| &pods, t0 + Duration::from_secs(5)),
+            []
+        );
+        assert_eq!(incidents.checks.borrow().iter().flatten().count(), 1);
+        // Its forced reads never end: `not-checkable` at the deadline, its outcome taken.
+        let before = t0 + outcome::BASELINE_DEADLINE - Duration::from_secs(1);
+        assert_eq!(incidents.tick_checks(&pods, &NoReads, |_| None, before), []);
+        let deadline = t0 + outcome::BASELINE_DEADLINE;
+        let ended = incidents.tick_checks(&pods, &NoReads, |_| None, deadline);
+        assert_eq!(ended, [(undo, Verdict::NotCheckable)]);
+        assert!(!incidents.checking());
+        assert_eq!(incidents.table().accepted_open().count(), 0);
+        assert_eq!(incidents.start_checks(|| &pods, deadline), []);
+        // Without the remediation report, no check is kept, whatever the table holds.
+        let settings = Settings {
+            report_remediations: false,
+            ..CHECKING
+        };
+        let off = Incidents::new(client("http://192.0.2.1"), settings, metrics());
+        off.table_mut().begin_term();
+        accepted(&off, 0, CrashLoop, RolloutUndo);
+        assert!(!off.checks_outcomes());
+        assert_eq!(off.start_checks(|| &pods, t0), []);
+        assert!(!off.checking());
+    }
+
+    #[test]
+    fn a_check_ended_by_its_term_or_by_its_entry_dropped_after_6_hours_is_lost() {
+        use crate::detect::Detection::CrashLoop;
+        use crate::incident_resource::table::{CAPACITY, KEEP};
+        use crate::remediation::Action::RolloutUndo;
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (pod, top) = web_pod();
+        let pods = ByOwner::new([(&pod, &top)]);
+        let lost = |incidents: &Incidents, kind: &str| {
+            incidents
+                .metrics()
+                .counter(crate::end::LOST, &[("kind", kind)])
+        };
+        let t0 = Instant::now();
+        // The end of the term: the check and the closing are lost, and no check restarts.
+        let incidents = Incidents::new(client("http://192.0.2.1"), CHECKING, metrics());
+        incidents.table_mut().begin_term();
+        accepted(&incidents, 0, CrashLoop, RolloutUndo);
+        incidents.start_checks(|| &pods, t0);
+        assert!(incidents.checking());
+        incidents.end_term(t0).expect("the log");
+        assert_eq!(
+            (lost(&incidents, "closed"), lost(&incidents, "outcome")),
+            (1, 1)
+        );
+        assert!(!incidents.checking());
+        incidents.table_mut().begin_term();
+        assert_eq!(incidents.start_checks(|| &pods, t0), []);
+        assert!(!incidents.checking());
+        // The entry dropped after 6 hours for a new one: its check is lost.
+        let incidents = Incidents::new(client("http://192.0.2.1"), CHECKING, metrics());
+        incidents.table_mut().begin_term();
+        let (_, uid) = accepted(&incidents, 0, CrashLoop, RolloutUndo);
+        incidents.start_checks(|| &pods, t0);
+        for _ in 1..CAPACITY {
+            let entry = crate::remediation::example_entry(CrashLoop, FP);
+            incidents.table_mut().insert(entry, t0).expect("room");
+        }
+        let first_seen = "2026-11-24T16:00:00Z";
+        let entry = crate::remediation::example_entry_at(CrashLoop, FP, first_seen);
+        let second = first_seen.parse::<Timestamp>().expect("a time").as_second();
+        let name = format!("kausa.{FP}.{second}");
+        let later = Instant::now() + KEEP + Duration::from_secs(1);
+        let dropped = incidents.table_mut().insert(entry, later).expect("room");
+        assert!(dropped.is_some());
+        incidents
+            .keep_end("shop", &name, uid, Some("app"), later)
+            .expect("the log");
+        assert_eq!(
+            (lost(&incidents, "closed"), lost(&incidents, "outcome")),
+            (0, 1)
+        );
+        assert!(!incidents.checking());
+        // The new entry keeps its container's hash.
+        let table = incidents.table();
+        let (slot, _) = table.find("shop", &name, uid).expect("the new entry");
+        assert_eq!(
+            table.container(slot, uid),
+            Some(incidents.keyed.hash("app"))
+        );
     }
 
     #[test]

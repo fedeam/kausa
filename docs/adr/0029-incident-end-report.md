@@ -2,8 +2,9 @@
 
 - Status: proposed. Acceptance needs the bars of "Conditions of acceptance" measured, and
   [0028](0028-incident-resource-and-remediation-report.md) accepted, since everything here reads
-  its table of created Incidents. Until then kausa reports no end of an incident, and the ADRs this
-  one amends hold as written.
+  its table of created Incidents. 0028 was accepted on 2026-12-07, so that precondition is met and
+  the bars remain. Until then kausa reports no end of an incident, and the ADRs this one amends
+  hold as written.
 - Date: 2026-11-24
 - Builds on: [0026. Report every incident as facts without a model, keep the explanation optional,
   and widen coverage one bounded source at a time](0026-facts-before-the-model.md) (its point 3,
@@ -41,14 +42,13 @@ and time below is **computed, not measured**, unless it says measured.
 
 ## Context
 
-Status as of 2026-11-24: `main` at `dae8379`, the merge of 0028, which changed documentation only:
-`src/` is as at `4b85369`, the merge that implements and accepts 0027, after v0.6.3 was released.
-Every path and line cited below is `main`'s. 0028 is `proposed`, with kurita's ADR 0008, "Contract
-with kausa", as its other half. Nothing below is implemented. kurita is not published as of
-2026-11-24, so its ADRs are cited by number and title, without links.
+Status as of 2026-12-07: `main` at `dcd209a`, the merge that implements 0028. 0028 and its other
+half, kurita's ADR 0008, "Contract with kausa", were accepted on 2026-12-07. Every path and line
+cited below is `dcd209a`'s, unless it names another commit. Nothing below is implemented. kurita is
+not published as of 2026-11-24, so its ADRs are cited by number and title, without links.
 
 **What kausa does today when a failure stops.** Nothing visible. The tracker forgets a key at the
-tick where it drops it from `pending` (`Tracker::tick`, `src/incident.rs:383-387`): a state key
+tick where it drops it from `pending` (`Tracker::tick`, `src/incident.rs:390-394`): a state key
 (`is_state`, `src/detect.rs:98-115`: `D001` to `D005`, `D009` and `D014`) when no tick counted its
 signal for more than `STATE_GRACE`, 330 seconds (`src/incident.rs:23`), and an event key at the
 first tick with no fresh matching Event. No log line, Event or message marks it. The incident's
@@ -63,9 +63,9 @@ field of the Pods that the action would change.
 
 **What makes "the rule stopped matching" a weak end.** `D009` stops matching by itself: an
 eviction counts as a signal for 10 minutes after the Pod failed (`EVENT_FRESHNESS`,
-`src/run.rs:80`, applied at `src/incident.rs:119-131`), whoever acted. An event-born detection
-stops at most 10 minutes after the last occurrence of its Event (`src/incident.rs:175-180`), and
-earlier when the Event or its Pod is gone (`:194-197`); for `D011`, `D012` and `D013`, Kubernetes
+`src/run.rs:90`, applied at `src/incident.rs:124-127`), whoever acted. An event-born detection
+stops at most 10 minutes after the last occurrence of its Event (`src/incident.rs:180-185`), and
+earlier when the Event or its Pod is gone (`:199-202`); for `D011`, `D012` and `D013`, Kubernetes
 was seen to stop updating the Event while the failure was still there ([Detection and redaction
 rules](../reference/rules.md), its `D011`, `D012` and `D013` sections; the cause is a hypothesis
 there). So a closing says what kausa stopped seeing, and the outcome of an action needs a check of
@@ -82,7 +82,7 @@ each one's alternative.
 **What a review of this proposal changed in that judgment,** on 2026-11-24, after a security review
 read the source: three departures, each with its reason. The closing's match uses a `first_seen`
 that the tracker stops lowering once the entry is emitted, since `observe` lowered it at every later
-signal (`src/incident.rs:452`) and a late Event with an earlier time made the closing match nothing,
+signal (`src/incident.rs:459`) and a late Event with an earlier time made the closing match nothing,
 uncounted; and a closing that matches nothing is counted (point 1). The Pods of the owner are those
 of the Incident's namespace, since `pods_of` filtered by UID alone over every watched namespace
 (`src/run.rs:1744-1749` at `4b85369`) and a Pod in another namespace could name the owner's UID
@@ -128,7 +128,7 @@ correction, of 0027's `Pods now` (point 2); the two projects couple only through
   no pending check. But a failure that never stops gets no outcome, which is the case the request
   most needs; and with "any Pod shows the change", one forged Pod whose `ownerReference` names an
   existing ReplicaSet decides the result, since kausa resolves a Pod's owner by the ReplicaSet's
-  name (`top_owner`, `src/owner.rs:52-69`).
+  name (`top_owner`, `src/owner.rs:113-130`).
 - **"Any Pod shows the change" instead of every non-terminal Pod.** It gives `observed` earlier, in
   the middle of a rollout, and one Pod can forge it.
 - **A bound of its own for each of `closed` and `outcome`.** 30 more messages an hour at the
@@ -136,7 +136,7 @@ correction, of 0027's `Pods now` (point 2); the two projects couple only through
   which would let closings of forged Event incidents use up the bound of genuine `remediation`
   messages. One shared bound for the two end messages instead (point 4).
 - **End messages that owe the `capped` message.** The `capped` text speaks of incidents not posted
-  and of kausa's log having every one (`src/notification.rs:170-175`); an end message is not an
+  and of kausa's log having every one (`src/notification.rs:222-229`); an end message is not an
   incident, so it would need a new text. They owe none, as 0028 decided for `remediation`.
 - **A closing for `D008` too**, at a fixed time after the Job failed. A failed Job is a terminal
   fact (`settles`, `src/detect.rs:91-93`): a clock notice would say nothing kausa observed. Or no
@@ -150,7 +150,7 @@ correction, of 0027's `Pods now` (point 2); the two projects couple only through
   Then a record of `none` that passed kausa's checks would show as `recorded: no`, which says that
   kausa holds no such record. `none` is shown as `recorded: yes, action: none`.
 - **A window shorter than 20 minutes.** The owner cache keeps an entry 600 seconds
-  (`OWNER_CACHE_TTL`, `src/run.rs:82`), so after an undo a stale revision can hold `observed` back
+  (`OWNER_CACHE_TTL`, `src/run.rs:92`), so after an undo a stale revision can hold `observed` back
   for up to 10 minutes and the wait for its read (point 2); a window of 10 would then give false
   `not-observed` results.
 - **Closings for any Incident in the process's table, matched on first-seen time alone.** A new
@@ -170,9 +170,9 @@ Proposed to FedeAM on 2026-11-24; not accepted yet.
 ### 1. Closed
 
 An incident is **closed** at the tick where `Tracker::tick` drops its key from `pending`
-(`src/incident.rs:383-387`), when three things hold:
+(`src/incident.rs:390-394`), when three things hold:
 
-- the entry was emitted (`Pending.emitted`, `src/incident.rs:281-290`);
+- the entry was emitted (`Pending.emitted`, `src/incident.rs:288-297`);
 - 0028's table holds an Incident that kausa created **in the current lease term**, with the same
   namespace, owner kind, owner name and detection as the key (`IncidentKey`,
   `src/incident.rs:33-38`) and the same `firstSeenUnix` as the entry's `first_seen`, and whose
@@ -181,16 +181,16 @@ An incident is **closed** at the tick where `Tracker::tick` drops its key from `
 - the detection is not `D008`.
 
 `tick` returns those keys with their `first_seen` and `last_signal_at`, which `Pending` already
-holds: `Tracker::tick` (`src/incident.rs:369`), which returns `Vec<Incident>` today, returns the
+holds: `Tracker::tick` (`src/incident.rs:376`), which returns `Vec<Incident>` today, returns the
 incidents and these closings, `(Vec<Incident>, Vec<Closing>)`, a `Closing` being the key,
 `first_seen` and `last_signal_at`, and stays pure (invariant 7); the run loop's `tick`
-(`src/run.rs:1636`), which calls it, returns both to the run loop. **What the match uses is frozen
+(`src/run.rs:1899`), which calls it, returns both to the run loop. **What the match uses is frozen
 at emission:** `observe` stops lowering `first_seen` once the entry is emitted, where today it
-lowers it at every signal (`entry.first_seen = entry.first_seen.min(first)`, `src/incident.rs:452`),
+lowers it at every signal (`entry.first_seen = entry.first_seen.min(first)`, `src/incident.rs:459`),
 so a later signal of the same key with an earlier time (another Pod of the owner, or an Event whose
-`lastTimestamp` its writer set earlier, `src/incident.rs:175`) no longer moves it away from the
+`lastTimestamp` its writer set earlier, `src/incident.rs:180`) no longer moves it away from the
 Incident's `firstSeenUnix`. Nothing of 0027 changes: an emitted entry's `first_seen` is read by no
-one but this match, since `emit` runs only for an entry not emitted (`src/incident.rs:397`, `:421`).
+one but this match, since `emit` runs only for an entry not emitted (`src/incident.rs:405`, `:442`).
 No field is added. A test pins it: a later Event of the same key with an earlier `lastTimestamp`,
 then the closing, which matches.
 
@@ -210,19 +210,19 @@ Incident. At most one closing per Incident: the table entry marks it.
 | `D009` | `recent-state` | No Pod of the owner held that failed by eviction in the last 10 minutes, then 330 s | More than 330 s and at most 335 s after the last signal; from the last eviction at most 600 + 335 = 935 s, and no minimum beyond the 330: deleting the evicted Pods ends the signal at once |
 | `D006`, `D007`, `D010` to `D013` | `event` | The first tick with no fresh matching Event: its last occurrence more than 10 minutes old, the Event gone, or the Pod it is about gone | At most 600 + 5 = 605 s after the Event's last occurrence; at the next tick, within 5 s, when the Event or the Pod is gone |
 | `D008` | none | No closing: a failed Job is a terminal fact | n/a |
-| `D014` handled (yields to another incident) | none | No Incident, so no match: counted `no-incident` (`src/incident.rs:424-430`) | n/a |
+| `D014` handled (yields to another incident) | none | No Incident, so no match: counted `no-incident` (`src/incident.rs:431-437`) | n/a |
 
-The tick is 5 seconds (`TICK`, `src/run.rs:75`). A state key is kept while its last signal is at
-most 330 seconds old (`<=`, `src/incident.rs:383-387`) and an Event while its last occurrence is at
-most 600 seconds old (`src/incident.rs:178`), so the closing comes at the first tick past those
+The tick is 5 seconds (`TICK`, `src/run.rs:85`). A state key is kept while its last signal is at
+most 330 seconds old (`<=`, `src/incident.rs:390-394`) and an Event while its last occurrence is at
+most 600 seconds old (`src/incident.rs:183`), so the closing comes at the first tick past those
 ages; the upper bounds in this table, and the times derived from them below, assume ticks 5 seconds
 apart, and a tick that comes late (point 2: tokio's `Burst`) moves the closing as late. **How it
 closed:** `source-lost` when a watch that covers the Incident's namespace dropped its records on a
-`403` at a time after `last_signal_at` (`on_watch_error`, `src/run.rs:1603-1624`, which drops them
+`403` at a time after `last_signal_at` (`on_watch_error`, `src/run.rs:1866-1887`, which drops them
 only for `forbidden` errors); otherwise `stopped-observing`. The watch is the Pods watch for `D001`
 to `D005` and `D009`, the Deployments watch for `D014` and the Events watch for the `event` basis,
 with the Pods watch as well for `D006`, `D007` and `D010`: their Events are about a Pod and give a
-signal only while kausa holds that Pod (`src/incident.rs:194-197`), so a drop of either watch closes
+signal only while kausa holds that Pod (`src/incident.rs:199-202`), so a drop of either watch closes
 them `source-lost`, while the Pod deleted closes them `stopped-observing`. kausa keeps, for the
 term, the time of the last such drop per kind and per watch, in a fixed array indexed by the watch's
 position: 3 kinds × (1 + n) watches at most, for n listed namespaces.
@@ -254,8 +254,16 @@ changes a workload: `rollout-undo`, `raise-memory-limit` or `set-image-pull-poli
 
 - **Accepted** means the Remediation passed every check of 0028's point 6, whether its
   `remediation` message was then sent, capped or dropped. The first accepted record of an
-  Incident is kept, `none` included; a later one, which only a delete and a new create of the
-  fixed name can give, does not replace it and starts no second check.
+  Incident is kept, `none` included. A later one comes from a delete and a new create of the fixed
+  name, or from a relist, which delivers the same record again; in either case the first
+  acceptance wins, and the later one does not replace it and starts no second check. **This
+  differs from 0028's code at `dcd209a`, and this ADR changes it:** there a record of `none` that
+  passes the checks
+  marks nothing (`Outcome::Nothing`, `src/remediation.rs:31-33`), and the table entry's `reported`
+  mark is set only when the `remediation` message was queued (`src/remediations.rs:459-463`), so a
+  message dropped on arrival marks nothing either. With this ADR the acceptance is recorded in the
+  table entry apart from `reported` (Costs: the flag "a record accepted"), whatever became of the
+  message.
 - **When it runs:** with `incidents.reportEnd` and `incidents.reportRemediations` both on, for an
   Incident in the table whose Remediation is accepted in the current term.
 - **What decides it:** the action id chooses the check. `proposedAt` is only reported. No other
@@ -279,7 +287,7 @@ that named the owner's UID inflated it. The change applies with every switch off
 It is the one thing this ADR changes with every switch off: `Pods now` counts only the Pods of the
 incident's namespace, in the fact statement, the request to the model (`pods_total`,
 `src/context.rs:120`), the `pods_total` field of the `incident` log line (`log_incident`, called at
-`src/run.rs:1213`, the field at `:1384`), the `Detected` Event, the webhook's `facts.podsNow` and
+`src/run.rs:1371`, the field at `:1642`), the `Detected` Event, the webhook's `facts.podsNow` and
 0028's `facts.podsNow`; no new watch, verb, write, table field or message. It changes the count only
 for an owner whose UID a Pod of another namespace names, and it could ship ahead of the rest of this
 ADR, in its own change, since it depends on nothing else here. **Update 2026-11-24:** it shipped
@@ -287,19 +295,19 @@ ahead, in its own change, with `pods_of` taking the namespace.
 
 **Where a Pod's revision comes from.** As 0028 decides it (its point 3, "Where the revision comes
 from"): a ReplicaSet's revision, with the UID its `get` returned, is held in the owner cache's
-entry, which only the owner lookup (`controller_of`, `src/run.rs:1909-1953`) fills, from async code.
+entry, which only the owner lookup (`controller_of`, `src/run.rs:2256-2316`) fills, from async code.
 0028's reader is the fact slot; this ADR adds a second one, since nothing else reads a ReplicaSet
-again while its Pods live (`on_pod` reuses a resolved owner, `src/run.rs:1448-1452`). How it reads,
+again while its Pods live (`on_pod` reuses a resolved owner, `src/run.rs:1711-1716`). How it reads,
 and the bound below, are the ADR author's design, written after a third review found that lookups
-awaited in the run loop (`src/run.rs:1007-1235`), as `on_pod`'s are (`:1462-1463`, awaited from the
-`select!` at `:1090`), would hold it, with no tick, no watch event and no fact slot served, for as
+awaited in the run loop (`src/run.rs:1112-1393`), as `on_pod`'s are (`:1725-1726`, awaited from the
+`select!` at `:1226`), would hold it, with no tick, no watch event and no fact slot served, for as
 long as the `get`s of every pending check take: 1,000 in a row every 600 seconds at 500 checks, or 5
 seconds each with an API server that does not answer. So:
 
 - **The run loop never waits for a revision.** The reads run in a read slot, a future polled as one
   more branch of the run loop's `select!`, as 0027's fact slot is (`reporting`, declared at
-  `src/run.rs:1005`, assigned at `:1012` and polled at `:1108`), with one `get` in flight at a time.
-  It borrows the term's lookup (`:973`) as 0028's read does; the cache's `RefCell` (`:1905`) is
+  `src/run.rs:1087`, assigned at `:1122` and polled at `:1244`), with one `get` in flight at a time.
+  It borrows the term's lookup (`:1055`) as 0028's read does; the cache's `RefCell` (`:2249`) is
   never borrowed across an `await`, so the read slot, the fact slot, `on_pod` and the run loop share
   it. `C` is evaluated right after each tick, in the run loop, from the cache alone, with no
   request: a Pod's revision is known when its controller ReplicaSet's entry is fresh, its `get`
@@ -308,7 +316,7 @@ seconds each with an API server that does not answer. So:
 - **At most 16 `get`s started per tick, and never faster than one every 312.5 ms.** At each tick the
   loop lists the names that the pending `rollout-undo` checks need read, at most 16: a ReplicaSet
   named by the controller reference of a non-terminal Pod of a check's set, whose entry is absent,
-  expired, or a failure older than 30 seconds (`OWNER_ERROR_TTL`, `:83`). It takes one name per
+  expired, or a failure older than 30 seconds (`OWNER_ERROR_TTL`, `:93`). It takes one name per
   check per round, that check's next one, the checks in the order of the slots of 0028's table, and
   the slot reads them in that order. The tick lists no name whose `get` is in flight, and none
   already filled: for a check awaiting its baseline, filled after its acceptance (below); for the
@@ -325,14 +333,14 @@ seconds each with an API server that does not answer. So:
   names has been read once after its acceptance, since a read counted done is not listed again: none
   starves. The slot starts a `get` only 312.5 ms (5 / 16 seconds) or more after it started the
   previous one, keeping that start's time, 16 bytes. The tick keeps tokio's default behavior for
-  missed ticks (`Burst`: `tokio::time::interval` at `src/run.rs:983`, polled at `:1196`, with no
+  missed ticks (`Burst`: `tokio::time::interval` at `src/run.rs:1065`, polled at `:1354`, with no
   `set_missed_tick_behavior`), so after a handler held the run loop late ticks fire in a row, each
   with its list; the spacing makes the bound one of time, not of ticks: kausa starts these `get`s at
   least 312.5 ms apart, so at most 16 in any half-open 5 seconds, 3.2 a second, 11,520 in any
   half-open hour, whatever the checks name and the ticks do. Changing the tick to `Delay` or `Skip`
   was not taken: it would change the timing of the tick's other work with every switch off. The
   spacing and the list's start are the ADR author's design, added after a fourth review; with an API
-  server that does not answer, each holds the slot 5 seconds (`OWNER_LOOKUP_TIMEOUT`, `:89`), about
+  server that does not answer, each holds the slot 5 seconds (`OWNER_LOOKUP_TIMEOUT`, `:99`), about
   one a tick, 0.2 a second. Each is the owner lookup's metadata `get` of `replicasets`, and the
   forced read below is the same call past a fresh entry: no new verb and no new watch.
 - **At acceptance, a forced read.** A `rollout-undo` check whose set names more than 4 distinct
@@ -341,29 +349,33 @@ seconds each with an API server that does not answer. So:
   are listed, one after the other, and each is read with a `get` even when its entry is fresh,
   within the 16. A forced read counts as done when the name's cache entry was filled after the
   check's acceptance, whichever reader filled it: an entry keeps the `Instant` it was filled at
-  (`src/run.rs:1900`, `:1951`), and until `t_a` is taken the field of `t_a` holds the acceptance,
-  from which the 900 seconds below also count (Costs). `B` comes from those answers, taken into its
-  4 places at the first tick that finds each one done, and `t_a` is the first tick after the last of
-  them. A read that fails, or answers with another UID than the Pod's `ownerReference` or with no
-  whole-number revision, makes the check `not-checkable`. A name the owner lookup refuses (0028's
-  point 3: not a DNS-1123 subdomain of at most 253 characters, or in a namespace that is not a
-  DNS-1123 label) is never listed and is a read that
-  fails, with no request. A check whose forced reads have not all ended 900 seconds after its
-  acceptance is `not-checkable` then, with no `t_a`: 900 is above the 625 seconds the baselines of
-  500 checks of 4 ReplicaSets take with every `get` answered within 312.5 ms and the run loop's own
-  work under 312.5 ms a tick, and above the 770 seconds they take with bar 5's tick of 1 second
-  (below). This deadline is the ADR author's design, added after the fourth review. So `B` is as of
-  a read that ended after kausa accepted the record, never a cached value up to 600 seconds older: a
-  rollback made before that read is in `B`, and an `observed` is a change seen after `t_a`. That
-  read can have started before the acceptance, by `on_pod`, the fact slot, or the read slot for
-  another check, since a cache entry keeps the `Instant` of its insert (`:1951`), not of its `get`'s
-  start; its answer can then predate the acceptance by at most `OWNER_LOOKUP_TIMEOUT`, 5 seconds
-  (`:89`), which bounds the whole `get`, its body included (`:1941`), and a rollback made in those
-  seconds, after the API server answered, is not in `B` and can be reported `observed`. That window
-  is accepted, the ADR author's choice: `observed` says a change was seen after `t_a`, not when it
-  was made or by whom, and taking only a `get` started after acceptance would need each owner cache
-  entry, which `on_pod` and the fact slot share, to keep its `get`'s start too, 16 bytes more an
-  entry. The 5-second bound is read in source only ("Not verified").
+  (`src/run.rs:2236-2240`, `:2314`), and until `t_a` is taken the field of `t_a` holds the
+  acceptance, from which the 900 seconds below also count (Costs). `B` comes from those answers,
+  taken into its 4 places at the first tick that finds each one done, and `t_a` is the first tick
+  after the last of them. A read that fails, or answers with another UID than the Pod's
+  `ownerReference` or with no whole-number revision, makes the check `not-checkable`. A name the
+  owner lookup refuses (0028's point 3: not a DNS-1123 subdomain of at most 253 characters, or in a
+  namespace that is not a DNS-1123 label) is never listed and is a read that fails, with no request.
+  A non-terminal Pod whose controller reference is not a ReplicaSet, or that has none, adds no name:
+  it has no ReplicaSet whose revision could go into `B`. `C` treats it as decided false at every
+  tick (below), since no revision of it can be known, so it can hold the check from `observed` but
+  never give one; a set with no name at all is `not-checkable` at once.
+  A check whose forced reads have not all ended 900 seconds after its acceptance is `not-checkable`
+  then, with no `t_a`: 900 is above the 625 seconds the baselines of 500 checks of 4 ReplicaSets
+  take with every `get` answered within 312.5 ms and the run loop's own work under 312.5 ms a tick,
+  and above the 770 seconds they take with bar 5's tick of 1 second (below). This deadline is the
+  ADR author's design, added after the fourth review. So `B` is as of a read that ended after kausa
+  accepted the record, never a cached value up to 600 seconds older: a rollback made before that
+  read is in `B`, and an `observed` is a change seen after `t_a`. That read can have started before
+  the acceptance, by `on_pod`, the fact slot, or the read slot for another check, since a cache
+  entry keeps the `Instant` of its insert (`:2314`), not of its `get`'s start; its answer can then
+  predate the acceptance by at most `OWNER_LOOKUP_TIMEOUT`, 5 seconds (`:99`), which bounds the
+  whole `get`, its body included (`:2295`), and a rollback made in those seconds, after the API
+  server answered, is not in `B` and can be reported `observed`. That window is accepted, the ADR
+  author's choice: `observed` says a change was seen after `t_a`, not when it was made or by whom,
+  and taking only a `get` started after acceptance would need each owner cache entry, which `on_pod`
+  and the fact slot share, to keep its `get`'s start too, 16 bytes more an entry. The 5-second bound
+  is read in source only ("Not verified").
 - **`C` decided, or not.** At a tick `C` holds when every non-terminal Pod's revision is known and
   not in `B`. It is decided false when no Pod is non-terminal, when one has a controller reference
   that is not a ReplicaSet, or when one's known revision is in `B`; otherwise it is not decided,
@@ -388,7 +400,7 @@ seconds each with an API server that does not answer. So:
   next read comes after the window ends: the class of a stale entry ("A window shorter than 20
   minutes", in Alternatives), and one reason `not-observed` does not say that nobody acted. These
   waits hold with every `get` answered within 312.5 ms and the run loop's own work under 312.5 ms a
-  tick: the tick's body is synchronous (`src/run.rs:1636`) and runs inside the `select!` (`:1090`),
+  tick: the tick's body is synchronous (`src/run.rs:1899`) and runs inside the `select!` (`:1226`),
   and while it, the evaluation of `C` or `on_pod`'s awaited lookups hold the loop, the slot starts
   no `get`, so with h seconds of that work a tick starts at most 1 + ⌊(5 − h) / 0.3125⌋ reads, and
   at most 16. With bar 5's tick of up to 1 second, 13: the baselines of 500 checks take 77 ticks,
@@ -455,7 +467,10 @@ tick. The record of an end is:
 - the log lines `incident closed` and `incident outcome`, through `log.rs`, at `info`, with the
   fields of the message;
 - the metrics of point 6;
-- with notifications on, the messages of point 4.
+- with notifications on, the messages of point 4. An outcome check needs
+  `incidents.reportRemediations`, which kausa refuses to start without `--notify-url-file`
+  (`src/main.rs:587-589`), so outcomes always come with notifications on; closings may come
+  without them.
 
 ### 4. The messages
 
@@ -524,31 +539,46 @@ of the Incident, never read back.
 - **One bound for both, their own.** At most the value of `--notify-max-per-hour` of `closed` and
   `outcome` messages together start in any 60 minutes, counted apart from the `detected` and the
   `remediation` messages; no new flag. Over it a message is not sent, counted as `capped` and
-  logged as `incident end capped` at most once an hour.
-- **In the queue they rank below `remediation` on the way in, with it on the way out.** On the way
-  in, when the queue of 16 is full, the oldest queued end message is dropped first, whatever
-  arrives; with none queued, a new end message drops itself; only then does 0028's rule for
-  `remediation` apply (the oldest queued `remediation` dropped, or a new one dropping itself), and
-  then 0027's (`src/notify.rs:478-494`). So an end message never evicts a `remediation`: a closing
-  can be caused by whoever writes Events, a `remediation` only by a record that the two controllers
-  write. The rule is one more `position` search before the one the push already does
-  (`src/notify.rs:483`). It qualifies the sentence of 0028's `Update` of 0015 that "in the queue a
-  `remediation` never evicts another message": it evicts an end message. 0028's point 6, "a
-  `remediation` never evicts a `detected` or an `explained` message", holds. Any message that
-  arrives with the queue full evicts a queued end message first, a `detected` message included,
-  since the `detected` bound applies when a message is taken, not when it is queued
-  (`src/notify.rs:473-494`, `:543`). On the way out, after the owed `capped` message when it is due,
-  `take_next` takes the oldest message that is neither of the three, and the oldest of the three
-  only when no `detected` and no `explained` message is queued. **Among the three, arrival order:**
-  the queue is one `VecDeque` taken with `pop_front` (`src/notify.rs:524-559`), and nothing in its
-  shape asks for another order. So a `detected` or an `explained` message waits for an end message
-  only when one is being sent as it arrives, at most 10 + 30 + 10 = 50 seconds, as 0028's point 6
-  computes for `remediation` (`TIMEOUT`, `src/notify.rs:57`; `RETRY_WAIT`, `src/notify.rs:70`). A
-  dropped end message is counted and logged as `incident end dropped` at most once an hour.
+  logged as `incident end capped` at most once an hour. It is the cap of their class in the queue.
+- **In the queue they are one class, `End`, ranked after `remediation`.** 0028's code splits the
+  queue of 16 (`QUEUE_LIMIT`, `src/notify.rs:37`) into two parts that share its entries: the
+  `detected` and `explained` messages, and the messages of the lower classes (`LowClass`,
+  `:442-451`), which are ranked by their order and each keep their own cap on
+  `--notify-max-per-hour`, their own outcomes and their own `dropped` and `capped` lines (`Lower`,
+  `:521-529`). At `dcd209a` the one lower class is `Remediation`. This ADR adds `End`, for `closed`
+  and `outcome` together, after it; `evict_low` and `take_low` do not change, since they rank by
+  that order:
+  - **On the way in,** when the two parts hold 16 messages, the oldest queued message of the
+    lowest class queued is dropped, if that class ranks no higher than the one that arrives, and a
+    `detected` or an `explained` message ranks above every lower class (`evict_low`, `:832-851`,
+    called by `enqueue` at `:634` and by `enqueue_low` at `:873`). So any message that arrives with
+    the queue full evicts the oldest queued end message first, a `detected` message included,
+    since the `detected` bound applies when a message is taken, not when it is queued
+    (`:628-662`, `:700-712`); with no end message queued, a new end message drops itself and a
+    `remediation` follows 0028's rule; an end message never evicts a `remediation`, a `detected`
+    or an `explained` message.
+  - **On the way out,** after the owed `capped` message when it is due, `take_next` takes the
+    `detected` and `explained` messages (`:682-717`), and `take_low` takes a message of a lower
+    class only when none of them is queued: the oldest of the highest class queued, so every queued
+    `remediation` before any end message, each against its own class's cap (`:886-917`).
+  - **Why that place:** a closing can be caused by whoever writes Events, a `remediation` only by
+    a record that the two controllers write, so an end message neither evicts a `remediation` nor
+    leaves before one. **Why a cap of its own:** closings of forged Event incidents would otherwise
+    use up the bound of genuine `remediation` messages ("A bound of its own for each of `closed`
+    and `outcome`", in Alternatives).
+
+  This qualifies the sentence of 0028's `Update` of 0015 that "in the queue a `remediation` never
+  evicts another message": it evicts an end message. 0028's point 6, "a `remediation` never
+  evicts a `detected` or an `explained` message", holds. A `detected` or an `explained` message
+  waits for an end message only when one is being sent as it arrives, at most 10 + 30 + 10 = 50
+  seconds, as 0028's point 6 computes for `remediation` (`TIMEOUT`, `src/notify.rs:57`;
+  `RETRY_WAIT`, `src/notify.rs:70`). A dropped end message is counted and logged as `incident end
+  dropped` at most once an hour.
 - **Neither owes the `capped` message**, for 0028's reason: its text speaks of incidents
-  (`src/notification.rs:170-175`).
-- **The `sent` check of `detected` messages does not apply to them** (`src/notify.rs:474`, `:539`):
-  each is its own kind of item, and the table entry's marks are its only dedup. A test shows it: a
+  (`src/notification.rs:222-229`).
+- **The `sent` check of `detected` messages does not apply to them** (`src/notify.rs:629`, `:697`):
+  they are messages of a lower class, which neither `enqueue` nor `take_next` handles, and the
+  table entry's marks are their only dedup. A test shows it: a
   `closed` message for a fingerprint whose `detected` message was sent is sent.
 - **In any 60 minutes at the default of 30**, the webhook carries at most 30 `detected` + 30
   `remediation` + 30 end messages + 1 `capped`, plus the `explained` messages that the call budget
@@ -579,22 +609,32 @@ the names with the code, the label `outcome` beside `type="outcome"` included:
 All series start at 0 and are shown from the start. `kausa_notifications_total` never counts an
 end message, in any outcome, so its `capped` and `dropped` keep their meaning
 ([Alerts](../reference/alerts.md)); `kausa_notifications_retried_total` does not count them either.
-The queue cleared at the end of a term (`src/run.rs:947-953`) counts its end messages as `dropped`
+The queue cleared at the end of a term (`src/run.rs:1023-1030`) counts its end messages as `dropped`
 in their own counter, not in `kausa_notifications_total`.
+
+Two gauges of the tick, with `reportEnd` only, so that with every switch off the exposition stays
+the same byte for byte: `kausa_tick_last_start_timestamp_seconds`, the Unix time, with its
+fraction, at which the last tick started its work, and `kausa_tick_last_duration_seconds`, the
+seconds that work took; both are set at the end of each tick, and neither is shown before the
+first. They are what bar 5 reads, by scraping `/metrics` once a second: the duration as it is, and
+the time from one tick to the next as the difference of two successive start times, which a scrape
+every second sees, since the ticks are 5 seconds apart. Gauges, not a histogram: their bytes are
+fixed, two `f64`, where a histogram adds a series per bucket and still cannot give the time from
+one tick to the next.
 
 ### 7. Switches, restart and failover
 
 | Chart value | Flag | Default | Needs | Effect |
 |---|---|---|---|---|
 | `incidents.reportEnd` | `--report-end` | `false` | `incidents.enabled`, `dryRun: false` | closings: log line, metrics and, with notifications on, `closed` messages |
-| `incidents.outcomeWindowMinutes` | `--outcome-window-minutes` | `60` (20 to 360) | `reportEnd` and `incidents.reportRemediations` | outcome checks and `outcome` messages |
+| `incidents.outcomeWindowMinutes` | `--outcome-window-minutes` | `60` (20 to 360) | `reportEnd` and `incidents.reportRemediations`, which needs notifications on | outcome checks and `outcome` messages |
 
 With every switch at its default nothing changes but `Pods now`, which counts only the Pods of the
 incident's namespace (point 2): no new watch, verb, write, table field or message. kausa refuses to
 start with `--report-end` and `--dry-run`, as with incidents.
 
 Closings exist only for the Incidents of the current term, and checks live in it (the tracker is
-per term: `lead`, `src/run.rs:959-964`):
+per term: `lead`, `src/run.rs:1046-1064`):
 
 - **At the end of a term** (the lease lost, `SIGTERM`), the closings not yet taken and the pending
   checks are counted in `kausa_incident_ends_lost_total` and dropped.
@@ -687,11 +727,11 @@ What each principal gains:
   `observed` instead of `no-pods`; and deleting the Pods closes a state incident with `pods_now: 0`,
   which is true. A Pod in N whose controller `ownerReference` names the Deployment with its real UID
   counts as one of its Pods (`top_owner` keeps such a reference as the Pod carries it,
-  `src/owner.rs:61-63`), and the garbage collector does not delete it, since its owner exists: it
+  `src/owner.rs:122-124`), and the garbage collector does not delete it, since its owner exists: it
   lasts until someone deletes it. A Pod in another namespace counts for nothing in N (point 2).
   While a `rollout-undo` check is pending, a Pod it adds whose controller reference names a
   ReplicaSet kausa cannot read (none, or one with another UID: the lookup fails and `top_owner`
-  keeps the reference, `src/owner.rs:67`) leaves `C` undecided while no other Pod decides it false,
+  keeps the reference, `src/owner.rs:128`) leaves `C` undecided while no other Pod decides it false,
   so the check ends `not-checkable`, never `observed`; each such name costs one `get` per round of
   its check, within the 16 a tick. A name that is not a DNS-1123 subdomain of at most 253 characters
   gets it the same result with nothing more: no request and no entry in the list or the cache
@@ -756,12 +796,13 @@ What each principal gains:
   and at once from point 1's drop times against `t_a`): 16 + 40 + 1 + 1 = 58 bytes, padded to 64, at
   most 80 with the allocator's header and rounding. At most one per Incident, so 500 × 80 = 40,000
   bytes.
-- **The table, at 500 entries:** 383,000 bytes (0028's estimate) + 16,000 + 40,000 = 439,000
-  bytes, 439,000 / 1,048,576 = 0.419 MiB, under 0028's bar 3 of 0.5 MiB = 524,288 bytes by
-  524,288 − 439,000 = 85,288 bytes. The bar is not raised.
+- **The table, at 500 entries:** 392,000 bytes (0028's full table of the longest entries, the
+  figure its bar 3 was accepted on) + 16,000 + 40,000 = 448,000 bytes, 448,000 / 1,048,576 =
+  0.427 MiB, under 0028's bar 3 of 0.5 MiB = 524,288 bytes by 524,288 − 448,000 = 76,288 bytes.
+  The bar is not raised.
 - **The drop times of point 1:** a fixed array of `Option<Instant>`, 16 bytes each on a 64-bit
   target, 3 × (1 + n) entries: at 100 listed namespaces, 3 × 101 = 303 entries, 303 × 16 = 4,848
-  bytes. Keyed by `WatchKey`, which is an `Option<String>` (`src/run.rs:145`), a map would add
+  bytes. Keyed by `WatchKey`, which is an `Option<String>` (`src/run.rs:159`), a map would add
   each key's 24-byte header and a heap copy of the namespace's name of up to 63 bytes, plus the
   map's own overhead, about ten times as much, so the array it is.
 - **This ADR's share:** 16,000 + 40,000 + 4,848 = 60,848 bytes, under 64 KiB = 65,536 bytes by
@@ -775,19 +816,33 @@ What each principal gains:
   server's limit of about 1.5 MiB took about 12 MiB once parsed (0028's Costs, from 0014's `Update
   2026-10-28`), an estimate for a metadata `get`, not measured. The read slot, `on_pod`'s lookup and
   0028's fact slot read have one `get` in flight each, but at most one parse is alive at a time:
-  `src/run.rs` spawns no task, so one task serves the three, kube-client 4.2.0 collects an answer's
+  `src/run.rs` spawns no task, so one task serves the three, kube-client 4.2.1 collects an answer's
   body (`src/client/mod.rs:298`) and then decodes it with no `await` (`:287`), and `controller_of`
-  consumes the metadata with no `await` in between (`src/run.rs:1941-1942`). So about 12 + 3 × 1.5 =
-  16.5 MiB, one parse and the bodies in transit; 3 × 12 = 36 MiB, 18.75 % of the chart's memory
-  limit of 192 MiB (`resources.limits.memory`, `charts/kausa/values.yaml:155`), stays the upper
-  bound bar 5 measures against. The exposure exists today with one, in `on_pod`; 0028 adds the
+  consumes the metadata with no `await` in between (`src/run.rs:2295-2301`). So about 12 + 3 ×
+  1.5 = 16.5 MiB, one parse and the bodies in transit; 3 × 12 = 36 MiB, 18.75 % of the chart's
+  memory limit of 192 MiB (`resources.limits.memory`, `charts/kausa/values.yaml:179`), stays the
+  upper bound bar 5 measures against. The exposure exists today with one, in `on_pod`; 0028 adds the
   second and this ADR the third. Bar 5 measures it.
+- **The `End` class of the notification queue (point 4), apart from bar 4:** it scales with the
+  hourly limit, not with the table, and a run of the table at 500 entries does not fill it, so it is
+  counted apart, as 0028 counted its counters and hour marks apart from its table. Measured on a
+  64-bit target: its cap keeps one `Instant` of 16 bytes per start in the last hour, at
+  `--notify-max-per-hour 3600` 3,600 × 16 = 57,600 bytes, allocated as 4,096 slots, 65,536 bytes,
+  since the `VecDeque` doubles and is never shrunk; at the default of 30, 32 slots, 512 bytes. The
+  queue's lower classes keep +176 bytes inline whether or not the class is used: its `Cap` (64),
+  two more rows of outcomes (2 × 32) and two hour marks (2 × 24). The 18 series of point 6: about
+  3 KiB with the map's nodes, of which 548 bytes are label strings, a hypothesis, not measured.
+  The two gauges of the tick: two `f64` in one `Option`, 24 bytes, whose names and help texts are
+  constants.
+  Queued end messages are boxed, so a queued message stays 152 bytes, and the boxes take at most 16
+  × 224 = 3,584 bytes, the queue's limit of `closed` messages.
 - **CPU:** with at least one check pending, one pass over the Pods kausa holds at each 5-second
   tick, with one map lookup and one comparison of the namespace per Pod: 10,000 of each a tick at
   10,000 Pods. Hashing applies only to the containers of Pods with a check. Not measured (bar 5).
 - **The departures of Context** add no byte: the frozen `first_seen` is a condition in `observe`,
-  the namespace a comparison in `pods_of`, the queue rule a search of the queue of 16. Point 2's
-  revision reads keep nothing for the term either: the revision is in 0028's owner-cache entry.
+  the namespace a comparison in `pods_of`, the queue rule one more class in 0028's ranked queue.
+  Point 2's revision reads keep nothing for the term either: the revision is in 0028's owner-cache
+  entry.
 - **Messages:** at most 2 per Incident, and at most 30 end messages an hour at the default.
 
 ### Conditions of acceptance
@@ -806,20 +861,29 @@ before this ADR is accepted, and after 0028's bars:
    with the switches on.
 4. **0028's table at 500 entries,** each at the longest values with a pending `rollout-undo` check,
    takes at most 0.5 MiB (0028's bar 3, not raised); this ADR's share, by difference with
-   `reportEnd` off, at most 64 KiB, with the drop times at 100 listed namespaces.
+   `reportEnd` off, at most 64 KiB, with the drop times at 32 listed namespaces, the most kausa
+   accepts.
 5. **The tick in kind** with 10,000 Pods and 500 pending `rollout-undo` checks, accepted in one
    tick, takes less than 1 second. The `get`s of `replicasets` that point 2's read slot makes in
-   that hour are counted against its bound, starts at least 312.5 ms apart, also after the run loop
-   was held, with r, the `get`s it starts per tick; the time from each tick to the next stays the
-   tick's own while they run, with the API server answering and with its answers held past 5
-   seconds; and the read slot's size is recorded. Again with 32 checks of 4 ReplicaSets each
+   that hour are counted against its bound, started at least 312.5 ms apart by kausa's clock, also
+   after the run loop was held, which a paused-time test shows; at the API server, at most 16 in
+   any 5 seconds, with the smallest gap between receipts recorded; with r, the `get`s it starts per
+   tick; the time from each tick to the next stays the tick's own while they run, with the API
+   server answering and with its answers held past 5 seconds; and the read slot's size is recorded. Both times are read from point 6's gauges of the
+   tick, scraped once a second: every `kausa_tick_last_duration_seconds` under 1 second, and every
+   difference of two successive `kausa_tick_last_start_timestamp_seconds` within 5 seconds ±
+   250 ms. The tolerance is under the read slot's spacing of 312.5 ms, so one `get` awaited in the
+   run loop would exceed it, and above the jitter of a loop that awaits none, a hypothesis until
+   the bar is run. Two scrapes more than 5 seconds apart may miss a tick, so the difference across
+   them cannot be judged, and the bar holds only with no such pair. Again with 32 checks of 4 ReplicaSets each
    awaiting its baseline and every answer held 2, 3 and 4 seconds, counting the `get`s per name:
    none is sent twice and every baseline completes; and a check whose baseline is not taken 900
    seconds after its acceptance ends `not-checkable`. And the peak memory with a ReplicaSet of about
    1.5 MiB of metadata as one check's, read by the read slot, the fact slot and `on_pod` at once,
    against the chart's limit.
-6. **500 Incidents closing within one minute**, in kind and on the Raspberry Pis: no watch error,
-   relist or restart; the `closed` messages received, plus those counted `failed`, `capped` or
+6. **500 Incidents closing within one minute**, in kind and on the Raspberry Pis: no watch error
+   or restart, and no more relists than the same scenario with `reportEnd` off; the `closed`
+   messages received, plus those counted `failed`, `capped` or
    `dropped`, plus the closings counted `no-incident`, equal the 500 emitted incidents the tracker
    dropped, nothing is counted lost, and no Incident is in two `closed` messages; the `detected`
    messages sent in that hour equal those of the same scenario with `reportEnd` off.
@@ -836,8 +900,11 @@ before this ADR is accepted, and after 0028's bars:
    `source-lost`.
 9. **Killing the leader** during an open `D001` with a pending check gives no `closed` and no
    `outcome` for that Incident. The failure goes on into the new term, whose leader creates its own
-   Incident of the same fingerprint; then the Deployment is fixed by hand, and more than 330 and at
-   most 335 seconds after its last signal the new Incident gets one `closed`.
+   Incident of the same fingerprint; then the Deployment is fixed by hand, and the new Incident
+   gets one `closed`, at the first tick more than 330 s after its last signal, which a unit test
+   shows (`closings_come_at_the_bounds_of_their_basis` in `src/incident.rs`); in kind, the close's
+   gap to the last signal over 330 s and the tick before it at most 330 s, within the tick's
+   250 ms tolerance of point 5.
 10. **31 acting Remediations within an hour,** written by a test principal, give 30 `outcome`
     messages and 1 counted `capped`, and change no `detected` count. The scenario: `W` at 20; 31
     `D001` Incidents created before the hour, whose failures go on through it, so that no
@@ -849,6 +916,53 @@ before this ADR is accepted, and after 0028's bars:
 12. **A Pod in another listed namespace M** whose controller `ownerReference` names the
     Deployment of an Incident in N, with its UID, changes nothing in N's outcome check, in its
     `pods_now` or in its `Pods now`.
+
+### Readings of the implementation
+
+Where the text above is silent, the implementation chose as follows (status as of 2026-12-07):
+
+- **A drop after the last signal.** The `403` drop and the incident's last signal are
+  compared by age. The age of the last signal, the tick's time minus `last_signal_at`, is set
+  against how long ago each drop of the detection's kinds in the Incident's namespace was. A drop
+  less long ago came after the signal, and the closing is `source-lost`.
+- **`recorded`.** When several values could apply, the first in this order wins:
+  `not-read`, then `yes`, then `source-missing`, then `no`.
+- **`pods_now`.** A target with no UID is no Pod's owner kausa can name, so its
+  `pods_now` is 0.
+- **Closings lost at a term's end.** They are the entries created in the ending term
+  that have no closing taken yet. `D008` is left out, since it is never closed. A second end of
+  the same term counts 0.
+- **`source-lost` for a check.** A check ends `source-lost` when the Pods watch of its
+  namespace last dropped its records on a `403` after `t_a`.
+- **`incident closed`.** The log line's fields are the JSON body of the `closed`
+  message.
+- **`incident end lost`.** It is a warning line `{"closed": n, "outcome": m}`, logged at
+  most once an hour per process, across terms, and only when `n + m` is above 0. The checks lost
+  when a table entry is dropped after 6 hours for a new one are logged on the same line.
+- **An error exit.** A term that ends with an error counts nothing as lost.
+- **Where the checks live.** They are kept in the Incidents beside 0028's table, one per
+  table slot, only with both reports on.
+- **The lower classes.** The notification queue sends its lower classes when either the
+  remediation report or the end report is on.
+- **SIGTERM.** The Lease is released at SIGTERM even when writing the lost line fails.
+- **When a check starts.** A check starts when its record is accepted, in the run loop's
+  handling of the Remediation, from the Pods held at that moment.
+- **Actions with no outcome.** An action that has no outcome on its detection has its
+  outcome taken at acceptance, so it is never checked. The end of a term takes the outcome of
+  every entry of the table, its record accepted or not, so no check starts in a later term, also
+  for a record accepted after the relist of a later term.
+- **The window.** No flag sets the window yet, so it defaults to 60 minutes.
+- **A moved entry.** The `outcome` count of `kausa_incident_ends_total` is skipped when
+  the table slot no longer holds the check's entry.
+- **The container.** The hash of the failing container is kept when the Incident is
+  created.
+- **A ReplicaSet two checks need.** The tick lists the name once, for the first check in
+  the order, and the other check takes its next name. The one read counts for both checks, since
+  each reads the shared cache entry. So no name is read twice in a round.
+- **The spacing.** The spacing is kept on tokio's clock. A name is in flight from the
+  start of its `get`, not while it waits for the spacing. The list kept between two ticks is
+  served in order, and the next tick's list replaces it. A listed name whose check has ended
+  since, also outside the tick, is dropped unread.
 
 ### Not verified
 
@@ -891,7 +1005,7 @@ Each was read in source or documentation only, or not derived; the bar or test t
   `D011`.
 - **That a `403` drop and its relist behave as `on_watch_error` says.** Bar 8.
 - **That a forced read's answer predates the acceptance by at most 5 seconds,** read in source only:
-  `OWNER_LOOKUP_TIMEOUT` wraps the whole `get_metadata` (`src/run.rs:1941`), and kube-client 4.2.0
+  `OWNER_LOOKUP_TIMEOUT` wraps the whole `get_metadata` (`src/run.rs:2295`), and kube-client 4.2.1
   collects the body inside it (`src/client/mod.rs:298`). A unit test of the read slot with a lookup
   whose `get` starts before the acceptance and answers after it, and bar 7's row `D001`.
 - **That the garbage collector leaves a Pod in N whose controller `ownerReference` names the
@@ -913,10 +1027,11 @@ Each was read in source or documentation only, or not derived; the bar or test t
   with the first one's UID; then send `status: null` with a rule on `status`. The decision does not
   depend on them.
 - **The layout of `Instant`, the baseline and the allocator's rounding,** behind the 32 and 80
-  bytes, and 0028's 383,000 bytes on which the margin sits. Bar 4, and 0028's bar 3.
+  bytes. 0028's 392,000 bytes, on which the margin sits, come from its unit test, not from RSS
+  (0028's acceptance `Update`). Bar 4, and 0028's bar 3.
 - **The tick's CPU with 500 pending checks at 10,000 Pods.** Bar 5.
-- **The end bound and the queue rank,** new code: the queue ranks two kinds today. Unit tests, and
-  bars 6 and 10.
+- **The end bound and the queue rank,** one more class in 0028's ranked queue, which holds one
+  today (`LowClass`, `src/notify.rs:449-451`). Unit tests, and bars 6 and 10.
 - **Nothing above is measured.**
 
 ## Consequences

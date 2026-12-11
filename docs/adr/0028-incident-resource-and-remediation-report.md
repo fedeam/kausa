@@ -1315,3 +1315,7 @@ reaches kausa, and kurita may propose for it in between, so a Remediation read t
 entry and be ignored as `incident-unknown`. A create whose answer is lost, or comes after the 10
 seconds, while the server stored the Incident inserts no entry (point 1), and a Remediation of that
 Incident is still ignored as `incident-unknown`; kausa does not read the Incident back.
+
+Update 2026-12-07: 0029, still proposed, now has end messages leave after `remediation` messages
+by class rank (`take_low`, `src/notify.rs:886-917`), not in arrival order with them; the sentence
+of the update of 2026-11-24 above about arrival order no longer describes 0029.

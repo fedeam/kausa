@@ -136,6 +136,13 @@ spec:
             {{- if include "kausa.reportsRemediations" . }}
             - --report-remediations
             {{- end }}
+            {{- if include "kausa.reportsEnd" . }}
+            - --report-end
+            {{- end }}
+            {{- if include "kausa.checksOutcomes" . }}
+            - --outcome-window-minutes
+            - {{ include "kausa.outcomeWindowMinutes" . | quote }}
+            {{- end }}
             {{- if $notifies }}
             {{- $format := include "kausa.notifyFormat" . }}
             - --notify-url-file

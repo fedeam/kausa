@@ -14,6 +14,10 @@ with `--leader-lease` (the chart's `replicaCount: 2`), a merge patch of the `spe
 With `--report-remediations` as well (off by default; in the code as of 2026-11-28, not released),
 it reads kurita's Remediations and posts what kurita proposed for each of its Incidents; it never
 acts on one.
+With `--report-end` (off by default; in the code as of 2026-12-07, proposed in 0029, not released,
+measured in kind on 2026-12-10 and not yet on the Raspberry Pis), it also logs and posts when it
+stopped seeing an Incident's failure and, with the remediation report, whether the change of
+kurita's proposed action was seen; never that the failure is resolved.
 
 Status as of 2026-11-24: **in development** (pre-alpha). The four implementation weekends of v0.1
 are done: `kausa run` watches Pods and Warning events, groups failures by
@@ -147,8 +151,9 @@ checks](how-to/develop.md).
   Raspberry Pi](research/2026-11-30-incident-resource-on-raspberry-pi.md): 0028's bars on three
   Raspberry Pi 4 and the oldest k3s; [The Incident resource in
   kind](research/2026-12-07-incident-resource-in-kind.md): 0028's bars in kind, with 10,000 Pods
-  and the table at 500; [Slack and Telegram for
-  notifications](research/2026-10-28-slack-and-telegram-for-notifications.md).
+  and the table at 500; [The end report in
+  kind](research/2026-12-10-incident-end-report-in-kind.md): 0029's bars in kind; [Slack and
+  Telegram for notifications](research/2026-10-28-slack-and-telegram-for-notifications.md).
 - [ARCHITECTURE.md](../ARCHITECTURE.md): the map of the code, its invariants and the path of each
   kind of change.
 - [Architecture](explanation/architecture.md): the planned pipeline, the model call, cost
@@ -174,6 +179,8 @@ checks](how-to/develop.md).
   report](how-to/measure-incidents.md): the scripts for 0028's conditions of acceptance and the
   API server probes of its "Not verified" section, what each creates and removes, and what each
   figure means against its bar.
+- [Measure the end report](how-to/measure-ends.md): `tests/bench/measure-ends.sh`'s modes for
+  0029's conditions of acceptance, which scripts cover bars 1 to 4, and what each mode prints.
 - [Install kausa with Helm](how-to/install-with-helm.md) and the [Helm
   chart](reference/helm-chart.md) values; [0010. Ship a static binary on distroless, with a Helm
   chart, built in CI and not published yet](adr/0010-packaging.md); [0011. Scan the code with
@@ -257,4 +264,6 @@ checks](how-to/develop.md).
   Pi](journal/2026-12-07-the-remediation-report-in-kind.md): kurita's CustomResourceDefinition as
   the e2e fixture, the report's kind cases run and five faults of the test fixed, 0028's
   conditions on three Raspberry Pi 4, and later the same day their kind half, with three faults
-  of the measurement scripts fixed.
+  of the measurement scripts fixed;
+  [2026-12-10 — The end report in kind](journal/2026-12-10-the-end-report-in-kind.md): 0029's
+  conditions run in kind, the scripts' faults fixed, and one fix to kausa for a refused watch.
