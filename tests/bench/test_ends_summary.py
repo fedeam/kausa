@@ -214,7 +214,7 @@ class Bar5(unittest.TestCase):
     precondition that one tick accepted the 500 checks."""
 
     def judge(self, gets, made=None, held_ticks=False, long_tick=None, throttled=None,
-              hold=True):
+              hold=True, completed=True):
         run = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", run], check=True))
         held = T0 + 300
@@ -226,11 +226,13 @@ class Bar5(unittest.TestCase):
             sink.write(f"stop {held} cont {held + 15}\n" if hold else "")
         write_lines(os.path.join(run, "audit.jsonl"), [
             {"verb": "get", "resource": "replicasets", "namespace": "bench0029-failing-0",
-             "name": f"rs-{i}", "received": rfc3339(at)} for i, at in enumerate(gets)])
-        # By default the 500 Remediations are created within 2 seconds of the tick at T0 + 5.
+             "name": f"rs-{i % 500}", "received": rfc3339(at)} for i, at in enumerate(gets)])
+        # By default the 500 Remediations are created within 2 seconds of the tick at T0 + 5,
+        # each completed 2 ms after it was received.
         made = [T0 + 5.1 + i * 0.004 for i in range(500)] if made is None else made
         write_lines(os.path.join(run, "creates.jsonl"), [
-            {"namespace": f"bench0029-failing-{i}", "name": f"kurita.{i}", "received": rfc3339(at)}
+            {"namespace": f"bench0029-failing-{i}", "name": f"kurita.{i}", "received": rfc3339(at),
+             **({"completed": rfc3339(at + 0.002)} if completed else {})}
             for i, at in enumerate(made)])
         if throttled is not None:
             # cpu.stat once a second, each reading the counters at its time: 10 periods a
@@ -285,21 +287,18 @@ class Bar5(unittest.TestCase):
             "held (")], lines)
         self.assertTrue([line for line in lines if "owner lookup, which" in line], lines)
 
-    def test_the_first_get_after_the_last_create_is_recorded_as_accept_lag(self):
+    def test_the_first_get_after_the_last_create_is_recorded(self):
         # The last create at T0 + 7.096, the tick at T0 + 10, the first get at T0 + 10.
         status, lines = self.judge(self.reads())
-        self.assertIn("RECORD: ACCEPT_LAG: the first get of replicasets 2.904 s after the last "
-                      "create of a Remediation, 0.000 s after the tick start before it; not "
-                      "held, at most 1 s", lines)
-        status, lines = self.judge([T0 + 7.5] + self.reads())
-        self.assertIn("RECORD: ACCEPT_LAG: the first get of replicasets 0.404 s after the last "
-                      "create of a Remediation, 2.500 s after the tick start before it; held, "
-                      "at most 1 s", lines)
+        self.assertIn("RECORD: the first get after the creates: the first get of replicasets "
+                      "2.904 s after the last create of a Remediation, 0.000 s after the tick "
+                      "start before it, the wait for the next tick, not the watch's delivery",
+                      lines)
 
-    def test_no_get_after_the_last_create_leaves_accept_lag_not_shown(self):
+    def test_no_get_after_the_last_create_is_recorded_not_shown(self):
         status, lines = self.judge([T0 + 1, T0 + 2])
-        self.assertIn("RECORD: ACCEPT_LAG: not shown, no get of replicasets after the last "
-                      "create of a Remediation", lines)
+        self.assertIn("RECORD: the first get after the creates: not shown, no get of replicasets "
+                      "after the last create of a Remediation", lines)
 
     def test_no_get_after_the_hold_leaves_its_clause_not_shown(self):
         held = T0 + 300
@@ -339,25 +338,65 @@ class Bar5(unittest.TestCase):
 
     def test_remediations_created_within_one_tick_pass_the_precondition(self):
         status, lines = self.judge(self.reads())
-        self.assertIn("PASS: 500 checks accepted in one tick (their Remediations created over "
-                      "1.996 s, so accepted over 1 tick)", lines)
+        self.assertIn("PASS: 500 checks accepted in one tick (the creates completed 2.902 s "
+                      "before the first get, which came 0.000 s after the first tick start after "
+                      "the last create; 500 ReplicaSets got, their first gets over 249.500 s "
+                      "with no pause longer than 5 s but across a hold, the longest 0.500 s)",
+                      lines)
         self.assertEqual(status, 0, lines)
 
-    def test_remediations_created_across_a_tick_leave_the_bar_unmet(self):
-        # 500 creates 20 ms apart take 10 seconds: the ticks at T0 + 10 and T0 + 15 start
-        # between them.
-        status, lines = self.judge(self.reads(), [T0 + 5.1 + i * 0.02 for i in range(500)])
-        self.assertIn("UNMET: 500 checks accepted in one tick (their Remediations created over "
-                      "9.980 s, so accepted over 3 ticks)", lines)
+    def unmet(self, lines, reason):
+        self.assertIn(f"UNMET: 500 checks accepted in one tick ({reason})", lines)
         self.assertFalse([line for line in lines if line.startswith("PASS: ")], lines)
         self.assertTrue([line for line in lines if line.startswith("UNMET: every ")], lines)
+
+    def test_remediations_created_across_a_tick_leave_the_bar_unmet(self):
+        # 500 creates 20 ms apart take 10 seconds, and the read slot's first get, in the tick at
+        # T0 + 10, comes before the last of them: an earlier tick accepted the first checks.
+        status, lines = self.judge(self.reads(), [T0 + 5.1 + i * 0.02 for i in range(500)])
+        self.unmet(lines, "the last create completed 5.082 s after the first get; the first get "
+                          "not between the first tick start after the last create and the next "
+                          "(-10.000 s from the first)")
         self.assertEqual(status, 1, lines)
 
-    def test_a_tick_a_moment_after_the_last_create_counts(self):
-        # The last create comes 0.5 s before the tick at T0 + 10, whose work may run first.
-        status, lines = self.judge(self.reads(), [T0 + 9.5 - i * 0.004 for i in range(500)])
-        self.assertTrue([line for line in lines if line.startswith("UNMET: 500 checks")], lines)
+    def test_a_create_completed_after_the_first_get_leaves_the_bar_unmet(self):
+        made = [T0 + 5.1 + i * 0.004 for i in range(499)] + [T0 + 9.999]
+        status, lines = self.judge(self.reads(), made)
+        self.unmet(lines, "the last create completed 0.001 s after the first get")
         self.assertEqual(status, 1, lines)
+
+    def test_creates_with_no_completion_time_leave_the_bar_unmet(self):
+        status, lines = self.judge(self.reads(), completed=False)
+        self.unmet(lines, "500 creates with no completion time in creates.jsonl")
+        self.assertEqual(status, 1, lines)
+
+    def test_a_first_get_a_tick_late_leaves_the_bar_unmet(self):
+        # The reads start in the tick at T0 + 15, the second after the last create.
+        status, lines = self.judge([t + 5 for t in self.reads()])
+        self.unmet(lines, "the first get not between the first tick start after the last create "
+                          "and the next (+5.000 s from the first)")
+        self.assertEqual(status, 1, lines)
+
+    def test_fewer_replicasets_than_checks_leave_the_bar_unmet(self):
+        status, lines = self.judge(self.reads()[:499])
+        self.unmet(lines, "499 ReplicaSets got, not 500")
+        self.assertEqual(status, 1, lines)
+
+    def test_a_pause_among_the_first_gets_leaves_the_bar_unmet(self):
+        # The first gets pause 6 seconds after T0 + 100, away from the hold: a later tick
+        # accepted the checks read after it.
+        reads = [t if t <= T0 + 100 else t + 5.5 for t in self.reads()]
+        status, lines = self.judge(reads)
+        self.unmet(lines, f"a pause of 6.000 s after the first get at {T0 + 100:.3f}")
+        self.assertEqual(status, 1, lines)
+
+    def test_a_pause_across_the_hold_does_not_count(self):
+        # The first gets run on into the hold at T0 + 300, which pauses them 20 seconds.
+        reads = [T0 + 10 + i * 0.6 for i in range(1000)]
+        reads = [t if t < T0 + 300 else t + 20 for t in reads]
+        status, lines = self.judge(reads)
+        self.assertTrue([line for line in lines if line.startswith(
+            "PASS: 500 checks accepted in one tick (") and "the longest 0.600 s)" in line], lines)
 
     def test_missing_creates_leave_the_bar_unmet(self):
         status, lines = self.judge(self.reads(), [])

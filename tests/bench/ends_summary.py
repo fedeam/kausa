@@ -388,36 +388,67 @@ def creates(args):
                           "received": received, "completed": event.get("stageTimestamp")}))
 
 
-# A check starts when kausa takes its Remediation from the watch, after its create: the watch's
-# delivery, a hypothesis, and at most the tick under way, which bar 5 bounds under 1 second.
-ACCEPT_LAG = 1.0
-
-
-def one_tick(run, checks):
-    """Bar 5's precondition, that the checks were accepted in one tick, from the creates of their
-    Remediations (creates.jsonl) and the tick starts the gauge gave (metrics-1hz.txt). The ticks
-    they spread over are those starting between the first create and a second after the last,
-    plus the one under way; with more than one, the precondition is not met."""
-    made = sorted(parse_time(e["received"]) for e in lines(os.path.join(run, "creates.jsonl")))
+def one_tick(run, checks, prefix, spans):
+    """Bar 5's precondition, that the checks were accepted in one tick, from the audit log: the
+    creates of their Remediations (creates.jsonl), kausa's gets of replicasets (audit.jsonl) and
+    the tick starts the gauge gave (metrics-1hz.txt). kausa logs no acceptance and paces the
+    checks' reads, so the first get of each ReplicaSet spreads over many ticks by design. The
+    checks were accepted in one tick when every create completed before kausa's first get; that
+    get came between the first tick start after the last create and the next; at least `checks`
+    ReplicaSets were got; and their first gets followed one another with no pause longer than a
+    tick but across a hold of the run loop. A Remediation the watch delivers after that tick
+    started would be accepted a tick later, which the audit log cannot show: a hypothesis."""
+    made = list(lines(os.path.join(run, "creates.jsonl")))
     seen, _ = ticks(os.path.join(run, "metrics-1hz.txt"))
     starts = sorted({start for _, start, _ in seen})
-    if len(made) != checks or not starts:
+    first = {}
+    for event in sorted(lines(os.path.join(run, "audit.jsonl")),
+                        key=lambda e: parse_time(e["received"])):
+        if (event.get("verb") == "get" and event.get("resource") == "replicasets"
+                and (event.get("namespace") or "").startswith(prefix)):
+            first.setdefault((event["namespace"], event.get("name")),
+                             parse_time(event["received"]))
+    gets = sorted(first.values())
+    text = f"{checks} checks accepted in one tick"
+    if len(made) != checks or not starts or not gets:
         UNMET.append("one tick")
-        print(f"UNMET: {checks} checks accepted in one tick ({len(made)} creates of Remediations "
-              f"in creates.jsonl, {len(starts)} tick starts scraped)")
+        print(f"UNMET: {text} ({len(made)} creates of Remediations in creates.jsonl, "
+              f"{len(starts)} tick starts scraped, {len(gets)} ReplicaSets got)")
         FAILED.append("one tick")
         return
-    within = [s for s in starts if made[0] < s <= made[-1] + ACCEPT_LAG]
-    spread = len(within) + 1
-    text = (f"{checks} checks accepted in one tick (their Remediations created over "
-            f"{made[-1] - made[0]:.3f} s, so accepted over {spread} tick"
-            f"{'s' if spread > 1 else ''})")
-    if spread > 1:
+    unmet = []
+    received = max(parse_time(e["received"]) for e in made)
+    untimed = sum(1 for e in made if not e.get("completed"))
+    if untimed:
+        unmet.append(f"{untimed} creates with no completion time in creates.jsonl")
+    else:
+        completed = max(parse_time(e["completed"]) for e in made)
+        if completed >= gets[0]:
+            unmet.append(f"the last create completed {completed - gets[0]:.3f} s after the "
+                         "first get")
+    after = [t for t in starts if t > received]
+    if not after:
+        unmet.append("no tick start scraped after the last create")
+    elif not (after[0] <= gets[0] and (len(after) < 2 or gets[0] < after[1])):
+        unmet.append("the first get not between the first tick start after the last create and "
+                     f"the next ({gets[0] - after[0]:+.3f} s from the first)")
+    if len(gets) < checks:
+        unmet.append(f"{len(gets)} ReplicaSets got, not {checks}")
+    pauses = [(b - a, a) for a, b in zip(gets, gets[1:])
+              if not any(a < cont and b > stop for stop, cont in spans)]
+    longest = max(pauses, default=(0.0, None))
+    if longest[0] > TICK:
+        unmet.append(f"a pause of {longest[0]:.3f} s after the first get at {longest[1]:.3f}")
+    if unmet:
         UNMET.append("one tick")
         FAILED.append("one tick")
-        print("UNMET: " + text)
+        print(f"UNMET: {text} ({'; '.join(unmet)})")
     else:
-        print("PASS: " + text)
+        print(f"PASS: {text} (the creates completed {gets[0] - completed:.3f} s before the "
+              f"first get, which came {gets[0] - after[0]:.3f} s after the first tick start "
+              f"after the last create; {len(gets)} ReplicaSets got, their first gets over "
+              f"{gets[-1] - gets[0]:.3f} s with no pause longer than {TICK:.0f} s but across a "
+              f"hold, the longest {longest[0]:.3f} s)")
 
 
 # Bar 1's normalisation, applied to both phases alike: what differs between two runs of one
@@ -793,8 +824,8 @@ def bar5(args):
     cpu-stat-1hz.txt (the cgroup's cpu.stat, when read).
     With the checks accepted over more than one tick, every clause that holds prints UNMET."""
     run = args.run
-    one_tick(run, args.checks)
     spans = held_spans(os.path.join(run, "loop-held.txt"))
+    one_tick(run, args.checks, args.prefix, spans)
     tick_starts = tick_clauses(os.path.join(run, "metrics-1hz.txt"), spans)
     gets = [parse_time(e["received"]) for e in lines(os.path.join(run, "audit.jsonl"))
             if e.get("verb") == "get" and e.get("resource") == "replicasets"
@@ -843,20 +874,21 @@ def bar5(args):
 
 
 def accept_lag(run, gets, tick_starts):
-    """A RECORD of ACCEPT_LAG from the audit log: the first get of replicasets after the last
-    create of a Remediation, and the tick start before that get. "held" only within ACCEPT_LAG."""
+    """A RECORD from the audit log: the first get of replicasets after the last create of a
+    Remediation, and the tick start before that get. The read slot's first get comes in a tick,
+    so the figure is the wait for the next tick after the creates, not the watch's delivery."""
     made = sorted(parse_time(e["received"]) for e in lines(os.path.join(run, "creates.jsonl")))
     later = sorted(t for t in gets if made and t > made[-1])
     if not later:
-        record("ACCEPT_LAG: not shown, no get of replicasets after the last create of a "
-               "Remediation")
+        record("the first get after the creates: not shown, no get of replicasets after the "
+               "last create of a Remediation")
         return
     lag = later[0] - made[-1]
     start = max((s for s in tick_starts if s <= later[0]), default=None)
     tick = "" if start is None else f", {later[0] - start:.3f} s after the tick start before it"
-    record(f"ACCEPT_LAG: the first get of replicasets {lag:.3f} s after the last create of a "
-           f"Remediation{tick}; {'held' if lag <= ACCEPT_LAG else 'not held'}, at most "
-           f"{ACCEPT_LAG:.0f} s")
+    record(f"the first get after the creates: the first get of replicasets {lag:.3f} s after "
+           f"the last create of a Remediation{tick}, the wait for the next tick, not the "
+           f"watch's delivery")
 
 
 def throttling(run):
