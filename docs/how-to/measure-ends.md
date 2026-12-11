@@ -219,7 +219,8 @@ instead of `PASS`, and the summary exits 1. The clauses:
 - every difference of two successive `kausa_tick_last_start_timestamp_seconds` within 5 seconds
   ± 250 ms, the stop excepted;
 - the `get`s in that hour within the slot's bound, and at most 16 received in any 5 seconds, also
-  in the 60 seconds after the loop was held.
+  in the 60 seconds after the loop was held; with no `get` in those 60 seconds, that part prints
+  `NOT SHOWN`.
 
 The spacing of 312.5 ms is bounded by kausa's clock (ADR 0029's bar 5): kausa takes a read's start
 when it schedules it and the request leaves on its first poll, so the API server's receipts can
@@ -234,7 +235,12 @@ suspended laptop) moves a difference by the step, so it invalidates that clause 
 whatever it printed. The same holds for `bar5-held`, whose kausa reads the host's clock. A
 standby shows no tick gauge: kausa clears both at a step-down, until its next term's first tick.
 
-Recorded: r, the `get`s started per tick, and memory `before` and after the acceptance. kausa
+Recorded: r, the `get`s started per tick, memory `before` and after the acceptance, and
+`ACCEPT_LAG`: the first `get` of `replicasets` in the audit log after the last create, from that
+create and from the tick start before it, marked held only within 1 second. In the runs at
+`530bd3f` that `get` came 18 and 21 ms after a tick start, as the read slot's first: the figure
+includes the wait for that tick, not the watch's delivery alone, so the precondition's 1 second
+stays a hypothesis. kausa
 exposes no figure of the read slot's size: the summary records the RSS difference across the
 acceptance, which includes the table's 500 entries. The audit log cannot tell the read slot's
 `get`s from the owner lookups': both are the same metadata `get` of the same ReplicaSet by the
@@ -371,8 +377,17 @@ Deployment is then undone by hand. The clauses: no
 tick more than 330 seconds after its last signal: the gap over 330 seconds and the tick before it
 at most 330 seconds plus 250 ms. The summary takes both ends from kausa's log stamps, to the
 nanosecond: the close's line, and the line that logged the Incident plus 5 seconds for each tick
-between it and the last signal. The close's own fields, floored to the second, can read 330 or
-336 for a close on time, so they are only recorded. A message names no Incident: the summary
+between it and the last signal. The tick before the close is nominal, the gap less 5 seconds:
+kausa logs nothing at a tick without news, so no line stamps it. The close's own fields, floored
+to the second, can read 330 or 336 for a close on time, so they are only recorded.
+
+The first clause needs the killed leader's log and evidence of what the kill interrupted. A failed
+`logs --previous` is recorded in `killed-log-failed.txt`. kausa logs no acceptance and has no
+gauge of pending checks, so the script saves the leader's metrics just before the kill into
+`metrics-before-kill.txt`: a remediation notification is queued only for a Remediation kausa
+accepted, and no outcome observed means its check was pending. Without the killed log, without
+those metrics, with no remediation notification sent or with an outcome there, the clause prints
+`NOT SHOWN`. A message names no Incident: the summary
 tells them apart by `first_seen`. About 20 minutes.
 
 ## Bar 10: 31 acting Remediations within an hour
