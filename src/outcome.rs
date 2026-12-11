@@ -1473,8 +1473,12 @@ mod tests {
     #[test]
     fn this_adr_share_of_a_full_table_is_within_bar_4() {
         // Pinned on a 64-bit target. Per entry: 0029's marks beside the table and the pointer to a
-        // pending check; per check: its bytes, which 0029's Costs bound at 80 with the allocator's
-        // header and rounding, not measured here; the drop times of point 1 at 100 namespaces.
+        // pending check; per check: its slot, 80 bytes. The image's allocator is mallocng from
+        // musl 1.2.5 (`MUSL=musl-1.2.5`, Rust's `src/ci/docker/scripts/musl.sh:30`): its in-band
+        // header `IB` is 4 and its `UNIT` 16 (`meta.h:14-15`), and `size_to_class`
+        // (`meta.h:229-238`) takes the 64 bytes of a `Check` to class 4 of `size_classes`
+        // (`malloc.c:12-25`), 5 units, 80 bytes. The groups' headers and meta areas are left out.
+        // The drop times of point 1 at 100 namespaces.
         let marks = size_of::<End>();
         let pointer = size_of::<Option<Box<Check>>>();
         let check = size_of::<Check>();

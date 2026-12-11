@@ -554,7 +554,11 @@ mod tests {
         // 0027 computes 1,583 bytes for an entry that holds the rendered statement, with incidents
         // off; an entry that holds the facts it is rendered from takes less, so a full queue stays
         // under the 1.55 MiB it computes. With incidents on, a full queue stays under the 2 MiB of
-        // 0028's bar 2.
+        // 0028's bar 2. These are the bytes asked; at the slots of the image's allocator, musl
+        // 1.2.5's mallocng (`meta.h:14-15` and `size_to_class`, `meta.h:229-238`, over
+        // `size_classes`, `malloc.c:12-25`), an entry's 10 heap blocks take 1,680 bytes for the
+        // 1,405 asked, and the queue's buffer, over `MMAP_THRESHOLD` (`meta.h:12`), whole pages:
+        // 2,011,136 with 4 KiB pages, still under. The groups' headers and meta areas are left out.
         assert!(off(0).bytes() <= 1583);
         assert!(queue_off.bytes() <= 1_620_992);
         assert!(queue.bytes() <= 2 * 1024 * 1024);
