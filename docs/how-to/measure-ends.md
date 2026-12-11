@@ -396,13 +396,15 @@ kausa logs nothing at a tick without news, so no line stamps it. The close's own
 to the second, can read 330 or 336 for a close on time, so they are only recorded.
 
 The first clause needs the killed leader's log and evidence of what the kill interrupted. A failed
-`logs --previous` is recorded in `killed-log-failed.txt`. kausa logs no acceptance and has no
-gauge of pending checks, so the script saves the leader's metrics just before the kill into
-`metrics-before-kill.txt`: a remediation notification is queued only for a Remediation kausa
-accepted, and no outcome observed means its check was pending. Without the killed log, without
-those metrics, with no remediation notification sent or with an outcome there, the clause prints
-`NOT SHOWN`. A message names no Incident: the summary
-tells them apart by `first_seen`. About 20 minutes.
+`logs --previous` is recorded in `killed-log-failed.txt`, and without the killed log the clause
+prints `NOT SHOWN`. kausa logs no acceptance and has no gauge of pending checks, but a remediation
+notification is queued only for a Remediation kausa accepted, and no outcome observed means its
+check is pending: after the Remediation the script scrapes the leader's metrics every 2 seconds,
+keeping the last scrape in `metrics-before-kill.txt`, and kills the leader only once they show a
+remediation notification sent and no outcome. That is the scenario's premise: without it within 120
+seconds the script kills nothing and writes `not-killed.txt`, and without it in the metrics (no
+metrics, no notification sent, or an outcome) the bar is `UNMET` and the run fails. A message names
+no Incident: the summary tells them apart by `first_seen`. About 20 minutes.
 
 ## Bar 10: 31 acting Remediations within an hour
 
