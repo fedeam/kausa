@@ -864,9 +864,17 @@ bar6_phase() {
     fail "$phase: fewer than 500 Incidents after 40 minutes"
   sleep 30
   echo "$phase: scaling the 500 Deployments to 0"
+  # One kubectl per namespace, all at once. One namespace after another, the signals of each
+  # namespace's 128 Deployments ended over 25 seconds, kubectl's own pacing of its requests (a
+  # hypothesis), and the four over 95, past the 55 seconds the summary's premise allows.
+  local pids=() pid
   for ns in $(k get namespaces -o name | sed -n "s|^namespace/\($PREFIX-$phase-failing-.*\)|\1|p")
   do
-    k -n "$ns" scale deploy --all --replicas=0 >/dev/null
+    k -n "$ns" scale deploy --all --replicas=0 >/dev/null &
+    pids+=("$!")
+  done
+  for pid in "${pids[@]}"; do
+    wait "$pid" || fail "$phase: a scale to 0 failed"
   done
   local deadline=$((SECONDS + 1200))
   sleep 335
