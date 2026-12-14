@@ -4,11 +4,10 @@ The "Conditions of acceptance" of [0029. Report when kausa stopped seeing an inc
 and whether the change of a proposed action was observed, never that the incident was resolved,
 off by default](../adr/0029-incident-end-report.md) were run on 2026-12-09 and 2026-12-10 in kind,
 the half without the Raspberry Pis, and their runs were judged again on 2026-12-11 with the
-summaries' last fixes; bars 5, 6 and 9 were run again on 2026-12-11 with `19b0261`'s scripts.
-One bar is **unmet**, a premise the runs do not show: bar 6's signals ended 85 s apart with its
-four namespaces scaled at once, 95 s one after another, past the 55 s within which its minute can
-be judged. Bars 5 and 9, unmet in their first runs, held when run again. The other bars hold, two
-of them only as computed.
+summaries' last fixes; bars 5, 6 and 9 were run again on 2026-12-11 with `19b0261`'s scripts,
+and bar 6 on 2026-12-14 with `7d87cbd`'s. Bars 5, 6 and 9, unmet in their first runs, held when
+run again: bar 6 once its scenario deleted the Pods itself, its signals ending 50 s apart and the
+500 closings 45 s apart. The other bars hold, two of them only as computed.
 
 - **Bar 1** held: the scenario's logs, Events, messages and `/metrics` with every switch off
   equal 0028's, `kausa_owner_cache_entries` compared and only `kausa_records` masked; the count of
@@ -28,15 +27,18 @@ of them only as computed.
   `creates.jsonl` lack those times, which the raw audit log, since deleted, held. Taking each
   create as completed when received, a diagnostic, the rest of the precondition held there too;
   as first worded the spacing failed (below).
-- **Bar 6** is unmet: the signals' `last_seen` 85.000 s apart with the four namespaces scaled at
-  once (`fa2f428`, run at `19b0261`), 95.000 s scaled one after another (`996d700`), against the
-  55 s within which the closings' minute can be judged. Each namespace's signals span about the
-  same 85 s from the same second, so the order of the scales was not the cause; a hypothesis is
-  the pace at which the cluster deletes the Pods, about 6 a second over the four namespaces.
-  Every other clause held in both runs: no watch error or restart and 0 relists, 404 and 391 of
-  the 500 `closed` messages dropped from a full queue and counted, as its wording allows, every
-  end in kausa's log and metrics; the last `incident closed` line 80.004 s and 95.000 s after
-  the first.
+- **Bar 6** held at `7d87cbd`, whose scenario scales the Deployments and their ReplicaSets to 0
+  and deletes each namespace's Pods in one `deletecollection` (`9dad137`): the signals'
+  `last_seen` 50.000 s apart, within the 55 s its premise asks, and the last `incident closed`
+  line 45.005 s after the first, against 60. Left to the cluster's own deletion, the signals had
+  ended 85.000 s apart with the four namespaces scaled at once (`fa2f428`, run at `19b0261`) and
+  95.000 s scaled one after another (`996d700`), both unmet. Each namespace's signals spanned
+  about the same 85 s from the same second, so the order of the scales was not the cause; a
+  hypothesis is the pace at which the cluster deletes the Pods, about 6 a second over the four
+  namespaces. Every other clause held in all three runs: no watch error or restart and 0
+  relists, 439, 404 and 391 of the 500 `closed` messages dropped from a full queue and counted,
+  as its wording allows, every end in kausa's log and metrics. In the two unmet runs the last
+  `incident closed` line came 80.004 s and 95.000 s after the first.
 - **Bars 7, 8, 10 and 12** held on every clause, bar 8 after a fix to kausa (`6e7b82c`).
 - **Bar 9** held when run again at `19b0261`: the script killed the leader once its metrics
   showed the Remediation's message sent and no outcome (`8eae097`), and no end came for that
@@ -117,7 +119,7 @@ with its how-to:
 | 5, the read slot's size | Recorded | kausa exposes no figure of it; RSS from before to after the acceptance +176 KiB (run again: +44 KiB), the table's 500 entries included (0029's Costs compute 4,608 B). |
 | 5, held answers | Held | Held 2, 3 and 4 s: 128 of 128 names answered 200, every check `not-observed`, none sent twice; 268, 277 and 279 `get`s from the acceptance, at most 3 a name; smallest start-to-start 2,000.5, 3,000.9 and 4,000.4 ms. Held 6 s: the 32 checks `not-checkable`, 14 to 324 s after the acceptance. `deadline-4`: 8 of 64 checks with a name unanswered at 900 s, each `not-checkable` 903 s after the acceptance; 0 of the 55 taken by then ended early; 64 of 64 outcomes. Every run: the longest tick 0.0020 s, 0 starts outside 5 s ± 250 ms. |
 | 5, peak memory | Held | VmHWM 10,236 KiB against the chart's 192 MiB, with three ReplicaSets of 1,558,611 to 1,558,613 B of metadata. |
-| 6 | **Unmet** | Run again at `19b0261`, the namespaces scaled at once (`fa2f428`): the signals' `last_seen` 85.000 s apart, against 55, each namespace's over about the same 85 s; the last `incident closed` line 80.004 s after the first, not judged. No watch error or restart and 0 relists in either phase, 0 watch error lines in either log. `closed`: 96 received, 404 dropped (the queue full), 0 failed, 0 capped, 0 `no-incident`, against the 500 closings the tracker counted; 0 lost; no Incident in two messages. `detected` sent in the hour: 500 with `reportEnd` on, 500 off. At `996d700`, scaled one after another: the signals' `last_seen` 95.000 s apart, against 55 (`15048e2`); within one minute: the last of the 500 `incident closed` lines 95.000 s after the first, against 60 (`cee4b1f`), not judged. No watch error or restart and 0 relists in either phase, 0 watch error lines in either log (`6afb882`). `closed`: 109 received, 391 dropped (the queue full), 0 failed, 0 capped, 0 `no-incident`, against the 500 closings the tracker counted; 0 lost; no Incident in two messages. `detected` sent in the hour: 500 with `reportEnd` on, 500 off. |
+| 6 | Held | Run again at `7d87cbd`, the Pods deleted in one `deletecollection` per namespace (`9dad137`): the signals' `last_seen` 50.000 s apart, against 55, each namespace's over the same 50 s; within one minute: the last `incident closed` line 45.005 s after the first, against 60. No watch error or restart and 0 relists in either phase, 0 watch error lines in either log. `closed`: 61 received, 439 dropped (the queue full), 0 failed, 0 capped, 0 `no-incident`, against the 500 closings the tracker counted; 0 lost; no Incident in two messages. `detected` sent in the hour: 500 with `reportEnd` on, 500 off. Unmet at `19b0261`, the namespaces scaled at once (`fa2f428`): the signals' `last_seen` 85.000 s apart, against 55, each namespace's over about the same 85 s; the last `incident closed` line 80.004 s after the first, not judged. No watch error or restart and 0 relists in either phase, 0 watch error lines in either log. `closed`: 96 received, 404 dropped (the queue full), 0 failed, 0 capped, 0 `no-incident`, against the 500 closings the tracker counted; 0 lost; no Incident in two messages. `detected` sent in the hour: 500 with `reportEnd` on, 500 off. At `996d700`, scaled one after another: the signals' `last_seen` 95.000 s apart, against 55 (`15048e2`); within one minute: the last of the 500 `incident closed` lines 95.000 s after the first, against 60 (`cee4b1f`), not judged. No watch error or restart and 0 relists in either phase, 0 watch error lines in either log (`6afb882`). `closed`: 109 received, 391 dropped (the queue full), 0 failed, 0 capped, 0 `no-incident`, against the 500 closings the tracker counted; 0 lost; no Incident in two messages. `detected` sent in the hour: 500 with `reportEnd` on, 500 off. |
 | 7 | Held | All 11 clauses, `D001` undone with its `ended_at` 2 s after the undo, the rollout 1 s; `D011` with `basis: event`. |
 | 8 | Held | The revoked grant closed `D001` and `D005`, and `D006`, `D007` and `D010`, `source-lost`; the pending check ended `source-lost`. |
 | 9, the killed leader's Incident | Held | Run again at `19b0261`: no `closed` and no `outcome` for it (0 lines); before the kill, the leader's metrics showed 1 `remediation` notification sent and no outcome, and the webhook received its body. The first run, **unmet**: no `closed` and no `outcome` for it (0 lines), but no evidence the killed leader had accepted its Remediation: the run predates the metrics read before the kill (`3555970`), and no `remediation` body reached the webhook (`9074e8b`). |
@@ -271,6 +273,18 @@ Method, bar by bar, with the run's exit code and time:
     22 to 31 a tick but the last; namespace by namespace the four span 85, 85, 85 and 75 s, each
     from the same first second, so scaling them at once moved the spread from 95 to 85 s only.
     The `closed` drops are the queue of 16 again, as at `996d700`.
+- **Bar 6 run again**, on 2026-12-14, from a clone at `7d87cbd` with the same image and a fresh
+  cluster, the host awake through the run by the power log: exit 0, 5,210 s. The 500 closings'
+  `last_seen` take 11 values 5 s apart, from the same first and last second in each namespace;
+  the closings fall on 10 ticks, 217 on the last. 61 `closed` messages received, 439 dropped
+  from the full queue and counted; 0 relists, no watch error or restart, 500 `detected` messages
+  sent in each phase. The host's 1-minute load rose over 30 from other work, up to 52.8, between
+  about 21 and 48 minutes into the run, the end of the phase with `reportEnd` off and the start
+  of the one with it on; it was 12 to 15 from the scale-down to the last closing. That the load did
+  not change the verdict is a hypothesis. An earlier attempt that day, at `9dad137`, stopped in
+  the phase with `reportEnd` off, short of 500 Incidents after 40 minutes, with the host's
+  5-minute load at about 94 from other work; it measured nothing of bar 6 and kept no log of
+  kausa, which `8538538` now keeps on such an exit.
   - `bar9`: exit 0, 550 s, with `replicaCount=2`. The leader's metrics before the kill:
     `kausa_remediation_notifications_total{outcome="sent"}` 1 and no `kind="outcome"` end; the
     webhook received the `remediation` body. The killed container came back in the same Pod and
@@ -351,5 +365,3 @@ baseline was `dcd209a`, `main` after 0028, and v0.6.3 the release without the co
   overhead estimated.
 - The takeover of a killed leader's term by the other Pod (bar 9).
 - Bar 4's table in kind: computed only, as bar 3.
-- Bar 6's minute: neither run's signals ended within 55 s, the second with the namespaces scaled
-  at once (`fa2f428`); no scenario that ends 500 Pods' signals within 55 s in kind was tried.
