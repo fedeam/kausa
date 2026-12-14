@@ -117,6 +117,10 @@ install_kausa() {
   # Registered first, so that an install that fails halfway is removed too; with no release the
   # uninstall fails, and the cleanup goes on.
   on_exit "h uninstall $RELEASE -n $NAMESPACE --wait --timeout 300s >/dev/null 2>&1"
+  # Registered after the uninstall, so it runs before it: a run that fails, an install that does
+  # not get ready included, keeps kausa's log, the only record of why. A mode's own logs are saved
+  # by name; this file is only written on a failing exit, by the last install to have a log.
+  on_exit 'save_log_on_failure'
   h install "$RELEASE" charts/kausa -n "$NAMESPACE" --create-namespace \
     --set rbac.scope=cluster \
     --set image.repository="${image%:*}" --set image.tag="${image##*:}" \
@@ -189,6 +193,13 @@ record_memory() {
 
 # Saves kausa's log, from the Pod named $1 (pod/<name>) or the Deployment, to $2.
 save_log() { k -n "$NAMESPACE" logs "${1:-deploy/kausa}" > "$2"; }
+
+# On a failing exit ($status, set by bench_cleanup), saves kausa's log to kausa-at-exit.log in the
+# run's directory, unless an earlier call already did.
+save_log_on_failure() {
+  [ "${status:-0}" -ne 0 ] && [ -n "${RUN:-}" ] && [ -d "$RUN" ] || return 0
+  [ -s "$RUN/kausa-at-exit.log" ] || save_log "" "$RUN/kausa-at-exit.log" 2>/dev/null
+}
 
 # The time (RFC 3339) of the first line of kausa's log $1 whose msg is $2, or of the last one when
 # $3 is "last"; empty when there is none.

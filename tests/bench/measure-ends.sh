@@ -546,6 +546,7 @@ bar1() {
   install_kausa "$IMAGE" "${ENDS_VALUES[@]}" --set incidents.reportEnd=false
   bar1_scenario current remediate
   on_exit "h uninstall $RELEASE -n $NAMESPACE --wait --timeout 300s >/dev/null 2>&1"
+  on_exit 'save_log_on_failure'
   h install "$RELEASE" "$COUNT_CHART" -n "$NAMESPACE" --set rbac.scope=cluster \
     --set image.repository="${COUNT_IMAGE%:*}" --set image.tag="${COUNT_IMAGE##*:}" \
     --set image.pullPolicy=Never >/dev/null
