@@ -848,7 +848,12 @@ What each principal gains:
 ### Conditions of acceptance
 
 Measured in kind with 10,000 Pods and on three Raspberry Pi 4 Model B (8 GB, k3s, about 100 Pods),
-before this ADR is accepted, and after 0028's bars:
+before this ADR is accepted, and after 0028's bars. Recorded on 2026-12-14, after the Pi runs: a
+fourth node joined the Pis' cluster on 2026-12-14, during run 5; it runs the Raspberry Pi kernel,
+has 16 GB and is not a Raspberry Pi 4 Model B. In run 6 every kausa Pod ran on it. Bars 1 and 2's
+figures come from the three Pi 4 Model B alone, run 2 for bar 1 and run 3 for bar 2, and bar 2 was
+repeated in runs 5 and 6 ([The end report on the Raspberry
+Pis](../research/2026-12-14-incident-end-report-on-the-pis.md)). The bars:
 
 1. **Every switch off:** idle memory within the run-to-run spread of the previous release; the
    `kubectl auth can-i` matrix equal to 0028's; the logs, Events and messages of the scenario
@@ -888,6 +893,19 @@ before this ADR is accepted, and after 0028's bars:
    `dropped`, plus the closings counted `no-incident`, equal the 500 emitted incidents the tracker
    dropped, nothing is counted lost, and no Incident is in two `closed` messages; the `detected`
    messages sent in that hour equal those of the same scenario with `reportEnd` off.
+
+   Recorded on 2026-12-14, after the Pi run: on the Pis, in run 6 at `98ae1dd`, every clause held:
+   no watch error or restart; 4 relists of the Event watch with `reportEnd` on against 4 with it
+   off; 96 `closed` messages received plus 404 counted `dropped` equal 500, with no closing
+   counted `no-incident`; 0 lost and no Incident in two `closed` messages; 108 `detected` messages
+   sent against 108. Two premises of [Measure the end report](../how-to/measure-ends.md) were not
+   met there: 393 `detected` messages were dropped by the full queue in each phase, the onsets
+   coming faster than the webhook took them on that hardware; and the 500 closings spread over
+   80.0 s, from 330.3 to 410.3 s after the scale, because the signals' ends spread about as much
+   (45.005 s in kind, at `7d87cbd`). The run's scenario scaled the Deployments only; the one that
+   also deletes the Pods (`9dad137`) was not run there. So "within one minute" is shown in kind,
+   at `7d87cbd`, and not on the Pis, and bar 6 there is accepted on its clauses, not as first
+   written.
 7. **One kind scenario per acting row,** with `W` at 20: `D001` undone by hand gives `observed`,
    with an `ended_at` at most 600 seconds plus one tick plus the rollout's time after the undo, left
    alone `not-observed`, and rolled back more than 5 seconds before its Remediation is accepted
