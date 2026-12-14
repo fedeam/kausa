@@ -84,8 +84,8 @@ the request to the model provider; the only change in that request is `D013`'s n
   lines: `remediation ignored`, `remediation source missing`, `remediation dropped` and `remediation
   capped`. Off, kausa sends no request about Remediations, and its renders, role and metrics are
   unchanged.
-- **The end report, off by default** ([0029](docs/adr/0029-incident-end-report.md), proposed, not
-  measured): `--report-end` (the chart's `incidents.reportEnd`, false) logs `incident closed` when
+- **The end report, off by default** ([0029](docs/adr/0029-incident-end-report.md), accepted on
+  2026-12-14): `--report-end` (the chart's `incidents.reportEnd`, false) logs `incident closed` when
   kausa stopped seeing the failure of an Incident it created, and with a webhook posts one `closed`
   message per Incident: how (`stopped-observing` or `source-lost`), on which basis, when it was last
   seen and the Pods held now, never that the failure is resolved. With `--report-remediations` as

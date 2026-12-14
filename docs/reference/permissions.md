@@ -43,7 +43,7 @@ explanation to one optional webhook, as JSON, Slack or Telegram](../adr/0015-not
 The kind test checks that the `kubectl auth can-i` lists stay the same with notifications on.
 
 The end report (`--report-end` and `--outcome-window-minutes`, the chart's `incidents.reportEnd`
-and `incidents.outcomeWindowMinutes`; proposed, not released as of 2026-12-07) adds no row and
+and `incidents.outcomeWindowMinutes`; accepted on 2026-12-14, not released) adds no row and
 changes no row, in either scope ([0029. Report when kausa stopped seeing an incident's failure, and
 whether the change of a proposed action was observed, never that the incident was resolved, off by
 default](../adr/0029-incident-end-report.md), point 5): it reads the Pods, Events and Deployments

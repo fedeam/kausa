@@ -442,6 +442,8 @@ About 30 minutes.
 
 ## On the Raspberry Pis
 
-Bar 6 is also to be run on the three Raspberry Pi 4; the script refuses a context that is not
-kind, because it reads kausa's memory and process through Docker. A run there needs those reads
-made optional, as `--not-kind` does for 0028's scripts: a follow-up.
+The script refuses a context that is not kind, because it reads kausa's memory and process through
+Docker; making those reads optional, as `--not-kind` does for 0028's scripts, is a follow-up. Bars
+1, 2 and 6 ran on the Raspberry Pis on 2026-12-11 and 2026-12-14 with a procedure kept outside this
+repository and this scenario's older form, which scales the Deployments only: [The end report on the
+Raspberry Pis](../research/2026-12-14-incident-end-report-on-the-pis.md).

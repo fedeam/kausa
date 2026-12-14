@@ -230,7 +230,7 @@ shows their `remediation ignored` lines, at most one a minute per reason.
 
 ## Report when kausa stopped seeing an incident
 
-Off by default, proposed and not released as of 2026-12-07 ([0029. Report when kausa stopped seeing
+Off by default, accepted on 2026-12-14 and not released ([0029. Report when kausa stopped seeing
 an incident's failure, and whether the change of a proposed action was observed, never that the
 incident was resolved, off by default](../adr/0029-incident-end-report.md)). With incidents on,
 kausa can post one `closed` message per Incident when it stops seeing the failure and, with the

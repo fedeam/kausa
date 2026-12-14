@@ -16,9 +16,9 @@ with `--leader-lease` (the chart's `replicaCount: 2`), a merge patch of the `spe
 With `--report-remediations` as well (off by default; in the code as of 2026-11-28, not released),
 it reads kurita's Remediations and posts what kurita proposed for each of its Incidents; it never
 acts on one.
-With `--report-end` (off by default; in the code as of 2026-12-07, proposed in 0029, not released,
-measured in kind on 2026-12-10 and not yet on the Raspberry Pis), it also logs and posts when it
-stopped seeing an Incident's failure and, with the remediation report, whether the change of
+With `--report-end` (off by default; in the code as of 2026-12-07, accepted in 0029 on 2026-12-14
+after its measurement in kind and on the Raspberry Pis, not released), it also logs and posts when
+it stopped seeing an Incident's failure and, with the remediation report, whether the change of
 kurita's proposed action was seen; never that the failure is resolved.
 
 Status as of 2026-12-10: **in development** (pre-alpha). The latest release is v0.6.3
@@ -234,9 +234,9 @@ checks](how-to/develop.md).
   [0028. Publish
   each incident as an immutable Incident that only kausa writes, and report by webhook what kurita
   proposed for it, both off by default](adr/0028-incident-resource-and-remediation-report.md).
-  Proposed on 2026-11-24, not accepted, after 0028: [0029. Report when kausa stopped seeing an
-  incident's failure, and whether the change of a proposed action was observed, never that the
-  incident was resolved, off by default](adr/0029-incident-end-report.md).
+  Proposed on 2026-11-24 and accepted on 2026-12-14, after 0028: [0029. Report when kausa stopped
+  seeing an incident's failure, and whether the change of a proposed action was observed, never
+  that the incident was resolved, off by default](adr/0029-incident-end-report.md).
 - [Maintain the repository](how-to/maintain.md): triage, merges on GitHub, the sync to Gitea,
   the pinned tools.
 - [2026-10-23 — Repository setup](journal/2026-10-23-repository-setup.md): what was set up first

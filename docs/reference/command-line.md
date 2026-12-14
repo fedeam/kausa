@@ -5,7 +5,7 @@ The commands and flags of the `kausa` binary, its exit codes, and the JSON lines
 Status as of 2026-11-28: what v0.6.3 does, and the `Detected` Event, the `detected` messages and
 the Incidents (`--incidents`, `--incident-days`) of the release after it, and, in the code and not
 released, the remediation report (`--report-remediations`) and the end report (`--report-end`,
-`--outcome-window-minutes`, proposed and not measured), with the namespaced mode,
+`--outcome-window-minutes`, accepted on 2026-12-14), with the namespaced mode,
 the explanation history and the notifications of v0.3.0 (`--namespace`, `--history`,
 `--history-days` and the `--notify-*` flags) and the Deployment watch and the standby of v0.4.0
 (`--no-rollouts` and `--leader-lease`). `kausa run` detects and groups failures, logs incidents and
@@ -46,7 +46,7 @@ message](data-sent-in-notifications.md#the-remediation-message)). `--report-end`
 kausa stopped seeing the failure of one of them and, with `--report-remediations`, whether the change
 of kurita's proposed action was seen ([0029. Report when kausa stopped seeing an incident's failure,
 and whether the change of a proposed action was observed, never that the incident was resolved, off
-by default](../adr/0029-incident-end-report.md), proposed, not accepted, as of 2026-12-07; [The
+by default](../adr/0029-incident-end-report.md), accepted on 2026-12-14, not released; [The
 `closed` and `outcome` messages](data-sent-in-notifications.md#the-closed-and-outcome-messages)).
 
 ## Commands

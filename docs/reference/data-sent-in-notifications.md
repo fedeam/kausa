@@ -23,10 +23,11 @@ default](../adr/0028-incident-resource-and-remediation-report.md), point 6, acce
 checked by unit tests, and the kind cases that post one passed in both scopes on 2026-12-07. The
 `closed` and `outcome` messages come from [0029. Report when kausa stopped seeing an incident's
 failure, and whether the change of a proposed action was observed, never that the incident was
-resolved, off by default](../adr/0029-incident-end-report.md), **proposed, not accepted, not
-released, off by default, and not measured** as of 2026-12-07 (`src/end.rs` builds them,
-`src/outcome.rs` runs the checks); their bodies and lines are checked by unit tests only. How to
-turn them on: [Send notifications to Slack, Telegram or a webhook](../how-to/send-notifications.md).
+resolved, off by default](../adr/0029-incident-end-report.md), **accepted on 2026-12-14, not
+released, and off by default** (`src/end.rs` builds them, `src/outcome.rs` runs the checks); their
+bodies and lines are checked by unit tests, and the webhook of 0029's measurement received them in
+kind and, the `closed` ones, on the Raspberry Pis. How to turn them on: [Send notifications to
+Slack, Telegram or a webhook](../how-to/send-notifications.md).
 
 ## Where it goes
 

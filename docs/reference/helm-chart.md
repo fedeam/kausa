@@ -47,10 +47,11 @@ both off by default](../adr/0028-incident-resource-and-remediation-report.md), a
 scope ([The Incidents](#the-incidents)). In the code as of 2026-11-28, not released, and run in kind
 in both scopes on 2026-12-07, the value `incidents.reportRemediations` (0028's point 6), checked by
 the renders; with it `false` or missing the chart renders byte for byte what it rendered before it.
-In the code as of 2026-12-07, not released, not run in kind and not measured, the values
+In the code as of 2026-12-07, not released, the values
 `incidents.reportEnd` and `incidents.outcomeWindowMinutes` ([0029. Report when kausa stopped seeing
 an incident's failure, and whether the change of a proposed action was observed, never that the
-incident was resolved, off by default](../adr/0029-incident-end-report.md), proposed), checked by
+incident was resolved, off by default](../adr/0029-incident-end-report.md), accepted on
+2026-12-14), checked by
 the renders; with `reportEnd` `false` or missing the chart renders byte for byte what it rendered
 before them.
 
