@@ -19,7 +19,9 @@ report](measure-incidents.md) ("What every script shares"), with these differenc
 
 - **The prefix is `bench0029`.** kausa is the release `kausa` in `bench0029-kausa`, with
   `rbac.scope=cluster` unless a mode says otherwise. The run's directory is
-  `tests/bench/runs/<date>-0029-ends-<mode>-<commit>-<server version>-<time>/`.
+  `tests/bench/runs/<date>-0029-ends-<mode>-<commit>-<server version>-<time>/`. A run that
+  exits with an error after installing kausa, before its mode saves kausa's log, leaves that log
+  in `kausa-at-exit.log` there, read before the uninstall.
 - **Kind only.** Every mode reads the kind node through Docker (kausa's memory, its process, the
   audit log), so `--not-kind` is not taken.
 - **The end report is on.** Every mode but `bar5-held` installs kausa with
