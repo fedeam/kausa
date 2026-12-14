@@ -157,8 +157,10 @@ checks](how-to/develop.md).
   Raspberry Pi 4 and the oldest k3s; [The Incident resource in
   kind](research/2026-12-07-incident-resource-in-kind.md): 0028's bars in kind, with 10,000 Pods
   and the table at 500; [The end report in
-  kind](research/2026-12-10-incident-end-report-in-kind.md): 0029's bars in kind; [Slack and
-  Telegram for notifications](research/2026-10-28-slack-and-telegram-for-notifications.md).
+  kind](research/2026-12-10-incident-end-report-in-kind.md): 0029's bars in kind; [The end report
+  on the Raspberry Pis](research/2026-12-14-incident-end-report-on-the-pis.md): 0029's bars 1, 2
+  and 6 on k3s; [Slack and Telegram for
+  notifications](research/2026-10-28-slack-and-telegram-for-notifications.md).
 - [ARCHITECTURE.md](../ARCHITECTURE.md): the map of the code, its invariants and the path of each
   kind of change.
 - [Architecture](explanation/architecture.md): the pipeline, the model call, cost
