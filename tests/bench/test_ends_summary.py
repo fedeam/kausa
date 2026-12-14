@@ -300,20 +300,24 @@ class Bar5(unittest.TestCase):
         self.assertIn("RECORD: the first get after the creates: not shown, no get of replicasets "
                       "after the last create of a Remediation", lines)
 
-    def test_no_get_after_the_hold_leaves_its_clause_not_shown(self):
+    def test_no_get_after_the_hold_leaves_the_bar_unmet(self):
         held = T0 + 300
         status, lines = self.judge([t for t in self.reads() if not held - 10 < t < held + 90])
-        self.assertIn("NOT SHOWN: at most 16 started in any half-open 5 seconds also after the "
+        self.assertIn("UNMET: at most 16 started in any half-open 5 seconds also after the "
                       "run loop was held (no get in the 60 s after it, 1 holds in "
                       "loop-held.txt)", lines)
         self.assertFalse([line for line in lines if "also after the run loop was held" in line
                           and line.startswith(("PASS", "FAIL"))], lines)
+        self.assertFalse([line for line in lines if "may come from an owner lookup" in line],
+                         lines)
+        self.assertEqual(status, 1, lines)
 
-    def test_no_hold_leaves_its_clause_not_shown(self):
+    def test_no_hold_leaves_the_bar_unmet(self):
         status, lines = self.judge(self.reads(), hold=False)
-        self.assertIn("NOT SHOWN: at most 16 started in any half-open 5 seconds also after the "
+        self.assertIn("UNMET: at most 16 started in any half-open 5 seconds also after the "
                       "run loop was held (no get in the 60 s after it, 0 holds in "
                       "loop-held.txt)", lines)
+        self.assertEqual(status, 1, lines)
 
     def test_a_scrape_stamped_as_the_loop_is_held_does_not_judge_the_hold(self):
         status, lines = self.judge(self.reads(), held_ticks=True)

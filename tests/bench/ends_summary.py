@@ -852,7 +852,11 @@ def bar5(args):
     most = most_in_five(after)
     text = "at most 16 started in any half-open 5 seconds also after the run loop was held"
     if not after:
-        not_shown(text, f"no get in the 60 s after it, {len(spans)} holds in loop-held.txt")
+        # The clause needs at least one get there: with none, the run did not show it, and the
+        # bar is unmet rather than held; FAILED takes it below, after the note on the FAILs.
+        UNMET.append("after the hold")
+        print(f"UNMET: {text} (no get in the 60 s after it, {len(spans)} holds in "
+              "loop-held.txt)")
     else:
         clause(most <= PER_TICK, f"{text} ({len(after)} gets in the 60 s after it; most: {most})")
     receipts(" also after the run loop was held", after, gets)
@@ -863,6 +867,8 @@ def bar5(args):
     if len(FAILED) > judged:
         record("a FAIL of the gets above may come from an owner lookup, which the audit log "
                "cannot tell from a read of the read slot: look up its names in audit.jsonl")
+    if not after:
+        FAILED.append("after the hold")
     found = memory(os.path.join(run, "memory.txt"))
     for label, (rss, hwm) in found.items():
         record(f"memory {label}: rss {rss} KiB, hwm {hwm} KiB")
