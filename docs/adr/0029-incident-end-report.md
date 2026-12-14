@@ -1,10 +1,11 @@
 # 0029. Report when kausa stopped seeing an incident's failure, and whether the change of a proposed action was observed, never that the incident was resolved, off by default
 
-- Status: proposed. Acceptance needs the bars of "Conditions of acceptance" measured, and
-  [0028](0028-incident-resource-and-remediation-report.md) accepted, since everything here reads
-  its table of created Incidents. 0028 was accepted on 2026-12-07, so that precondition is met and
-  the bars remain. Until then kausa reports no end of an incident, and the ADRs this one amends
-  hold as written.
+- Status: accepted on 2026-12-14 with its bars measured as the Update below records: bars 3 and 4
+  as computed, and bar 6 on the Raspberry Pis on its clauses with two premises of its how-to
+  unmet, as recorded under it; after
+  [0028](0028-incident-resource-and-remediation-report.md), accepted on 2026-12-07, since
+  everything here reads its table of created Incidents. Until then kausa reported no end of an
+  incident, and the ADRs this one amends held as written.
 - Date: 2026-11-24
 - Builds on: [0026. Report every incident as facts without a model, keep the explanation optional,
   and widen coverage one bounded source at a time](0026-facts-before-the-model.md) (its point 3,
@@ -15,7 +16,8 @@
   report by webhook what kurita proposed for it, both off by default](0028-incident-resource-and-remediation-report.md)
   (the table of created Incidents, the checks of a Remediation, the `remediation` message and the
   attach point of its point 9)
-- Amends, when accepted, each with an `Update 2026-11-24` paragraph at its end: [0015. Post each new
+- Amends, since its acceptance on 2026-12-14, each with an `Update 2026-11-24` paragraph at its
+  end: [0015. Post each new
   explanation to one optional webhook, as JSON, Slack or Telegram](0015-notifications.md) (two new
   kinds of message, and the queue sentence of 0028's `Update` there);
   [0026](0026-facts-before-the-model.md) (its point 3);
@@ -1053,6 +1055,36 @@ Each was read in source or documentation only, or not derived; the bar or test t
   today (`LowClass`, `src/notify.rs:449-451`). Unit tests, and bars 6 and 10.
 - **Nothing above is measured.**
 
+Update 2026-12-14: the state of each item above at acceptance, from [The end report in
+kind](../research/2026-12-10-incident-end-report-in-kind.md) and [The end report on the Raspberry
+Pis](../research/2026-12-14-incident-end-report-on-the-pis.md):
+
+- **An undo's new, higher revision:** settled in kind, bar 7's `D001` and `D014` held.
+- **An in-place resize:** settled in kind, bar 7's `D003` held after a resize.
+- **The stale revision's delay:** in part. Bar 7's `D001` ended 2 s after the undo; the 320 and
+  640 seconds at 500 checks, and the kind test named, were not run. Open.
+- **A `pods/status` write and the owner references or spec:** open.
+- **The garbage collector and a Pod naming a ReplicaSet that does not exist:** open.
+- **The `404` metadata `get` on the Pis:** measured. Under load and settled, every `get` answered
+  `404` within 312.5 ms, alone and 16 in a row, far inside the 5 seconds.
+- **The Deployment controller and a written-back revision:** open.
+- **Two ReplicaSets with one revision:** open; bar 7 held without recording the revisions.
+- **How many `detected` messages enter the queue in one tick:** not derived and open. Bar 6 ran:
+  in kind the `detected` messages sent were equal in both phases, and on the Pis 393 were dropped
+  in each phase.
+- **The Events of `D011` to `D013`:** `D011` closed with `basis: event` in bar 7; `D012` and
+  `D013` open.
+- **A `403` drop and its relist:** settled in kind by bar 8, after `6e7b82c`.
+- **A forced read at most 5 seconds before the acceptance:** bar 7's `D001` held; the unit test
+  named was not found by that name. Open in part.
+- **The garbage collector and a Pod in N with the real UID:** open.
+- **A writer of `pods/status` against the kubelet:** open.
+- **The four readings of the Kubernetes source:** open; the decision does not depend on them.
+- **The layout and the allocator's rounding:** musl 1.2.5's slots read from its source, a 64 B
+  `Box<Check>` getting 80 B; bar 4 held as computed, not shown by RSS.
+- **The tick's CPU:** bar 5 held in kind, its longest tick 0.4127 s.
+- **The end bound and the queue rank:** their unit tests, and bars 6 and 10, held.
+
 ## Consequences
 
 - **A receiver learns when kausa stopped seeing an incident**, and, after kurita proposed one of
@@ -1103,3 +1135,23 @@ Each was read in source or documentation only, or not derived; the bar or test t
   queue), [ARCHITECTURE.md](../../ARCHITECTURE.md) (invariants 5, 11 and 12) and
   [CHANGELOG.md](../../CHANGELOG.md); the chart's `values.yaml` and its schema; and the kind test,
   `tests/e2e/run.sh`.
+
+Update 2026-12-14: accepted on 2026-12-14. The text above is the proposal's of 2026-11-24 with its
+corrections, bar 6 and the first line of "Conditions of acceptance" as recorded on 2026-12-14, and
+"Not verified" as its update of 2026-12-14 states. The bars were measured in kind with 10,000 Pods
+([The end report in kind](../research/2026-12-10-incident-end-report-in-kind.md)) and, bars 1, 2
+and 6, on the Raspberry Pis with k3s ([The end report on the Raspberry
+Pis](../research/2026-12-14-incident-end-report-on-the-pis.md)):
+
+- **Bars 1 and 2:** held in kind and on the three Pi 4 Model B.
+- **Bars 3 and 4:** held as computed, on their unit tests, with musl's slots; not shown by RSS.
+- **Bar 5:** held in kind, on its rerun at `19b0261`.
+- **Bar 6:** held in kind, at `7d87cbd`; on the Pis, every clause held with two premises unmet,
+  as recorded under it.
+- **Bars 7, 8, 10 and 12:** held in kind, bar 8 after `6e7b82c`.
+- **Bar 9:** held in kind, on its rerun at `19b0261`.
+- **Bar 11:** its unit test, in CI.
+
+0015, 0026, 0027 and 0028 take their `Update 2026-11-24` paragraphs into effect with an `Update
+2026-12-14` line each. Invariants 5, 11 and 12 of [ARCHITECTURE.md](../../ARCHITECTURE.md) already
+describe this ADR with no mark of a proposal.

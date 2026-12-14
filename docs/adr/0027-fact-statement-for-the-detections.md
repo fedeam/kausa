@@ -534,3 +534,7 @@ Event's object as given.
 
 Update 2026-12-07: [0028](0028-incident-resource-and-remediation-report.md) was accepted on
 2026-12-07; its update of 2026-11-24 above takes effect.
+
+Update 2026-12-14: [0029](0029-incident-end-report.md) was accepted on 2026-12-14; its update of
+2026-11-24 above takes effect; the correction of point 1's `Pods now` in it had already shipped, as
+the update of 2026-11-24 above on it says.

@@ -1319,3 +1319,6 @@ Incident is still ignored as `incident-unknown`; kausa does not read the Inciden
 Update 2026-12-07: 0029, still proposed, now has end messages leave after `remediation` messages
 by class rank (`take_low`, `src/notify.rs:886-917`), not in arrival order with them; the sentence
 of the update of 2026-11-24 above about arrival order no longer describes 0029.
+
+Update 2026-12-14: [0029](0029-incident-end-report.md) was accepted on 2026-12-14; its update of
+2026-11-24 above takes effect, as corrected on class rank by the last update of 2026-12-07 above.
