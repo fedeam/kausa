@@ -208,9 +208,17 @@ Method, bar by bar, with the run's exit code and time:
   is the scenario's: a hypothesis is that scaling the 500 Deployments to 0, one `kubectl scale`
   per namespace, and their Pods' termination took 95 s. The relist clauses held: 0 relists and
   0 watch error lines in either phase. Judged again with `15048e2`'s summary: exit 1, unmet. The
-  closings spread over the signals' spread and up to one tick more, so the minute is judged only
-  with the signals' `last_seen` within 55 s, and above 60 s within that it fails; outside it the
-  failure is the scenario's. `fa2f428` scales the four namespaces at once, waited together.
+  closings spread over the signals' spread within one tick either way, so the minute is judged
+  only with the signals' `last_seen` within 55 s, and above 60 s within that it fails; outside it
+  the failure is the scenario's. `last_seen` is the time of the last tick that counted the
+  signal, and an Incident closes at the first tick more than 330 s (`STATE_GRACE`) after it:
+  330 s later when the ticks' jitter of milliseconds puts that tick past 330, 335 s when it
+  leaves it short. The run at `7d87cbd` shows both: its 11 `last_seen` values, 5 s apart, closed
+  on 10 ticks, the first value's 15 Incidents 335 s later, with the second value's 30, and the
+  other ten values' 330 s later, so the closings spread over 45.005 s against the signals'
+  50.000. The close lines' stamps fall between .601 and .607 of their seconds, a jitter of
+  milliseconds; that it decided which tick each value closed on is a hypothesis, since the log
+  prints `last_seen` to the second. `fa2f428` scales the four namespaces at once, waited together.
 - **Where a dropped `closed` message's end is still seen.** A reader of the webhook alone misses
   most ends of a mass recovery, by design: the queue is 0027's, bounded at 16, and an `End`
   message is the first one evicted. In this run each of the 500 ends shows in two places:
