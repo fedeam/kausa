@@ -276,7 +276,7 @@ checks](how-to/develop.md).
   conditions on three Raspberry Pi 4, and later the same day their kind half, with three faults
   of the measurement scripts fixed;
   [2026-12-10 — The end report in kind](journal/2026-12-10-the-end-report-in-kind.md): 0029's
-  conditions run in kind, the scripts' faults fixed, and one fix to kausa for a refused watch.
+  conditions run in kind, the scripts' faults fixed, and one fix to kausa for a refused watch;
   [2026-12-14 — Bar 6 with the Pods deleted](journal/2026-12-14-bar-6-with-the-pods-deleted.md):
   0029's bar 6 rerun in kind with the Pods deleted, 0029 on the Raspberry Pis and its acceptance,
   and the release of v0.7.0.

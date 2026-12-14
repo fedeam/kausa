@@ -97,6 +97,7 @@ release") describes.
   - [#133](https://github.com/fedeam/kausa/pull/133): the Incident resource and the remediation
     report (0028);
   - [#137](https://github.com/fedeam/kausa/pull/137): the end report (0029);
+  - [#122](https://github.com/fedeam/kausa/pull/122): the upgrade test pinned to v0.6.3;
   - [#132](https://github.com/fedeam/kausa/pull/132): owner names checked and Pods counted by
     namespace;
   - dependencies: [#127](https://github.com/fedeam/kausa/pull/127),
