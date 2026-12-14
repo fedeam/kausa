@@ -2,16 +2,17 @@
 
 The Kubernetes API permissions kausa's chart grants, and the ones it never asks for.
 
-Status as of 2026-11-25: the chart in `charts/kausa` grants this table, `pods/log` only when
+Status as of 2026-12-14: the chart in `charts/kausa` grants this table, `pods/log` only when
 kausa explains incidents (an endpoint or dry-run) with log collection on, and the Event writes
-only outside dry-run and unless they are turned off, with or without an endpoint (since the release after v0.6.3), and the `explanations` row only
+only outside dry-run and unless they are turned off, with or without an endpoint
+(since v0.7.0), and the `explanations` row only
 while kausa writes history (`history.enabled`, an endpoint, no `dryRun`; since v0.3.0), and the
 `deployments` row while Deployments are watched for stalled rollouts (`rollouts`, on by default;
 since v0.4.0), and, only with `replicaCount: 2`, `get` and `patch` on one Lease in
 kausa's own namespace ([In kausa's own namespace, with two
 replicas](#in-kausas-own-namespace-with-two-replicas); since v0.4.0), and the `incidents` row only
-while kausa creates Incidents (`incidents.enabled`, no `dryRun`; in `main` for the release after
-v0.6.3) ([Helm chart](helm-chart.md)). `rbac.scope` picks where: in every namespace (`cluster`), or
+while kausa creates Incidents (`incidents.enabled`, no `dryRun`; since
+v0.7.0) ([Helm chart](helm-chart.md)). `rbac.scope` picks where: in every namespace (`cluster`), or
 in the listed namespaces only (`namespaced`, since v0.3.0; see [Where the permissions
 apply](#where-the-permissions-apply)). Why it is this list: [0009. Run with read-only permissions
 that never include Secrets](../adr/0009-least-privilege-rbac.md); why there are two scopes: [0013.
@@ -43,7 +44,7 @@ explanation to one optional webhook, as JSON, Slack or Telegram](../adr/0015-not
 The kind test checks that the `kubectl auth can-i` lists stay the same with notifications on.
 
 The end report (`--report-end` and `--outcome-window-minutes`, the chart's `incidents.reportEnd`
-and `incidents.outcomeWindowMinutes`; accepted on 2026-12-14, not released) adds no row and
+and `incidents.outcomeWindowMinutes`; since v0.7.0) adds no row and
 changes no row, in either scope ([0029. Report when kausa stopped seeing an incident's failure, and
 whether the change of a proposed action was observed, never that the incident was resolved, off by
 default](../adr/0029-incident-end-report.md), point 5): it reads the Pods, Events and Deployments

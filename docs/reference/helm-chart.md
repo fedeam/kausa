@@ -38,16 +38,16 @@ Telegram](../adr/0015-notifications.md). Since v0.5.0, the values
 check-endpoint` and its NetworkPolicy ([0020. Check the model endpoint on demand with `kausa
 check-endpoint` and `helm test`, and hold calls behind a breaker while it
 fails](../adr/0020-check-the-endpoint.md)), checked by the renders; the kind test runs `helm
-test` in CI. In `main` for the release after v0.6.3 (status as of 2026-11-25), the `incidents`
+test` in CI. Since v0.7.0, the `incidents`
 values, the Incident CustomResourceDefinition and its reader role ([0028. Publish each incident as
 an immutable Incident that only kausa writes, and report by webhook what kurita proposed for it,
 both off by default](../adr/0028-incident-resource-and-remediation-report.md), accepted on
 2026-12-07), checked by the renders; the kind test's cases for them passed in both scopes in CI on
 2026-11-25. With the defaults the chart renders byte for byte what it rendered before them, in each
-scope ([The Incidents](#the-incidents)). In the code as of 2026-11-28, not released, and run in kind
+scope ([The Incidents](#the-incidents)). Since v0.7.0, and run in kind
 in both scopes on 2026-12-07, the value `incidents.reportRemediations` (0028's point 6), checked by
 the renders; with it `false` or missing the chart renders byte for byte what it rendered before it.
-In the code as of 2026-12-07, not released, the values
+Since v0.7.0, the values
 `incidents.reportEnd` and `incidents.outcomeWindowMinutes` ([0029. Report when kausa stopped seeing
 an incident's failure, and whether the change of a proposed action was observed, never that the
 incident was resolved, off by default](../adr/0029-incident-end-report.md), accepted on

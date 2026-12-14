@@ -30,7 +30,7 @@ CycloneDX SBOM of an auditable binary to each image](../adr/0023-oci-chart-and-s
 released on 2026-11-04, is the first; the v0.5.2 chart and earlier are only on their GitHub
 releases. On 2026-11-04 the v0.6.0 chart was pulled from GHCR without a login, matched the signed
 checksums, and installed in kind in both scopes and with two replicas; a release installed from the
-v0.5.2 chart URL was upgraded to it with `--reuse-values`. The chart of the release after v0.6.3
+v0.5.2 chart URL was upgraded to it with `--reuse-values`. Since v0.7.0 the chart
 writes a `Detected` Event for each settled incident, with or without a model endpoint ([Upgrade to
 the `Detected` Event](#upgrade-to-the-detected-event); [0027. Report each settled incident as a
 fact statement in its own `Detected` Event and webhook message, with or without a model, and mark
@@ -65,7 +65,7 @@ Incidents](#keep-the-incidents)), whose kind cases passed in both scopes in CI o
 
    ```sh
    CHART=oci://ghcr.io/fedeam/charts/kausa
-   VERSION=0.6.3
+   VERSION=0.7.0
    ```
 
    The chart of each release is also an asset of its [GitHub
@@ -180,7 +180,7 @@ from a values file: `helm upgrade --reset-values`, or an upgrade with `--set` an
 
 ## Upgrade to the `Detected` Event
 
-From the release after v0.6.3, kausa writes a `Detected` Event, a Warning with the facts it read,
+Since v0.7.0, kausa writes a `Detected` Event, a Warning with the facts it read,
 for each settled incident, with or without a model endpoint, and `notifications.enabled` no longer
 needs `model.endpoint`.
 
@@ -359,7 +359,7 @@ namespace for each settled incident, with its facts and redacted samples, and de
 resource](../reference/incident-resource.md); [0028. Publish each incident as an immutable Incident
 that only kausa writes, and report by webhook what kurita proposed for it, both off by
 default](../adr/0028-incident-resource-and-remediation-report.md), accepted on 2026-12-07). Status
-as of 2026-12-10: in `main` for the release after v0.6.3, not released, and its kind cases passed in
+as of 2026-12-14: since v0.7.0, and its kind cases passed in
 both scopes in CI. To also post what kurita proposes for each Incident to your webhook, see [Report
 kurita's remediations](send-notifications.md#report-kuritas-remediations).
 

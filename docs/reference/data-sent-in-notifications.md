@@ -6,8 +6,8 @@ Incidents and, with `--report-end`, when kausa stopped seeing an Incident's fail
 change of a proposed action was seen, in each of its three formats, and what a notification never
 contains.
 
-Status as of 2026-11-28: **released in v0.3.0, off by default; schema `v2` since the release after
-v0.6.3; the `remediation` message not released, off by default, and its kind cases not run**
+Status as of 2026-12-14: **released in v0.3.0, off by default; schema `v2` since v0.7.0; the
+`remediation`, `closed` and `outcome` messages since v0.7.0, off by default**
 (`src/notification.rs` renders the bodies, `src/notify.rs` sends them). Why it works this way:
 [0015. Post each new explanation to one optional webhook, as JSON, Slack or
 Telegram](../adr/0015-notifications.md) and [0027. Report each settled incident as a fact statement
@@ -23,8 +23,8 @@ default](../adr/0028-incident-resource-and-remediation-report.md), point 6, acce
 checked by unit tests, and the kind cases that post one passed in both scopes on 2026-12-07. The
 `closed` and `outcome` messages come from [0029. Report when kausa stopped seeing an incident's
 failure, and whether the change of a proposed action was observed, never that the incident was
-resolved, off by default](../adr/0029-incident-end-report.md), **accepted on 2026-12-14, not
-released, and off by default** (`src/end.rs` builds them, `src/outcome.rs` runs the checks); their
+resolved, off by default](../adr/0029-incident-end-report.md), **accepted on 2026-12-14 and off
+by default** (`src/end.rs` builds them, `src/outcome.rs` runs the checks); their
 bodies and lines are checked by unit tests, and the webhook of 0029's measurement received them in
 kind and, the `closed` ones, on the Raspberry Pis. How to turn them on: [Send notifications to
 Slack, Telegram or a webhook](../how-to/send-notifications.md).
@@ -573,7 +573,7 @@ its fake model never echoes its input, so it cannot catch a model that does.
   without checking `type` must check it first. The `slack` and `telegram` texts gain the `Facts:`
   line and the mark. `D013`'s name, in `detection.name` and the texts' first line, is now
   `autoscaler cannot read metrics or target scale` (it was `autoscaler cannot get metrics`). kausa
-  sends `v1` up to v0.6.3 and `v2` from the next release on; no release sends both.
+  sends `v1` up to v0.6.3 and `v2` from v0.7.0 on; no release sends both.
 - To drop duplicates (a send that timed out after the receiver took it, then the retry, or a
   later occurrence of the same incident), key on `fingerprint` and `first_seen`; for a
   `remediation` message, which kausa sends at most once per Incident, on `type` and `fingerprint`;

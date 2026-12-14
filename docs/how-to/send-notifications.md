@@ -5,7 +5,7 @@ How to have kausa post each settled incident and each new explanation (and, with
 own, a Slack
 incoming webhook or a Telegram bot), check that it arrives, and turn it off.
 
-Status as of 2026-12-10: released in v0.3.0, off by default; from the release after v0.6.3 it needs no model endpoint and sends `v2` bodies (see [Upgrade from `v1` bodies](#upgrade-from-v1-bodies)).
+Status as of 2026-12-14: released in v0.3.0, off by default; since v0.7.0 it needs no model endpoint and sends `v2` bodies (see [Upgrade from `v1` bodies](#upgrade-from-v1-bodies)).
 The `json` format is checked by the kind test against a fake receiver, and the `telegram` format was
 posted to a real Telegram chat on 2026-10-29 (the joiners kept mentions and bot commands inert;
 URLs stay links). The `slack` format was posted to a real incoming webhook on 2026-10-30: a URL
@@ -175,7 +175,7 @@ notifications.maxPerHour=<n>`.
 
 ## Upgrade from `v1` bodies
 
-From the release after v0.6.3 a `json` body has the schema `kausa.fedeam.com/notification/v2`.
+Since v0.7.0 a `json` body has the schema `kausa.fedeam.com/notification/v2`.
 This breaks a receiver written for `v1`: `type` is `detected`, `explained` or `capped`,
 `explanation` is only in `explained`, and the new object `facts` is in `detected` and
 `explained`. Change the receiver before you upgrade; the fields are in [The `json`
@@ -195,7 +195,7 @@ Event](install-with-helm.md#upgrade-to-the-detected-event)).
 
 ## Report kurita's remediations
 
-Off by default, and not released as of 2026-12-10 ([0028. Publish each incident as an immutable
+Off by default, and since v0.7.0 ([0028. Publish each incident as an immutable
 Incident that only kausa writes, and report by webhook what kurita proposed for it, both off by
 default](../adr/0028-incident-resource-and-remediation-report.md), accepted on 2026-12-07). With
 incidents and notifications on, kausa can post what kurita proposed for each of its Incidents, as
@@ -230,7 +230,7 @@ shows their `remediation ignored` lines, at most one a minute per reason.
 
 ## Report when kausa stopped seeing an incident
 
-Off by default, accepted on 2026-12-14 and not released ([0029. Report when kausa stopped seeing
+Off by default, accepted on 2026-12-14, and since v0.7.0 ([0029. Report when kausa stopped seeing
 an incident's failure, and whether the change of a proposed action was observed, never that the
 incident was resolved, off by default](../adr/0029-incident-end-report.md)). With incidents on,
 kausa can post one `closed` message per Incident when it stops seeing the failure and, with the
