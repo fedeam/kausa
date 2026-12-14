@@ -156,8 +156,10 @@ helm upgrade kausa oci://ghcr.io/fedeam/charts/kausa --version <version> -n kaus
 
 Rehearsed on 2026-11-03 in kind with Helm 4.3.1, from the v0.5.1 chart URL to the same chart
 pushed to a throwaway local registry: `helm get values` kept `rbac.scope` and `dryRun`, and `helm
-history` showed revision 2. As of 2026-11-04 not yet done against GHCR, where the first OCI chart
-is v0.6.0, released on 2026-11-04.
+history` showed revision 2. As of 2026-12-10 not yet done against the OCI chart on GHCR, where the
+first one is v0.6.0, released on 2026-11-04: the upgrade test in CI (`tests/e2e/upgrade.sh`)
+installs the pinned release's chart from its GitHub release tarball, with the release's image
+from GHCR.
 
 ## Upgrade from a chart without rbac.scope
 
@@ -357,7 +359,7 @@ namespace for each settled incident, with its facts and redacted samples, and de
 resource](../reference/incident-resource.md); [0028. Publish each incident as an immutable Incident
 that only kausa writes, and report by webhook what kurita proposed for it, both off by
 default](../adr/0028-incident-resource-and-remediation-report.md), accepted on 2026-12-07). Status
-as of 2026-11-25: in `main` for the release after v0.6.3, not released, and its kind cases passed in
+as of 2026-12-10: in `main` for the release after v0.6.3, not released, and its kind cases passed in
 both scopes in CI. To also post what kurita proposes for each Incident to your webhook, see [Report
 kurita's remediations](send-notifications.md#report-kuritas-remediations).
 

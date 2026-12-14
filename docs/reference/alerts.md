@@ -480,7 +480,10 @@ statement (`kausa_fact_reasons_omitted_total`), whose rates nobody has measured,
 counters of the Incidents (`kausa_incidents_refused_total`, `kausa_incident_write_errors_total`,
 `kausa_incidents_deleted_total` and `kausa_incident_sweep_errors_total`, shown only with
 `--incidents`; [Incident resource](incident-resource.md#refusals-log-lines-and-counters)), whose
-rates nobody has measured either, the three counters of the end report
+rates nobody has measured either, the three metrics of the remediation report
+(`kausa_remediations_ignored_total`, `kausa_remediation_notifications_total` and
+`kausa_remediation_source_ready`, shown only with `--report-remediations`;
+[Metrics](command-line.md#metrics)), the three counters of the end report
 (`kausa_incident_ends_total`, `kausa_end_notifications_total` and
 `kausa_incident_ends_lost_total`, shown only with `--report-end`), which count what kausa observed,
 not a fault, the call

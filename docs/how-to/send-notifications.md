@@ -5,7 +5,7 @@ How to have kausa post each settled incident and each new explanation (and, with
 own, a Slack
 incoming webhook or a Telegram bot), check that it arrives, and turn it off.
 
-Status as of 2026-11-24: released in v0.3.0, off by default; from the release after v0.6.3 it needs no model endpoint and sends `v2` bodies (see [Upgrade from `v1` bodies](#upgrade-from-v1-bodies)).
+Status as of 2026-12-10: released in v0.3.0, off by default; from the release after v0.6.3 it needs no model endpoint and sends `v2` bodies (see [Upgrade from `v1` bodies](#upgrade-from-v1-bodies)).
 The `json` format is checked by the kind test against a fake receiver, and the `telegram` format was
 posted to a real Telegram chat on 2026-10-29 (the joiners kept mentions and bot commands inert;
 URLs stay links). The `slack` format was posted to a real incoming webhook on 2026-10-30: a URL
@@ -195,7 +195,7 @@ Event](install-with-helm.md#upgrade-to-the-detected-event)).
 
 ## Report kurita's remediations
 
-Off by default, and not released as of 2026-11-28 ([0028. Publish each incident as an immutable
+Off by default, and not released as of 2026-12-10 ([0028. Publish each incident as an immutable
 Incident that only kausa writes, and report by webhook what kurita proposed for it, both off by
 default](../adr/0028-incident-resource-and-remediation-report.md), accepted on 2026-12-07). With
 incidents and notifications on, kausa can post what kurita proposed for each of its Incidents, as

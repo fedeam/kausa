@@ -5,7 +5,7 @@ Why CI is built this way, and where it runs for pull requests and for `main`: [0
 one pinned container build, on GitHub Actions and Gitea
 Actions](../adr/0003-ci-in-one-pinned-container-build.md).
 
-Status as of 2026-10-27: the four implementation weekends of v0.1 are done. The unit tests cover the rules, grouping, fingerprints, owner correlation, redaction,
+Status as of 2026-12-10: v0.6.3 is the latest release (the four implementation weekends of v0.1 were done on 2026-10-27). The unit tests cover the rules, grouping, fingerprints, owner correlation, redaction,
 the context, the prompt, the validation of answers, the budget, the Events, the metrics and the
 HTTP client (against a local test server) without a cluster. The end-to-end test in kind
 (`tests/e2e/run.sh`) passed on the maintainer's machine (Docker Desktop, arm64) and on GitHub's

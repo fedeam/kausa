@@ -6,8 +6,9 @@ publication works this way: [0006. Make the GitHub repository public only after 
 checklist](../adr/0006-publication-checklist.md) and [0007. Take contributions and merge pull
 requests on GitHub](../adr/0007-contributions-and-merges-on-github.md).
 
-Status as of 2026-10-26: the project is not yet validated, and nothing in this checklist has
-been run. The copy on the maintainer's Gitea instance, which runs the arm64 CI, stays private;
+Status as of 2026-12-10: this checklist was run on 2026-10-27 and the repository has been public
+since then ([2026-10-27 — Publication](../journal/2026-10-27-publication.md)); the page stays as
+the record of the steps and a reference for a re-publication. The copy on the maintainer's Gitea instance, which runs the arm64 CI, stays private;
 "public" here means the GitHub repository. Already done when the private GitHub repository was
 created on 2026-10-26: the merge settings (squash only, title and message from the pull request),
 the labels, Dependabot alerts, the description and the topics ([2026-10-26 — GitHub repository
@@ -16,8 +17,9 @@ and first CI runs](../journal/2026-10-26-github-repository-and-first-ci.md)).
 ## Before you start
 
 - The maintainer, FedeAM, has decided that kausa is validated and ready to be public.
-- **GitHub Actions can run for the repository.** Status as of 2026-10-23 they do not: the
-  account's included minutes for private repositories were used up for October by another
+- **GitHub Actions can run for the repository.** Status as of 2026-10-23 they did not (since the repository
+  became public they run, with `ci`, `image` and `kind` passing on their first run on 2026-10-27):
+  the account's included minutes for private repositories were used up for October by another
   repository's CI (they renew on the 1st of each month), and public repositories on GitHub-hosted
   runners do not use them. No payment is needed. [0007. Take contributions and merge pull
   requests on GitHub](../adr/0007-contributions-and-merges-on-github.md) makes GitHub's CI the
@@ -233,7 +235,7 @@ and first CI runs](../journal/2026-10-26-github-repository-and-first-ci.md)).
    maintainer approved it),
    the `ci` check of the `CI` workflow (the check run name of the first run, on 2026-10-26, which
    GitHub took from the job id in `.github/workflows/ci.yml`), a linear history, and blocks force
-   pushes and deletion. Once the `image` jobs and the `kind` job of `e2e` have passed on GitHub,
+   pushes and deletion. Once the `image` jobs and the `kind` jobs of `e2e` have passed on GitHub,
    add their check names too, read from that run (they are `image (ubuntu-24.04)` and
    `image (ubuntu-24.04-arm)`; on 2026-10-28 `ci-arm64` joined them), so that a change that breaks
    the image, the chart, the end-to-end test or the arm64 build cannot merge:

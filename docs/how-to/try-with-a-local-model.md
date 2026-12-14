@@ -4,9 +4,9 @@ Run `kausa run` from your machine against a cluster you can read, with a model s
 the same machine, so that nothing leaves it; and, if you want, through a `kubectl proxy` that only
 lets kausa's own reads through.
 
-Status as of 2026-10-26: what the code of the third implementation weekend can do. kausa logs each
-incident, the redacted request and the model's explanation, and writes the explanation as an Event
-on the failing workload unless `--no-events`. Tested on 2026-10-26
+Status as of 2026-12-10, for the commands below with kausa's default options (v0.6.3 and `main`):
+kausa logs each incident, the redacted request and the model's explanation, and writes the
+explanation as an Event on the failing workload unless `--no-events`. Tested on 2026-10-26
 with Ollama 0.9.2 and the model `qwen3:0.6b` against Kubernetes v1.36.5 (k3s). The Deployment
 watch, released in v0.4.0, adds a path to the proxy of step 2 (two with
 `--namespace`); kausa ran through that proxy in kind on 2026-10-29 (below).
@@ -62,7 +62,13 @@ watch, released in v0.4.0, adds a path to the proxy of step 2 (two with
    matches the path without its query (`?watch=true&…`): on 2026-10-29, kausa built from the v0.4
    branch, with `--dry-run --no-events`, ran through this proxy against a kind cluster (Kubernetes
    v1.36.4) holding more than 320 Deployments, became ready, and the proxy (`-v=4`) rejected none of its
-   requests. The namespaced paths below were not run.
+   requests. The namespaced paths below were not run. The filter fits the default options only:
+   `--history`, `--incidents`, `--leader-lease` and `--report-remediations`, all off by default,
+   send requests to more paths (kausa's Explanations and Incidents under
+   `kausa.fedeam.com/v1alpha1`, the Lease under `coordination.k8s.io/v1` and kurita's Remediations
+   under `kurita.fedeam.com/v1alpha1`). The first three write, so behind this proxy they need
+   their paths in `--accept-paths` and `--reject-methods` relaxed; `--report-remediations` only
+   reads the Remediations, but it needs `--incidents`. None of that was tried.
 
    Then a kubeconfig with no credentials that points at it:
 
