@@ -233,7 +233,7 @@ prints `UNMET` instead of `PASS`, and the summary exits 1. The clauses:
   ± 250 ms, the stop excepted;
 - the `get`s in that hour within the slot's bound, and at most 16 received in any 5 seconds, also
   in the 60 seconds after the loop was held; with no `get` in those 60 seconds, that part prints
-  `NOT SHOWN`.
+  `UNMET` and the summary exits 1.
 
 The spacing of 312.5 ms is bounded by kausa's clock (ADR 0029's bar 5): kausa takes a read's start
 when it schedules it and the request leaves on its first poll, so the API server's receipts can
