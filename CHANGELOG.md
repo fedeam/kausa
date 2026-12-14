@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-14
+
 Every settled incident is now reported as facts, with or without a model: a `Detected` Event, and
 with a webhook a `detected` message (0027, stage 1 of 0026). The model's text is marked as the
 model's. **Breaking for `json` receivers: the notification schema is `v2`. Upgrade note: a
@@ -718,7 +720,8 @@ signed with cosign), and the chart is attached to the GitHub release.
   v0.1, how to build from source and run the checks, a security policy with a threat model, a
   contributing guide, and the decision records in `docs/adr/`.
 
-[unreleased]: https://github.com/fedeam/kausa/compare/v0.6.3...HEAD
+[unreleased]: https://github.com/fedeam/kausa/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/fedeam/kausa/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/fedeam/kausa/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/fedeam/kausa/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/fedeam/kausa/compare/v0.6.0...v0.6.1

@@ -2,10 +2,9 @@
 
 The commands and flags of the `kausa` binary, its exit codes, and the JSON lines it writes.
 
-Status as of 2026-11-28: what v0.6.3 does, and the `Detected` Event, the `detected` messages and
-the Incidents (`--incidents`, `--incident-days`) of the release after it, and, in the code and not
-released, the remediation report (`--report-remediations`) and the end report (`--report-end`,
-`--outcome-window-minutes`, accepted on 2026-12-14), with the namespaced mode,
+Status as of 2026-12-14: what v0.7.0 does, with the `Detected` Event, the `detected` messages, the
+Incidents (`--incidents`, `--incident-days`), the remediation report (`--report-remediations`) and
+the end report (`--report-end`, `--outcome-window-minutes`) that it added, with the namespaced mode,
 the explanation history and the notifications of v0.3.0 (`--namespace`, `--history`,
 `--history-days` and the `--notify-*` flags) and the Deployment watch and the standby of v0.4.0
 (`--no-rollouts` and `--leader-lease`). `kausa run` detects and groups failures, logs incidents and
@@ -30,12 +29,12 @@ code](../adr/0019-high-availability.md)). Since v0.5.0, `kausa check-endpoint` s
 request to the model endpoint on demand, `--model-timeout` sets a call's timeout, and `kausa run`
 holds its calls behind a breaker while the endpoint fails ([0020. Check the model endpoint on demand
 with `kausa check-endpoint` and `helm test`, and hold calls behind a breaker while it
-fails](../adr/0020-check-the-endpoint.md)). Since the release after v0.6.3, `kausa run` writes a
+fails](../adr/0020-check-the-endpoint.md)). Since v0.7.0, `kausa run` writes a
 `Detected` Event with the incident's fact statement for each settled incident, with or without
 `--endpoint`, and with `--notify-url-file` posts it to the webhook, with no model needed ([0027.
 Report each settled incident as a fact statement in its own `Detected` Event and webhook message,
 with or without a model, and mark the model's text as a
-model's](../adr/0027-fact-statement-for-the-detections.md)). In `main` for the release after v0.6.3,
+model's](../adr/0027-fact-statement-for-the-detections.md)). Since v0.7.0,
 `--incidents` also keeps each settled incident's facts in an immutable Incident object in its
 namespace, with or without `--endpoint` ([0028. Publish each incident as an immutable Incident that
 only kausa writes, and report by webhook what kurita proposed for it, both off by
@@ -46,7 +45,7 @@ message](data-sent-in-notifications.md#the-remediation-message)). `--report-end`
 kausa stopped seeing the failure of one of them and, with `--report-remediations`, whether the change
 of kurita's proposed action was seen ([0029. Report when kausa stopped seeing an incident's failure,
 and whether the change of a proposed action was observed, never that the incident was resolved, off
-by default](../adr/0029-incident-end-report.md), accepted on 2026-12-14, not released; [The
+by default](../adr/0029-incident-end-report.md), accepted on 2026-12-14; [The
 `closed` and `outcome` messages](data-sent-in-notifications.md#the-closed-and-outcome-messages)).
 
 ## Commands

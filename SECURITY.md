@@ -7,7 +7,7 @@ and where secrets live.
 
 ## Supported versions
 
-Status as of 2026-12-10: the latest release is v0.6.3 (2026-11-20). Until 1.0, only the latest
+Status as of 2026-12-14: the latest release is v0.7.0 (2026-12-14). Until 1.0, only the latest
 release will receive security fixes. What is on `main` and not yet released is listed under
 `Unreleased` in the [Changelog](CHANGELOG.md).
 
@@ -79,12 +79,11 @@ date with you. There is no bug bounty and no guaranteed time to a fix.
 
 ## Threat model
 
-Status as of 2026-11-20 for what is released, and as of 2026-12-10 for what is on `main` and not
-yet released (the `Detected` Event and the fact statements, the webhook without a model,
-`--notify-max-per-hour`, `--incidents` and `--report-remediations`; this policy describes them
-with the rest, and not every mention is marked "since the release after v0.6.3" or "not
-released"): v0.6.3 is released, with four fixes (the Pod's UID is redacted, and three
-in the watches and the metrics endpoint), on top of v0.6.2's two fixes (watch errors and a hint),
+Status as of 2026-12-14: v0.7.0 is released, which reports each settled incident as facts, with
+or without a model (the `Detected` Event and the fact statements, the webhook without a model and
+`--notify-max-per-hour`), and adds `--incidents`, `--report-remediations` and `--report-end`, all
+off by default, on top of v0.6.3's four fixes (the Pod's UID is redacted, and three
+in the watches and the metrics endpoint), v0.6.2's two fixes (watch errors and a hint),
 v0.6.1's answers that hold a listed destructive command withheld from every sink, and v0.6.0's chart
 on GHCR as a signed OCI artifact, an
 attested SBOM for each image, alert rules and new metrics on kausa itself, and a system message
@@ -99,27 +98,27 @@ logs it with `--dry-run`; it logs incidents and explanations with real names to 
 Calls to the model are capped per hour and per day, explanations of repeated incidents are
 reused, and the queue in front of the model holds 16. It writes a `Detected` Event for each settled
 incident, with or without a model, and the explanation as an Event, in the failing workload's
-namespace (`create` and `patch` on Events only; the `Detected` Event is since the release after
-v0.6.3 ([0027. Report each settled incident as a fact statement in its own `Detected` Event and
+namespace (`create` and `patch` on Events only; the `Detected` Event is since
+v0.7.0 ([0027. Report each settled incident as a fact statement in its own `Detected` Event and
 webhook message, with or without a model, and mark the model's text as a
 model's](docs/adr/0027-fact-statement-for-the-detections.md))), and serves metrics only with
 `--metrics-address`. With `--history` (off by default; the chart's `history.enabled`), it also
 keeps each explained incident's full explanations in an Explanation object in that namespace and
 deletes old ones ([0014. Keep each incident's full explanations in a namespaced Explanation
 resource, off by default](docs/adr/0014-explanation-history.md)), since v0.3.0. With
-`--incidents` (off by default; the chart's `incidents.enabled`; in `main` for the release after
-v0.6.3), it also creates one immutable Incident object per settled incident in that namespace,
+`--incidents` (off by default; the chart's `incidents.enabled`; since
+v0.7.0), it also creates one immutable Incident object per settled incident in that namespace,
 holding only what a fact statement may hold and the typed values of its schema, and deletes old
 ones ([0028. Publish each incident as an immutable Incident that only kausa writes, and report by
 webhook what kurita proposed for it, both off by
 default](docs/adr/0028-incident-resource-and-remediation-report.md), accepted on 2026-12-07;
 [Incident resource](docs/reference/incident-resource.md)); its kind cases passed in both scopes in
 CI on 2026-11-25. With `--report-remediations` as well (off by default; the chart's
-`incidents.reportRemediations`; in the code as of 2026-11-28, not released, its kind cases
+`incidents.reportRemediations`; since v0.7.0, its kind cases
 passed in both scopes on 2026-12-07), it lists and watches kurita's Remediations and posts
 the action kurita proposed for an Incident, and when, to the webhook (0028's point 6). With
 `--notify-url-file` (off by default; the chart's `notifications.enabled`; since v0.3.0), it also
-posts each settled incident (`detected`, since the release after v0.6.3, with or without
+posts each settled incident (`detected`, since v0.7.0, with or without
 `--endpoint`) and each new explanation to one webhook, with the real names of the namespace and the
 top-level owner ([0015. Post each new explanation to one optional webhook, as JSON, Slack or
 Telegram](docs/adr/0015-notifications.md)). Each of these is implemented: the redaction, the
@@ -384,7 +383,7 @@ kausa must:
   end (that a bot cannot take part in a secret chat is a hypothesis: Telegram does not say). "Fully local" then also means notifications off or a receiver in the cluster. A
   wrong URL sends explanations to whoever owns it; a leaked one lets anyone post as kausa: rotate
   it at the provider.
-- **A release with a webhook and no endpoint now sends facts.** Since the release after v0.6.3
+- **A release with a webhook and no endpoint now sends facts.** Since v0.7.0
   the webhook needs no model endpoint, so a release that used to send nothing can send, for each
   settled incident, the namespace, the top-level owner, the detection, the fingerprint, the time,
   an enumerated reason, an exit code, two counts and a revision. The container's name is in the
@@ -435,7 +434,7 @@ kausa must:
   one; three minutes later that Pod was still running and failing, while a Pod with the same
   reference but the kind `Deployment` was gone. Whoever can create Pods or Events in a watched
   namespace can so give kausa an owner whose name, rendered as it is, would forge a `Facts:` line,
-  the mark or the header of another incident. Since the release after v0.6.3, the Slack and
+  the mark or the header of another incident. Since v0.7.0, the Slack and
   Telegram texts replace each control character and each line or paragraph separator in the kind
   and the name with U+FFFD; the `json` body, the Events and the log escape the value as JSON and
   keep it.
@@ -526,7 +525,7 @@ kausa must:
 - **kausa's own log holds the full explanations**, with real names, from every watched namespace.
   Whoever can read kausa's Pod logs, and any log shipper that exports them, sees them: restrict
   access to kausa's namespace accordingly.
-- **A release without an endpoint writes Events since the release after v0.6.3.** Its role gains
+- **A release without an endpoint writes Events since v0.7.0.** Its role gains
   `create` and `patch` on Events, and kausa writes a `Detected` Event, a Warning whose note is the
   fact statement, for each settled incident. Another Warning on a workload can start alerts that
   watch for Warnings. `events: false` removes the grant and the writes.

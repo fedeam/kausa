@@ -4,7 +4,7 @@ Run `kausa run` from your machine against a cluster you can read, with a model s
 the same machine, so that nothing leaves it; and, if you want, through a `kubectl proxy` that only
 lets kausa's own reads through.
 
-Status as of 2026-12-10, for the commands below with kausa's default options (v0.6.3 and `main`):
+Status as of 2026-12-14, for the commands below with kausa's default options (v0.7.0 and `main`):
 kausa logs each incident, the redacted request and the model's explanation, and writes the
 explanation as an Event on the failing workload unless `--no-events`. Tested on 2026-10-26
 with Ollama 0.9.2 and the model `qwen3:0.6b` against Kubernetes v1.36.5 (k3s). The Deployment

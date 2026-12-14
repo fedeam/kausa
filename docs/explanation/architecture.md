@@ -3,13 +3,13 @@
 How kausa works: it watches Warning events, Pod status and Deployments, turns the
 failures of one workload into one incident with deterministic rules, sends a redacted context to
 one OpenAI-compatible endpoint within a budget, and writes the explanation as an Event on the
-failing workload. Since the release after v0.6.3 it first reports each incident as facts, with or
+failing workload. Since v0.7.0 it first reports each incident as facts, with or
 without a model ([The fact path](#the-fact-path)).
 
-Status as of 2026-12-10: the code of the four implementation weekends of v0.1 was done by
-2026-10-26, and what is on `main` and not yet released is marked in [The fact path](#the-fact-path)
-and [Output](#output); the Pipeline and Safety model sections name it without the mark (the latest
-release is v0.6.3; see `Unreleased` in the [Changelog](../../CHANGELOG.md)). That code covers
+Status as of 2026-12-14: the code of the four implementation weekends of v0.1 was done by
+2026-10-26, and what v0.7.0 added is marked in [The fact path](#the-fact-path) and
+[Output](#output); the Pipeline and Safety model sections name it without the mark (the latest
+release is v0.7.0; see the [Changelog](../../CHANGELOG.md)). That code covers
 watching, detection, the settle window, owner correlation, fingerprints, the context with log
 tails, redaction, the prompt, the client, the validation of answers, dry-run, the call and token
 budget, deduplication, the Events on the failing workload and the metrics ([Command line and log
@@ -319,7 +319,7 @@ produces the same incident, the same fingerprint and the same request bytes.
 
 ## The fact path
 
-Since the release after v0.6.3 ([0027. Report each settled incident as a fact statement in its own
+Since v0.7.0 ([0027. Report each settled incident as a fact statement in its own
 `Detected` Event and webhook message, with or without a model, and mark the model's text as a
 model's](../adr/0027-fact-statement-for-the-detections.md), stage 1 of [0026. Report every
 incident as facts without a model, keep the explanation optional, and widen coverage one bounded
@@ -395,7 +395,7 @@ and without any model:
   reads its object back as untrusted input and never logs or sends what it read ([Explanation
   resource](../reference/explanation-resource.md), [0014. Keep each incident's full explanations
   in a namespaced Explanation resource, off by default](../adr/0014-explanation-history.md)).
-- **A notification**, with `--notify-url-file` (off by default; since v0.3.0; needs no endpoint since the release after v0.6.3): each settled incident (`detected`) and each explanation the model wrote (`explained`) is posted to one webhook, as a documented
+- **A notification**, with `--notify-url-file` (off by default; since v0.3.0; needs no endpoint since v0.7.0): each settled incident (`detected`) and each explanation the model wrote (`explained`) is posted to one webhook, as a documented
   `json` body, a Slack incoming webhook's plain text or a Telegram `sendMessage`, with the real
   names of the namespace and the top-level owner only (the schema is `v2`: [Data sent in
   notifications](../reference/data-sent-in-notifications.md)); every other name stays a placeholder
@@ -405,8 +405,8 @@ and without any model:
   cached repeat is posted again only until the webhook acknowledges it ([Data sent in
   notifications](../reference/data-sent-in-notifications.md), [0015. Post each new explanation
   to one optional webhook, as JSON, Slack or Telegram](../adr/0015-notifications.md)).
-- **An Incident**, with `--incidents` (off by default; in `main` for the release after v0.6.3, not
-  released): one immutable object per settled incident, named
+- **An Incident**, with `--incidents` (off by default; since v0.7.0): one immutable object
+  per settled incident, named
   `kausa.<fingerprint>.<first-seen Unix seconds>` in the failing workload's namespace, created by
   the fact slot after the `Detected` Event and the `detected` message, with or without an endpoint.
   It holds only what a fact statement may hold and the typed values of its schema (the workload's

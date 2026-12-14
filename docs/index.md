@@ -3,28 +3,27 @@
 kausa is a Kubernetes controller for people who run small clusters and want to know why a workload
 fails: it watches Warning events, Pod status and Deployments, groups the failures of one workload
 into one incident and reports it as facts in a `Detected` Event on the failing object, with or
-without a model (on `main`, not yet released). With a model endpoint it also sends a redacted context to one OpenAI-compatible
+without a model. With a model endpoint it also sends a redacted context to one OpenAI-compatible
 endpoint within a call and token budget and writes the explanation as another Event, marked as the
 model's and not verified; neither Event waits for the other, so either can be written first. It
 never reads Secrets or ConfigMaps, never changes a workload, and writes nothing but its own Events
 (none with `--no-events`) and, with `--history` (off by default), its own Explanation objects,
-with `--incidents` (off by default; on `main`, not yet released), its own immutable Incident
-objects, and,
+with `--incidents` (off by default; since v0.7.0), its own immutable Incident objects, and,
 with `--leader-lease` (the chart's `replicaCount: 2`), a merge patch of the `spec` of its one Lease. With
-`--notify-url-file` (off by default) it also posts each new explanation to one webhook and, on
-`main`, not yet released, each settled incident too, with or without a model.
-With `--report-remediations` as well (off by default; in the code as of 2026-11-28, not released),
+`--notify-url-file` (off by default) it also posts each new explanation to one webhook and,
+since v0.7.0, each settled incident too, with or without a model.
+With `--report-remediations` as well (off by default; since v0.7.0),
 it reads kurita's Remediations and posts what kurita proposed for each of its Incidents; it never
 acts on one.
-With `--report-end` (off by default; in the code as of 2026-12-07, accepted in 0029 on 2026-12-14
-after its measurement in kind and on the Raspberry Pis, not released), it also logs and posts when
+With `--report-end` (off by default; since v0.7.0, accepted in 0029 on 2026-12-14 after its
+measurement in kind and on the Raspberry Pis), it also logs and posts when
 it stopped seeing an Incident's failure and, with the remediation report, whether the change of
 kurita's proposed action was seen; never that the failure is resolved.
 
-Status as of 2026-12-10: **in development** (pre-alpha). The latest release is v0.6.3
-(2026-11-20); the `Detected` Event, facts without a model, `--incidents` and
-`--report-remediations` are on `main`, not yet released (`Unreleased` in the
-[Changelog](../CHANGELOG.md)). The four implementation weekends of v0.1
+Status as of 2026-12-14: **in development** (pre-alpha). The latest release is v0.7.0
+(2026-12-14), which brought the `Detected` Event, facts without a model, `--incidents`,
+`--report-remediations` and `--report-end` ([Changelog](../CHANGELOG.md)). The four
+implementation weekends of v0.1
 are done: `kausa run` watches Pods and Warning events, groups failures by
 workload, redacts their context, explains them with an OpenAI-compatible model within a call
 budget (or logs the request with `--dry-run`) and writes each explanation as an Event on the
@@ -52,7 +51,10 @@ resource version as a watch error and names Argo CD in the hint of a missing Lea
 Release v0.6.2](journal/2026-11-09-release-v0-6-2.md)), and on 2026-11-20 by
 [v0.6.3](https://github.com/fedeam/kausa/releases/tag/v0.6.3), which redacts the Pod's UID and
 lists again after an error in an open watch ([2026-11-20 — Release
-v0.6.3](journal/2026-11-20-release-v0-6-3.md)). The
+v0.6.3](journal/2026-11-20-release-v0-6-3.md)), and on 2026-12-14 by
+[v0.7.0](https://github.com/fedeam/kausa/releases/tag/v0.7.0), which reports each incident as facts
+with or without a model and adds the Incident resource, the remediation report and the end report,
+all off by default. The
 repository is public on GitHub, with a private copy on the maintainer's Gitea instance, and
 contributions and merges happen on GitHub ([0007. Take contributions and merge pull requests on
 GitHub](adr/0007-contributions-and-merges-on-github.md)). The CI on Gitea passes since 2026-10-26
@@ -226,8 +228,8 @@ checks](how-to/develop.md).
   keep the explanation optional, and widen coverage one bounded source at a
   time](adr/0026-facts-before-the-model.md).
   Accepted on 2026-11-24, after its measurement in kind and on a Raspberry Pi 4 ([The fact statement
-  prototype, measured](research/2026-11-20-fact-statement-prototype.md)), and implemented in the
-  release after v0.6.3 as the stage 1 of 0026: [0027. Report each settled incident as a fact
+  prototype, measured](research/2026-11-20-fact-statement-prototype.md)), and implemented in
+  v0.7.0 as the stage 1 of 0026: [0027. Report each settled incident as a fact
   statement in its own `Detected` Event and webhook message, with or without a model, and mark the
   model's text as a model's](adr/0027-fact-statement-for-the-detections.md).
   Proposed on 2026-11-24 and accepted on 2026-12-07, with kurita's ADR 0008 as its other half:

@@ -4,13 +4,13 @@ The custom resource in which kausa publishes each settled incident's facts with 
 CustomResourceDefinition, each field and its bounds, the objects kausa creates and deletes, what an
 Incident never holds, the refusals, the counters and who can read it.
 
-Status as of 2026-11-25: in `main` for the release after v0.6.3, not released; off by default
+Status as of 2026-12-14: since v0.7.0; off by default
 (`--incidents`, the chart's `incidents.enabled`). The decision, [0028. Publish each incident as an
 immutable Incident that only kausa writes, and report by webhook what kurita proposed for it, both
 off by default](../adr/0028-incident-resource-and-remediation-report.md), was accepted on
 2026-12-07; this page describes its points 1 to 5 as the code implements them. Its remediation
 report (point 6), off by default (`--report-remediations`, the chart's
-`incidents.reportRemediations`), is in the code as of 2026-11-28 and described in [Kurita's
+`incidents.reportRemediations`), is there since v0.7.0 too and described in [Kurita's
 remediations](#kuritas-remediations). The kind test (`tests/e2e/run.sh`) has cases that install the
 resource with `incidents.enabled=true` in both `rbac.scope`s and read the Incidents back; they
 passed in both scopes in CI on 2026-11-25.
