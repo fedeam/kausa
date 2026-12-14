@@ -32,8 +32,8 @@ kind](2026-12-10-incident-end-report-in-kind.md) records the other.
   runs the Raspberry Pi kernel, and it is not a Raspberry Pi 4 Model B. Runs 1 to 4 had the three
   Pi 4 Model B only. In run 6, all of these ran on the new node: bar 6's kausa Pods in both
   phases, the webhook, and both probe Pods of the `404` item. The node of bar 2's two kausa Pods
-  was not recorded. Bars 1 and 2's figures come from runs with the three Pi 4 Model B only: run 2
-  for bar 1 and run 3 for bar 2. Bar 2 was repeated in runs 5 and 6.
+  was not recorded. Bars 1 and 2's figures come from runs with the three Pi 4 Model B only: runs
+  1 and 2 for bar 1 and run 3 for bar 2. Bar 2 was repeated in runs 5 and 6.
 
 ## Result, bar by bar
 

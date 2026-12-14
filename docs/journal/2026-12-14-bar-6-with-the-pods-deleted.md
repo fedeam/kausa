@@ -51,8 +51,9 @@ Record the Pi half of 0029's conditions, bar 6 there as the owner decided, and a
 
 ### What was done
 
-- **The Pi runs** (`98ae1dd`, k3s): bar 1 from 2026-12-11, bar 2 three times, and bar 6 and the
-  `404` metadata `get` in run 6, the only run of the day that did not stop. Runs 3 and 5 stopped
+- **The Pi runs** (`98ae1dd`, k3s): bar 1 from 2026-12-11, bar 2 three times, bar 6 in run 6,
+  the only run of the day that did not stop, and the `404` metadata `get` under load in runs 3, 5
+  and 6 and settled in run 6. Runs 3 and 5 stopped
   on a storage driver's Pod restarting and on a fourth node joining the cluster, and run 4 did
   not start; each stop is the procedure's own, not a failure of kausa. [The end report on the
   Raspberry Pis](../research/2026-12-14-incident-end-report-on-the-pis.md) records them.
