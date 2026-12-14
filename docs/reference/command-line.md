@@ -218,7 +218,7 @@ missing `--endpoint`, the key file, the endpoint's scheme and a missing `--model
 
 | Case | Message after `error: ` |
 |---|---|
-| A flag of `kausa run` alone (`--settle-seconds`, `--namespace`, `--no-rollouts`, `--dry-run`, `--no-logs`, `--no-events`, `--history`, `--history-days`, `--incidents`, `--incident-days`, the `--notify-*` flags, `--max-calls-per-hour`, `--max-calls-per-day`, `--max-input-tokens`, `--dedup-hours`, `--metrics-address`, `--leader-lease`) | `<flag> is a flag of kausa run, not of kausa check-endpoint` |
+| A flag of `kausa run` alone (`--settle-seconds`, `--namespace`, `--no-rollouts`, `--dry-run`, `--no-logs`, `--no-events`, `--history`, `--history-days`, `--incidents`, `--incident-days`, `--report-remediations`, the `--notify-*` flags, `--max-calls-per-hour`, `--max-calls-per-day`, `--max-input-tokens`, `--dedup-hours`, `--metrics-address`, `--leader-lease`) | `<flag> is a flag of kausa run, not of kausa check-endpoint` |
 | One of the six flags given twice | `<flag> is given twice` |
 | A flag without its value (or with an empty one, but for `--api-key-file`) | `<flag> needs a value` |
 | `--model-timeout` outside 10-600, or not a whole number | `--model-timeout takes a whole number of seconds from 10 to 600, not '<value>'` |

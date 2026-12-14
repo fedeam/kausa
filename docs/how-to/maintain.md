@@ -8,7 +8,8 @@ pushes new commits to `main`: [0007. Take contributions and merge pull requests 
 GitHub](../adr/0007-contributions-and-merges-on-github.md).
 
 Status as of 2026-10-27: the GitHub repository is public since 2026-10-27; GitHub Actions run since then
-(the pull requests before that have no CI result on GitHub); Dependabot's first pull request was merged on 2026-10-27; nothing has been released.
+(the pull requests before that have no CI result on GitHub); Dependabot's first pull request was merged on 2026-10-27. Releases
+since then: v0.6.3 (2026-11-20) is the latest on 2026-12-10 (`gh release list -R fedeam/kausa`).
 
 ## Before you start
 
@@ -236,8 +237,12 @@ The ruleset `main` on GitHub names each check a pull request needs, by its check
 renamed or split into a matrix reports under new names, and a required name that never reports
 blocks every merge. Status as of 2026-10-28: the end-to-end job became the matrix
 `kind (${{ matrix.scope }})` ([0013. Offer a namespaced install
-mode](../adr/0013-namespaced-install-mode.md)), so `kind` must give way to `kind (cluster)` and
-`kind (namespaced)`. Do it on the pull request that brings the change, before merging it:
+mode](../adr/0013-namespaced-install-mode.md)), so `kind` gave way to `kind (cluster)` and
+`kind (namespaced)`. Status as of 2026-12-10: `.github/workflows/e2e.yml` also reports
+`kind (namespaced, standby)`, `upgrade (cluster)` and `upgrade (namespaced)`, and the ruleset
+does not require those three; the example below is the rename of 2026-10-28, so for a new rename
+build the list from the names the pull request reports. Do it on the pull request that brings the
+change, before merging it:
 
 1. **Read the new names** from that pull request's run, once both jobs have reported:
 
@@ -260,7 +265,7 @@ mode](../adr/0013-namespaced-install-mode.md)), so `kind` must give way to `kind
      gh api -X PUT "repos/fedeam/kausa/rulesets/$id" --input - >/dev/null
    ```
 
-3. **Check the result**, in the same shell (it reuses `id`): the six names, and the other rules as before (compare with step 8 of
+3. **Check the result**, in the same shell (it reuses `id`): the six names of the 2026-10-28 rename, and the other rules as before (compare with step 8 of
    [Publish the repository on GitHub](publish-the-repository.md)):
 
    ```sh
@@ -446,9 +451,9 @@ kind publish a security fix:
 Why releases work this way: [0012. Release from a tag: a signed image on GHCR and the chart on the
 GitHub release](../adr/0012-releases.md) and [0023. Publish the chart as a signed OCI artifact at
 `oci://ghcr.io/fedeam/charts/kausa`, list it on Artifact Hub, and attest a CycloneDX SBOM of an
-auditable binary to each image](../adr/0023-oci-chart-and-sbom.md). Status as of 2026-11-04:
+auditable binary to each image](../adr/0023-oci-chart-and-sbom.md). Status as of 2026-12-10:
 v0.1.0 was the first release; v0.6.0 (2026-11-04) is the first with the chart on GHCR and the
-SBOMs.
+SBOMs; v0.6.3 (2026-11-20) is the latest.
 
 1. In a pull request of your own (for example `chore(release): v0.1.1`):
    - set the new `version` in `Cargo.toml`, and run `cargo build` once without `--locked` so that

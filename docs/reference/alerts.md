@@ -474,7 +474,10 @@ statement (`kausa_fact_reasons_omitted_total`), whose rates nobody has measured,
 counters of the Incidents (`kausa_incidents_refused_total`, `kausa_incident_write_errors_total`,
 `kausa_incidents_deleted_total` and `kausa_incident_sweep_errors_total`, shown only with
 `--incidents`; [Incident resource](incident-resource.md#refusals-log-lines-and-counters)), whose
-rates nobody has measured either, the call
+rates nobody has measured either, the three metrics of the remediation report
+(`kausa_remediations_ignored_total`, `kausa_remediation_notifications_total` and
+`kausa_remediation_source_ready`, shown only with `--report-remediations`;
+[Metrics](command-line.md#metrics)), the call
 duration histogram (no latency objective exists), the record and cache gauges (no threshold has
 been measured) and `kausa_answer_redactions_total`, whose alert waits for a measured rate ([0022. Pass the model's
 answer through the pattern redaction rules before it is written anywhere, and redact the query of
