@@ -81,3 +81,58 @@ Record the Pi half of 0029's conditions, bar 6 there as the owner decided, and a
   dropped, on the three Pi 4 Model B, if "within one minute" is wanted there.
 - `measure-ends.sh` on a context that is not kind.
 - The items of 0029's "Not verified" left open.
+
+## Later the same day: release v0.7.0
+
+### Request
+
+Cut v0.7.0 once 0029 was accepted, as [Maintain the repository](../how-to/maintain.md) ("Cut a
+release") describes.
+
+### What was done
+
+- Since v0.6.3, on `main`:
+  - [#129](https://github.com/fedeam/kausa/pull/129): the `Detected` Event and the webhook's `v2`
+    schema (0027), breaking for `json` receivers;
+  - [#133](https://github.com/fedeam/kausa/pull/133): the Incident resource and the remediation
+    report (0028);
+  - [#137](https://github.com/fedeam/kausa/pull/137): the end report (0029);
+  - [#132](https://github.com/fedeam/kausa/pull/132): owner names checked and Pods counted by
+    namespace;
+  - dependencies: [#127](https://github.com/fedeam/kausa/pull/127),
+    [#134](https://github.com/fedeam/kausa/pull/134) and
+    [#135](https://github.com/fedeam/kausa/pull/135) for advisories, and
+    [#138](https://github.com/fedeam/kausa/pull/138) for a yanked `serde`;
+  - docs: [#126](https://github.com/fedeam/kausa/pull/126),
+    [#128](https://github.com/fedeam/kausa/pull/128),
+    [#130](https://github.com/fedeam/kausa/pull/130),
+    [#131](https://github.com/fedeam/kausa/pull/131)
+    and [#139](https://github.com/fedeam/kausa/pull/139).
+- [#140](https://github.com/fedeam/kausa/pull/140): version 0.7.0 in `Cargo.toml`, `Cargo.lock`
+  and the chart, the changelog's Unreleased entries under `[0.7.0] - 2026-12-14`, and every
+  living page that said "not yet released" or "since the release after v0.6.3" for one of those
+  entries now says v0.7.0. ADRs, research notes and journal entries kept their text.
+
+### Decisions
+
+- 0.7.0 and not 0.6.4: the notification schema is `v2`, which breaks `json` receivers.
+
+### After the tag
+
+- **Release:** the tag `v0.7.0` is on `fef1e3a`, the merge of #140. The Release workflow passed
+  from 23:16 to 23:22 UTC, its `artifacthub` job included.
+- **Verification:** every command of the v0.7.0 notes passed on 2026-12-14, except `helm install`,
+  which was not run. With no login: the `cosign` block (image signature and provenance, both
+  SBOMs, chart signature and provenance), `cosign verify-blob` of `SHA256SUMS`, and an anonymous
+  `helm pull` of the OCI chart that matched it. Logged in: the five `gh attestation verify`
+  commands. The registry served the index of `ghcr.io/fedeam/kausa:0.7.0` without a login.
+- **Upgrade:** the `upgrade` jobs of #140 upgraded the v0.6.3 release to the code of v0.7.0, in
+  the cluster and the namespaced modes.
+- **Artifact Hub:** at 23:25 UTC it still listed 0.6.3; it picks up a new OCI version when it next
+  processes the repository.
+- **Next:** `tests/e2e/upgrade-from.txt` pins v0.7.0.
+
+### Follow-ups
+
+- The reference's status line names the `--notify-*` flags as v0.3.0's, but
+  `--notify-max-per-hour` came with v0.7.0; fixed in the pull request that pins the upgrade test.

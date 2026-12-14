@@ -54,7 +54,8 @@ lists again after an error in an open watch ([2026-11-20 — Release
 v0.6.3](journal/2026-11-20-release-v0-6-3.md)), and on 2026-12-14 by
 [v0.7.0](https://github.com/fedeam/kausa/releases/tag/v0.7.0), which reports each incident as facts
 with or without a model and adds the Incident resource, the remediation report and the end report,
-all off by default. The
+all off by default ([2026-12-14 — Bar 6 with the Pods
+deleted](journal/2026-12-14-bar-6-with-the-pods-deleted.md), its last part). The
 repository is public on GitHub, with a private copy on the maintainer's Gitea instance, and
 contributions and merges happen on GitHub ([0007. Take contributions and merge pull requests on
 GitHub](adr/0007-contributions-and-merges-on-github.md)). The CI on Gitea passes since 2026-10-26
@@ -276,3 +277,6 @@ checks](how-to/develop.md).
   of the measurement scripts fixed;
   [2026-12-10 — The end report in kind](journal/2026-12-10-the-end-report-in-kind.md): 0029's
   conditions run in kind, the scripts' faults fixed, and one fix to kausa for a refused watch.
+  [2026-12-14 — Bar 6 with the Pods deleted](journal/2026-12-14-bar-6-with-the-pods-deleted.md):
+  0029's bar 6 rerun in kind with the Pods deleted, 0029 on the Raspberry Pis and its acceptance,
+  and the release of v0.7.0.

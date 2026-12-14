@@ -14,7 +14,7 @@ dry-run](../research/2026-11-23-seven-days-in-dry-run.md)). The scale gate was r
 and C1 failed, with a peak of 119.6 MiB against 96 MiB ([The scale
 gate](../research/2026-11-24-the-scale-gate.md)), so the chart's memory limit stays at `192Mi`.
 `install.sh` installs the release pinned in
-`tests/e2e/upgrade-from.txt`, v0.6.3 since 2026-11-20.
+`tests/e2e/upgrade-from.txt`, v0.7.0 since 2026-12-14.
 
 ## What the soak answers, and what it cannot
 
