@@ -99,10 +99,37 @@ pub(crate) trait OwnerLookup {
         std::future::ready(Err(()))
     }
 
+    /// What the cache holds of the ReplicaSet `name` in `namespace` for an outcome check
+    /// (docs/adr/0029-incident-end-report.md, point 2), with no request: `None` for a lookup that
+    /// keeps no revision, and for a name it holds nothing of. Left out with `cfg(fuzzing)`, with
+    /// `CacheReads`: the fuzz targets that include this file have no `src/outcome.rs`.
+    #[cfg(not(fuzzing))]
+    fn read(&self, _namespace: &str, _name: &str) -> Option<crate::outcome::Read> {
+        None
+    }
+
+    /// The read slot's forced read of the ReplicaSet `name` in `namespace`: the same `get` as
+    /// `replica_set`, refused by the same rule, made even when the entry is fresh, whose answer,
+    /// a failure included, fills the entry. A lookup that keeps no revision makes none.
+    fn force_replica_set(&self, _namespace: &str, _name: &str) -> impl Future<Output = ()> {
+        std::future::ready(())
+    }
+
     /// The lookups held in a cache, expired ones included (the `kausa_owner_cache_entries`
     /// gauge); 0 for a lookup without one.
     fn cached(&self) -> usize {
         0
+    }
+}
+
+/// The reads of an outcome check, from `lookup`'s cache.
+#[cfg(not(fuzzing))]
+pub(crate) struct CacheReads<'a, L>(pub(crate) &'a L);
+
+#[cfg(not(fuzzing))]
+impl<L: OwnerLookup> crate::outcome::Reads for CacheReads<'_, L> {
+    fn read(&self, namespace: &str, name: &str) -> Option<crate::outcome::Read> {
+        self.0.read(namespace, name)
     }
 }
 

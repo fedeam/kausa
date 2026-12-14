@@ -37,6 +37,12 @@ Options:
   --interval S  bar8: seconds between two Jobs (default 6; 520 take 52 minutes)
   --refill      bar8: after the restart, as many Jobs again under new names, then a second
                 restart, whose sweep must bring 1,000 Incidents back to 500
+  --longest     bar4: the failing Deployments, their namespaces and containers at the longest
+                names that still yield Pods (thousands-of-pods.py --longest)
+  --set K=V     a chart value for kausa's install, after the mode's own, repeatable (ADR
+                0029's bar 3 runs bar4 with its switches on); run.txt records each one
+  --notify      bar4: notifications on, in the json format, to the fake endpoint of
+                tests/e2e/lib.sh, as bar8 has them (incidents.reportRemediations needs them)
 
 Everything created lives in namespaces named bench0028-*; the run's files go to one directory
 under tests/bench/runs/.
@@ -52,6 +58,9 @@ JOBS=520
 INTERVAL=6
 REFILL=no
 NOT_KIND_FLAG=no
+SETS=()
+LONGEST=()
+NOTIFY=no
 number() { [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo "$1 needs a positive number" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
   case $1 in
@@ -64,6 +73,14 @@ while [ $# -gt 0 ]; do
     --jobs) number "$1" "${2:-}"; JOBS=$2; shift ;;
     --interval) number "$1" "${2:-}"; INTERVAL=$2; shift ;;
     --refill) REFILL=yes ;;
+    --longest) LONGEST=(--longest) ;;
+    --notify) NOTIFY=yes ;;
+    --set)
+      [[ ${2:-} =~ ^[A-Za-z][A-Za-z0-9.]*=[A-Za-z0-9.-]*$ ]] ||
+        { echo "--set takes key=value, a dotted key and a plain value" >&2; exit 2; }
+      SETS+=(--set "$2")
+      shift
+      ;;
     bar4 | bar4-slow | bar5 | bar8 | kind-config)
       [ -z "$MODE" ] || { usage >&2; exit 2; }
       MODE=$1
@@ -132,6 +149,11 @@ fi
 echo "prefix: every namespace this run creates is named $PREFIX-*"
 no_leftovers
 bench_run_dir "incidents-$MODE"
+for set in ${SETS[@]+"${SETS[@]}"}; do
+  [ "$set" = --set ] || echo "chart value: $set" >> "$RUN/run.txt"
+done
+[ ${#LONGEST[@]} -eq 0 ] || echo "longest names: yes" >> "$RUN/run.txt"
+[ "$NOTIFY" = no ] || echo "notifications: json, to the fake endpoint" >> "$RUN/run.txt"
 on_exit 'delete_namespaces'
 
 # kausa's ServiceAccount, as the audit log names it.
@@ -179,8 +201,20 @@ sweep_report() {
 }
 
 bar4() {
-  local padded=${1:-0} step deployments expected before_incidents since
-  install_kausa "$IMAGE" --set incidents.enabled=true
+  local padded=${1:-0} step deployments expected before_incidents since notify=()
+  if [ "$NOTIFY" = yes ]; then
+    start_endpoint
+    k create namespace "$NAMESPACE" >/dev/null
+    # As in bar8: the URL and fake token go from files in WORK into the Secret, never to the
+    # output.
+    k -n "$NAMESPACE" create secret generic kausa-notify --from-file=url="$WORK/notify-url" \
+      --from-file=token="$WORK/notify-token" >/dev/null
+    notify=(--set notifications.enabled=true --set notifications.format=json
+      --set notifications.existingSecret=kausa-notify --set notifications.tokenKey=token
+      --set notifications.allowHttp=true --set notifications.maxPerHour=3600)
+  fi
+  install_kausa "$IMAGE" --set incidents.enabled=true ${notify[@]+"${notify[@]}"} \
+    ${SETS[@]+"${SETS[@]}"}
   # Parked Pods: 20 namespaces of Deployments of 3 replicas, enough of them for PODS.
   step=60
   deployments=$(((PODS + step - 1) / step))
@@ -205,10 +239,10 @@ bar4() {
   echo "creating $OWNERS failing Deployments in $PREFIX-failing-* ($padded padded)"
   if [ "$padded" -gt 0 ]; then
     python3 tests/bench/thousands-of-pods.py --prefix "$PREFIX" --failing "$OWNERS" \
-      --padded "$padded" | k create -f - >/dev/null
+      --padded "$padded" ${LONGEST[@]+"${LONGEST[@]}"} | k create -f - >/dev/null
   else
-    python3 tests/bench/thousands-of-pods.py --prefix "$PREFIX" --failing "$OWNERS" |
-      k create -f - >/dev/null
+    python3 tests/bench/thousands-of-pods.py --prefix "$PREFIX" --failing "$OWNERS" \
+      ${LONGEST[@]+"${LONGEST[@]}"} | k create -f - >/dev/null
   fi
   # Done when every owner was logged as an incident, every fact was handled (Event written,
   # failed or dropped) and every incident was created or refused: at most 40 minutes.
@@ -250,7 +284,7 @@ bar4() {
 
 bar5() {
   local before after
-  install_kausa "$IMAGE" --set incidents.enabled=true
+  install_kausa "$IMAGE" --set incidents.enabled=true ${SETS[@]+"${SETS[@]}"}
   k create namespace "$PREFIX-seed" >/dev/null
   echo "creating $SEED Incidents in $PREFIX-seed as the admin"
   python3 tests/bench/incidents_summary.py seed tests/golden/incident-create-deployment.json \
@@ -345,7 +379,7 @@ bar8() {
   install_kausa "$IMAGE" --set incidents.enabled=true --set notifications.enabled=true \
     --set notifications.format=json --set notifications.existingSecret=kausa-notify \
     --set notifications.tokenKey=token --set notifications.allowHttp=true \
-    --set notifications.maxPerHour=3600
+    --set notifications.maxPerHour=3600 ${SETS[@]+"${SETS[@]}"}
   k create namespace "$PREFIX-jobs" >/dev/null
   record_memory idle "$RUN/memory.txt"
   scrape_metrics "$RUN/metrics-1hz.txt" "$SCRAPED"

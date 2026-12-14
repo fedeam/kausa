@@ -25,6 +25,9 @@
 !docs/reference/data-sent-in-notifications.md
 # ADR 0028, whose JSON example src/notification.rs compares with the golden remediation body.
 !docs/adr/0028-incident-resource-and-remediation-report.md
+# ADR 0029, whose JSON examples src/notification.rs compares with the golden closed and outcome
+# bodies.
+!docs/adr/0029-incident-end-report.md
 # The fuzz targets and the image ClusterFuzzLite builds them in (.clusterfuzzlite/Dockerfile
 # uses this same context).
 !fuzz/

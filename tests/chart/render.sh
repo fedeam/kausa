@@ -2550,6 +2550,149 @@ else
   fail "helm lint --strict with the remediation report on, namespaced: $(cat "$WORK/lint-report")"
 fi
 
+# --- The end report (docs/adr/0029-incident-end-report.md, point 7) -------------------------------
+
+# incidents.reportEnd, off by default, needs the Incidents and no dryRun; on, it adds one
+# --report-end after the incidents args (and after --report-remediations), and nothing else: no
+# rule, no object. incidents.outcomeWindowMinutes (20-360, default 60) is passed as
+# --outcome-window-minutes "<n>" right after --report-end only while reportEnd and
+# reportRemediations are both on; otherwise it changes nothing. Off, every render is the one
+# without the keys, byte for byte.
+end_render() {
+  local name=$1
+  shift
+  local out="$WORK/end-$name"
+  if ! render "$out" "$RELEASE" "$CHART" "$@"; then
+    fail "end/$name does not render: $(cat "$out.err")"
+    return 1
+  fi
+  args "$out" >"$out.args"
+}
+# end_expect NAME BASE AFTER LINE...: the args of BASE with LINE... inserted after the line AFTER.
+end_expect() {
+  local name=$1 base=$2 after=$3
+  shift 3
+  END_ADD="$(printf '%s\n' "$@")" END_AFTER=$after \
+    awk '{ print } $0 == ENVIRON["END_AFTER"] && !done { print ENVIRON["END_ADD"]; done = 1 }' \
+    "$WORK/end-$base.args" >"$WORK/end-$name.args.expected"
+  diff -u "$WORK/end-$name.args.expected" "$WORK/end-$name.args" >"$WORK/end-$name.args.diff" ||
+    fail "end/$name: the args: $(cat "$WORK/end-$name.args.diff")"
+  # Only the args change.
+  grep -v -- '--report-end\|--outcome-window-minutes\|^ *- "[0-9]*"$' "$WORK/end-$base" \
+    >"$WORK/end-$base.rest"
+  grep -v -- '--report-end\|--outcome-window-minutes\|^ *- "[0-9]*"$' "$WORK/end-$name" \
+    >"$WORK/end-$name.rest"
+  cmp -s "$WORK/end-$base.rest" "$WORK/end-$name.rest" ||
+    fail "end/$name: more than the args change:" \
+      "$(diff "$WORK/end-$base.rest" "$WORK/end-$name.rest" | head -10)"
+}
+END=(--set incidents.reportEnd=true)
+end_off=0
+for scope in cluster namespaced; do
+  if [ "$scope" = cluster ]; then
+    scope_args=(--set rbac.scope=cluster)
+  else
+    scope_args=(--set rbac.scope=namespaced --set 'rbac.namespaces={e2e-a,e2e-b}')
+  fi
+  since=$FAILURES
+  end_render "$scope-incidents" "${scope_args[@]}" "${INCIDENTS_ON[@]}" || continue
+  end_render "$scope-report" "${scope_args[@]}" "${REPORT_ON[@]}" || continue
+  end_render "$scope-on" "${scope_args[@]}" "${INCIDENTS_ON[@]}" "${END[@]}" || continue
+  end_render "$scope-on-window" "${scope_args[@]}" "${INCIDENTS_ON[@]}" "${END[@]}" \
+    --set incidents.outcomeWindowMinutes=20 || continue
+  end_render "$scope-both" "${scope_args[@]}" "${REPORT_ON[@]}" "${END[@]}" || continue
+  end_render "$scope-both-20" "${scope_args[@]}" "${REPORT_ON[@]}" "${END[@]}" \
+    --set incidents.outcomeWindowMinutes=20 || continue
+  end_render "$scope-both-360" "${scope_args[@]}" "${REPORT_ON[@]}" "${END[@]}" \
+    --set-string incidents.outcomeWindowMinutes=360 || continue
+  # Off: false, null, and a window with either switch off render as no key.
+  for off in "incidents:${INCIDENTS_ON[*]} --set incidents.reportEnd=false" \
+    "incidents:${INCIDENTS_ON[*]} --set incidents.reportEnd=null" \
+    "incidents:${INCIDENTS_ON[*]} --set incidents.outcomeWindowMinutes=20" \
+    "report:${REPORT_ON[*]} --set incidents.outcomeWindowMinutes=360" \
+    "report:${REPORT_ON[*]} --set incidents.reportEnd=false --set incidents.outcomeWindowMinutes=20"; do
+    base=${off%%:*}
+    read -r -a values <<<"${off#*:}"
+    name="$scope-off-$((++end_off))"
+    end_render "$name" "${scope_args[@]}" "${values[@]}" || continue
+    cmp -s "$WORK/end-$scope-$base" "$WORK/end-$name" ||
+      fail "end/$scope: ${off#*:} renders unlike no key:" \
+        "$(diff "$WORK/end-$scope-$base" "$WORK/end-$name" | head -10)"
+  done
+  end_expect "$scope-on" "$scope-incidents" '- "1"' '- --report-end'
+  # A window without the report of remediations changes nothing.
+  cmp -s "$WORK/end-$scope-on" "$WORK/end-$scope-on-window" ||
+    fail "end/$scope: outcomeWindowMinutes without reportRemediations changes the render"
+  end_expect "$scope-both" "$scope-report" '- --report-remediations' '- --report-end' \
+    '- --outcome-window-minutes' '- "60"'
+  end_expect "$scope-both-20" "$scope-report" '- --report-remediations' '- --report-end' \
+    '- --outcome-window-minutes' '- "20"'
+  end_expect "$scope-both-360" "$scope-report" '- --report-remediations' '- --report-end' \
+    '- --outcome-window-minutes' '- "360"'
+  passed "$since" "end/$scope: --report-end and --outcome-window-minutes, only on"
+done
+# The defaults with reportEnd=false and the default window render as the defaults.
+out="$WORK/end-default-false"
+if render "$out" "$RELEASE" "$CHART" --set rbac.scope=cluster --set incidents.reportEnd=false \
+  --set incidents.outcomeWindowMinutes=60; then
+  same_render end/default-false "$out" "$WORK/cluster-default"
+else
+  fail "end/default-false does not render: $(cat "$out.err")"
+fi
+# Refusals: the end report with dryRun, without the Incidents, a value that is not a boolean, and a
+# window that is not a whole number of minutes from 20 to 360, with the switches on or off.
+END_NOT_DRY='incidents.reportEnd is not used with dryRun: kausa writes no Incident'
+END_NEEDS_INCIDENTS='incidents.reportEnd needs incidents.enabled: an end is reported only for an Incident kausa created'
+end_not_a_bool() { echo "incidents.reportEnd must be true or false, not '$1'"; }
+not_a_window() {
+  echo "incidents.outcomeWindowMinutes must be a whole number of minutes from 20 to 360, not '$1'"
+}
+for scope in cluster namespaced; do
+  if [ "$scope" = cluster ]; then
+    scope_args=(--set rbac.scope=cluster)
+  else
+    scope_args=(--set rbac.scope=namespaced --set 'rbac.namespaces={e2e-a}')
+  fi
+  refuse "end-alone-$scope" "$END_NEEDS_INCIDENTS" "${scope_args[@]}" "${END[@]}"
+  refuse "end-incidents-off-$scope" "$END_NEEDS_INCIDENTS" "${scope_args[@]}" "${END[@]}" \
+    --set incidents.enabled=false
+  refuse "end-dry-run-$scope" "$END_NOT_DRY" "${scope_args[@]}" "${END[@]}" "${DRY[@]}"
+  refuse "end-dry-run-incidents-$scope" "$END_NOT_DRY" "${scope_args[@]}" "${INCIDENTS_ON[@]}" \
+    "${END[@]}" "${DRY[@]}"
+done
+refuse end-string "$(end_not_a_bool yes)" --set rbac.scope=cluster "${INCIDENTS_ON[@]}" \
+  --set-string incidents.reportEnd=yes
+refuse end-quoted-true "$(end_not_a_bool true)" --set rbac.scope=cluster "${INCIDENTS_ON[@]}" \
+  --set-string incidents.reportEnd=true
+refuse end-number "$(end_not_a_bool 1)" --set rbac.scope=cluster --set incidents.reportEnd=1
+for window in 19 361 0 -1 60.5 abc 1h 0060; do
+  refuse "end-window-$window-on" "$(not_a_window "$window")" --set rbac.scope=cluster \
+    "${REPORT_ON[@]}" "${END[@]}" --set-string "incidents.outcomeWindowMinutes=$window"
+  refuse "end-window-$window-off" "$(not_a_window "$window")" --set rbac.scope=cluster \
+    --set-string "incidents.outcomeWindowMinutes=$window"
+done
+# After the report of remediations, ahead of the notification checks.
+refuse order-end-after-report "$REPORT_NEEDS_INCIDENTS" --set rbac.scope=cluster \
+  "${REPORT[@]}" "${END[@]}" --set incidents.outcomeWindowMinutes=0
+refuse order-end-before-window "$END_NEEDS_INCIDENTS" --set rbac.scope=cluster "${END[@]}" \
+  --set incidents.outcomeWindowMinutes=0
+refuse order-window-before-notify "$(not_a_window 0)" --set rbac.scope=cluster \
+  --set notifications.enabled=true --set incidents.outcomeWindowMinutes=0
+# helm lint --strict with both switches on, in both scopes.
+if "$HELM" lint --strict "$CHART" --set rbac.scope=cluster "${REPORT_ON[@]}" "${END[@]}" \
+  >"$WORK/lint-end" 2>&1; then
+  ok "helm lint --strict with the end report and the outcome checks on"
+else
+  fail "helm lint --strict with the end report and the outcome checks on: $(cat "$WORK/lint-end")"
+fi
+if "$HELM" lint --strict "$CHART" --set rbac.scope=namespaced --set 'rbac.namespaces={e2e-a}' \
+  "${REPORT_ON[@]}" "${END[@]}" >"$WORK/lint-end" 2>&1; then
+  ok "helm lint --strict with the end report and the outcome checks on, namespaced"
+else
+  fail "helm lint --strict with the end report and the outcome checks on, namespaced:" \
+    "$(cat "$WORK/lint-end")"
+fi
+
 # --- Standby replica (docs/adr/0019-high-availability.md) ---------------------------------------
 
 # replicaCount is 1 (the default) or 2. With 1, null or no key (a release's stored v0.3 values

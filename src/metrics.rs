@@ -161,6 +161,27 @@ pub const REMEDIATION_COUNTERS: [(&str, &str); 2] = [
     ),
 ];
 
+/// The counters of the end of an incident (docs/adr/0029-incident-end-report.md, point 6),
+/// rendered after the counters of the report of kurita's Remediations and, like them, only once a
+/// series was set: with 0029's flags each series is set at 0 at start, so that without them the
+/// exposition has no line of them.
+pub const END_COUNTERS: [(&str, &str); 3] = [
+    (
+        "kausa_incident_ends_total",
+        "Ends of incidents observed, by kind (closed, outcome) and result (stopped-observing, \
+         source-lost, no-incident; observed, not-observed, no-pods, not-checkable, source-lost).",
+    ),
+    (
+        "kausa_end_notifications_total",
+        "Notifications of type closed and outcome, by final outcome (sent, failed, dropped, \
+         capped); never counted in kausa_notifications_total.",
+    ),
+    (
+        "kausa_incident_ends_lost_total",
+        "Closings and checks dropped before they happened, by kind (closed, outcome).",
+    ),
+];
+
 /// The gauge of the report of kurita's Remediations (docs/adr/0028-incident-resource-and-remediation-report.md,
 /// point 10), rendered after the other gauges and only once set: `kausa run` sets it at 0 at
 /// start with `--report-remediations`.
@@ -169,6 +190,24 @@ pub const REMEDIATION_GAUGES: [(&str, &str); 1] = [(
     "1 once every watch of kurita's Remediations has listed in this term since its last \
      failure, 0 while one fails (the resource is not installed or not allowed) and on a standby.",
 )];
+
+/// The gauges of the run loop's tick (docs/adr/0029-incident-end-report.md, point 6), rendered
+/// after the gauge of kurita's Remediations and only once set: `kausa run` sets both at the end of
+/// each tick, with `--report-end` only, so that with it off the exposition is unchanged, and
+/// clears them at a step-down, until the next term's first tick. Two `f64`,
+/// not a histogram: bar 5 derives each time from one tick to the next from the start times, which
+/// it reads by scraping once a second.
+pub const TICK_GAUGES: [(&str, &str); 2] = [
+    (
+        "kausa_tick_last_start_timestamp_seconds",
+        "Unix time at which the last tick of the run loop started; with --report-end only.",
+    ),
+    (
+        "kausa_tick_last_duration_seconds",
+        "Seconds the last tick of the run loop took, from its start to the end of its work; with \
+         --report-end only.",
+    ),
+];
 
 /// The gauges kausa exports, with their help text, rendered after the counters
 /// (docs/adr/0019-high-availability.md). `kausa_leader` is always rendered; the budget and queue
@@ -253,6 +292,8 @@ pub struct Metrics {
     ready: Cell<bool>,
     /// Whether this process acts: it holds the Lease, or runs without --leader-lease.
     leading: Cell<bool>,
+    /// The last tick's start, in Unix seconds, and its duration in seconds: `TICK_GAUGES`.
+    tick: Cell<Option<(f64, f64)>>,
 }
 
 impl Default for Metrics {
@@ -264,6 +305,7 @@ impl Default for Metrics {
             histograms: RefCell::default(),
             ready: Cell::new(false),
             leading: Cell::new(true),
+            tick: Cell::new(None),
         }
     }
 }
@@ -304,6 +346,18 @@ impl Metrics {
         }
         series.sum += value;
         series.count += 1;
+    }
+
+    /// Sets `TICK_GAUGES`: the last tick started at `start`, in Unix seconds, and took `took`
+    /// seconds.
+    pub fn set_tick(&self, start: f64, took: f64) {
+        self.tick.set(Some((start, took)));
+    }
+
+    /// Clears `TICK_GAUGES`, which are not rendered again until the next `set_tick`: a standby
+    /// runs no tick, so a step-down leaves no last tick of the term before it on show.
+    pub fn clear_tick(&self) {
+        self.tick.set(None);
     }
 
     pub fn inc(&self, name: &'static str, labels: &[(&str, &str)]) {
@@ -349,7 +403,11 @@ impl Metrics {
                 out.push_str(&format!("{name} 0\n"));
             }
         }
-        for (name, help) in INCIDENT_COUNTERS.iter().chain(&REMEDIATION_COUNTERS) {
+        for (name, help) in INCIDENT_COUNTERS
+            .iter()
+            .chain(&REMEDIATION_COUNTERS)
+            .chain(&END_COUNTERS)
+        {
             // A counter never set is not rendered at all.
             let mut series = String::new();
             if push_series(&mut series, name, &counters) {
@@ -379,6 +437,14 @@ impl Metrics {
             if push_series(&mut series, name, &gauges) {
                 out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} gauge\n"));
                 out.push_str(&series);
+            }
+        }
+        // Never set: not rendered at all.
+        if let Some((start, took)) = self.tick.get() {
+            for ((name, help), value) in TICK_GAUGES.iter().zip([start, took]) {
+                out.push_str(&format!(
+                    "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}\n"
+                ));
             }
         }
         let histograms = self.histograms.borrow();
@@ -1620,6 +1686,31 @@ mod tests {
         ] {
             m.add(name, &labels, by);
         }
+        crate::end::start_counters(&m);
+        for (name, labels, by) in [
+            (
+                "kausa_incident_ends_total",
+                vec![("kind", "closed"), ("result", "stopped-observing")],
+                3,
+            ),
+            (
+                "kausa_incident_ends_total",
+                vec![("kind", "outcome"), ("result", "observed")],
+                1,
+            ),
+            (
+                "kausa_end_notifications_total",
+                vec![("type", "closed"), ("outcome", "sent")],
+                3,
+            ),
+            (
+                "kausa_end_notifications_total",
+                vec![("type", "outcome"), ("outcome", "sent")],
+                1,
+            ),
+        ] {
+            m.add(name, &labels, by);
+        }
         for (name, labels, value) in [
             ("kausa_budget_calls_remaining", vec![("window", "hour")], 3),
             ("kausa_budget_calls_remaining", vec![("window", "day")], 195),
@@ -1646,6 +1737,7 @@ mod tests {
         ] {
             m.set_gauge(name, &labels, value);
         }
+        m.set_tick(1_796_632_800.25, 0.0125);
         m.set_leading(true);
         for (outcome, seconds) in [
             ("ok", 0.5),
@@ -1660,6 +1752,23 @@ mod tests {
             m.observe(CALL_DURATION, &[("outcome", outcome)], seconds);
         }
         m
+    }
+
+    #[test]
+    fn a_cleared_tick_is_not_rendered_until_set_again() {
+        let m = Metrics::default();
+        m.set_tick(1_796_632_800.25, 0.0125);
+        assert!(
+            m.render()
+                .contains("\nkausa_tick_last_duration_seconds 0.0125\n")
+        );
+        m.clear_tick();
+        assert!(!m.render().contains("kausa_tick_"));
+        m.set_tick(1_796_632_805.25, 0.5);
+        assert!(
+            m.render()
+                .contains("\nkausa_tick_last_start_timestamp_seconds 1796632805.25\n")
+        );
     }
 
     #[test]
@@ -1683,8 +1792,10 @@ mod tests {
             .iter()
             .chain(INCIDENT_COUNTERS.iter())
             .chain(REMEDIATION_COUNTERS.iter())
+            .chain(END_COUNTERS.iter())
             .chain(GAUGES.iter())
             .chain(REMEDIATION_GAUGES.iter())
+            .chain(TICK_GAUGES.iter())
         {
             assert!(
                 golden.contains(&format!("\n{name}{{")) || golden.contains(&format!("\n{name} ")),

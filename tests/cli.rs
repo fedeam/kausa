@@ -918,11 +918,169 @@ fn help_lists_the_report_of_remediations() {
         "  --incident-days <N>    Delete Incidents older than N days (1-30, default 1)",
         "  --report-remediations  Post kurita's proposals for these Incidents to the",
         "                         webhook (needs --incidents and --notify-url-file)",
-        "  --notify-url-file <PATH>  Post each detection and each new explanation to the",
     ];
     assert!(
         lines.windows(expected.len()).any(|w| w == expected),
         "the report line does not follow --incident-days: {help}"
+    );
+}
+
+// `kausa run --report-end` and `--outcome-window-minutes` (docs/adr/0029-incident-end-report.md,
+// point 7): the end report needs --incidents and is not used with --dry-run, and the window needs
+// the end report and the report of remediations, the outcome checks' two switches; each refused
+// combination is a usage error with the exact message, before anything connects, and the accepted
+// forms fail only on the missing cluster.
+
+const END_NOT_IN_DRY_RUN: &str = "--report-end is not used with --dry-run: no Incident is written";
+const END_NEEDS_INCIDENTS: &str = "--report-end needs --incidents";
+const WINDOW_NEEDS_END: &str = "--outcome-window-minutes needs --report-end";
+const WINDOW_NEEDS_REPORT: &str = "--outcome-window-minutes needs --report-remediations";
+
+fn window_out_of_range(value: &str) -> String {
+    format!(
+        "--outcome-window-minutes takes a whole number of minutes from 20 to 360, not '{value}'"
+    )
+}
+
+#[test]
+fn the_end_report_refuses_every_other_combination() {
+    let dir = notify_dir("report-end");
+    let url = file(&dir, "url", HOOK);
+    let end = "--report-end";
+    let window = "--outcome-window-minutes";
+    let cases: [(Vec<&str>, &str); 10] = [
+        (vec!["run", end], END_NEEDS_INCIDENTS),
+        (vec!["run", end, "--no-events"], END_NEEDS_INCIDENTS),
+        (vec!["run", end, "--dry-run"], END_NOT_IN_DRY_RUN),
+        // --incidents with --dry-run is refused first, by its own check.
+        (
+            vec!["run", "--incidents", end, "--dry-run"],
+            INCIDENTS_NOT_IN_DRY_RUN,
+        ),
+        (vec!["run", window, "60"], WINDOW_NEEDS_END),
+        (vec!["run", "--incidents", window, "60"], WINDOW_NEEDS_END),
+        (
+            vec![
+                "run",
+                "--incidents",
+                "--report-remediations",
+                "--notify-url-file",
+                &url,
+                window,
+                "20",
+            ],
+            WINDOW_NEEDS_END,
+        ),
+        (
+            vec!["run", "--incidents", end, window, "360"],
+            WINDOW_NEEDS_REPORT,
+        ),
+        (vec!["run", end, window, "60"], END_NEEDS_INCIDENTS),
+        // An endpoint changes nothing.
+        (
+            vec!["run", end, "--endpoint", ENDPOINT, "--model", "m"],
+            END_NEEDS_INCIDENTS,
+        ),
+    ];
+    for (args, message) in cases {
+        assert_usage_error(&kausa(&args), message, &format!("{args:?}"));
+    }
+}
+
+#[test]
+fn the_outcome_window_takes_minutes_from_20_to_360() {
+    for value in [
+        "19",
+        "361",
+        "0",
+        "-1",
+        "60.5",
+        "sixty",
+        "18446744073709551616",
+    ] {
+        let args = [
+            "run",
+            "--incidents",
+            "--report-end",
+            "--outcome-window-minutes",
+            value,
+        ];
+        assert_usage_error(&kausa(&args), &window_out_of_range(value), value);
+    }
+    assert_usage_error(
+        &kausa(&["run", "--outcome-window-minutes"]),
+        "--outcome-window-minutes needs a value",
+        "no value",
+    );
+}
+
+#[test]
+fn run_accepts_the_end_report_and_fails_only_on_the_missing_cluster() {
+    let dir = notify_dir("end-accepted");
+    let url = file(&dir, "url", HOOK);
+    for args in [
+        vec!["run", "--incidents", "--report-end"],
+        vec!["run", "--report-end", "--incidents", "--no-events"],
+        vec![
+            "run",
+            "--incidents",
+            "--report-end",
+            "--notify-url-file",
+            &url,
+        ],
+        vec![
+            "run",
+            "--incidents",
+            "--report-end",
+            "--report-remediations",
+            "--notify-url-file",
+            &url,
+        ],
+        vec![
+            "run",
+            "--outcome-window-minutes",
+            "20",
+            "--incidents",
+            "--report-end",
+            "--report-remediations",
+            "--notify-url-file",
+            &url,
+        ],
+        vec![
+            "run",
+            "--incidents",
+            "--report-end",
+            "--report-remediations",
+            "--notify-url-file",
+            &url,
+            "--outcome-window-minutes",
+            "360",
+            "--namespace",
+            "shop",
+        ],
+    ] {
+        assert_gets_past_the_flags(&kausa(&args), &format!("{args:?}"));
+    }
+}
+
+#[test]
+fn help_lists_the_end_report_after_the_report_of_remediations() {
+    let output = kausa(&["--help"]);
+    assert_eq!(output.status.code(), Some(0));
+    let help = stdout(&output);
+    let lines: Vec<&str> = help.lines().collect();
+    let expected = [
+        "                         webhook (needs --incidents and --notify-url-file)",
+        "  --report-end           Log when kausa stopped seeing an Incident's failure,",
+        "                         and post it to the webhook (needs --incidents)",
+        "  --outcome-window-minutes <N>  How long to look for the change of a reported",
+        "                         proposal (20-360, default 60; needs --report-end",
+        "                         and --report-remediations)",
+        "  --notify-url-file <PATH>  Post each detection and each new explanation to the",
+    ];
+    assert!(
+        lines.windows(expected.len()).any(|w| w == expected),
+        "the end report's lines do not follow --report-remediations: {help}"
     );
 }
 

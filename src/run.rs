@@ -54,20 +54,24 @@ use crate::breaker::{Breaker, State as BreakerState};
 use crate::budget::{Allowance, Budget, Dedup, HOURLY_SPENT};
 use crate::context::Gathered;
 use crate::detect::{Detection, detect_event, detect_rollout};
+use crate::end;
 use crate::events::Writer;
 use crate::explain::{self, LogSource, Next, QUEUE_LIMIT, Settings, Shared, Work};
 use crate::fact;
 use crate::history::{self, History};
-use crate::incident::{EventView, Incident, PodView, Tracker, collect_signals, rollout_signals};
-use crate::incident_resource::table::Refusal;
+use crate::incident::{
+    Closing, EventView, Incident, PodView, Tracker, collect_signals, rollout_signals,
+};
+use crate::incident_resource::table::{self, Accepted, Refusal};
 use crate::incidents::{self, Incidents};
 use crate::leader::pure::{TIMINGS, Timings};
 use crate::leader::{self, KubeLease, LEASE_ERROR_PERIOD, LeaseApi, LeaseErrors, Lost, Term};
 use crate::log;
 use crate::metrics::{self, Metrics};
-use crate::notify::{Low, LowClass, LowOutcome, Notifier, Outbox, Outgoing};
+use crate::notify::{Low, LowOutcome, LowType, Notifier, Outbox, Outgoing};
+use crate::outcome::{ByOwner, Verdict};
 use crate::owner::{
-    Hop, OwnerLookup, REFUSED, bounded_name, is_dns_label, is_dns_subdomain, top_owner,
+    CacheReads, Hop, OwnerLookup, REFUSED, bounded_name, is_dns_label, is_dns_subdomain, top_owner,
 };
 use crate::prompt;
 use crate::record::{
@@ -173,11 +177,13 @@ fn inside(watch: &WatchKey, namespace: &str) -> bool {
 }
 
 /// Whether a watch error is the API server refusing the list or the watch (`403`). The status
-/// code decides, not the reason (docs/adr/0013-namespaced-install-mode.md).
+/// code decides, not the reason (docs/adr/0013-namespaced-install-mode.md). A watch already open
+/// when its grant is revoked reports the refusal as `WatchFailed` (kube-runtime 4.2.1).
 fn forbidden(error: &watcher::Error) -> bool {
     match error {
         watcher::Error::InitialListFailed(kube::Error::Api(status))
         | watcher::Error::WatchStartFailed(kube::Error::Api(status))
+        | watcher::Error::WatchFailed(kube::Error::Api(status))
         | watcher::Error::WatchError(status) => status.code == 403,
         _ => false,
     }
@@ -341,16 +347,16 @@ pub(crate) type Tagged<K> = (WatchKey, Option<Result<watcher::Event<K>, watcher:
 pub(crate) type Watches<K> = SelectAll<BoxStream<'static, Tagged<K>>>;
 
 /// One watch that starts over with a fresh watcher after a `403`, so that it lists again once
-/// access is back: kube-runtime 4.2.0 relists only after a failed list, and resumes a refused
-/// watch (`WatchStartFailed`, or an error in the open stream) from its resource version, which
-/// would never bring back the objects that did not change while `State` had dropped them
-/// (docs/adr/0013-namespaced-install-mode.md). It starts over the same way after any error
-/// inside an open watch (`interrupted`), so that a watch the API server cannot resume lists
-/// again instead of asking for the same resource version until it expires. After every error it
-/// waits for `backoff` before the next poll, as `StreamBackoff` does, but only an object the
-/// watch brings resets the delay, not a list: every fresh watcher sends `Init` and lists, so a
-/// refused namespace, or a watch that fails after every list, still backs off to the longest
-/// delay instead of being retried at the shortest one.
+/// access is back: kube-runtime 4.2.0 relists only after a failed list, and resumes a refused watch
+/// (with kube-client 4.2.1 a `WatchFailed`, open or resumed: `WatchStartFailed` is a transport
+/// error) from its resource version, which would never bring back the objects that did not change
+/// while `State` had dropped them (docs/adr/0013-namespaced-install-mode.md). It starts over the
+/// same way after any error inside an open watch (`interrupted`), so that a watch the API server
+/// cannot resume lists again instead of asking for the same resource version until it expires.
+/// After every error it waits for `backoff` before the next poll, as `StreamBackoff` does, but only
+/// an object the watch brings resets the delay, not a list: every fresh watcher sends `Init` and
+/// lists, so a refused namespace, or a watch that fails after every list, still backs off to the
+/// longest delay instead of being retried at the shortest one.
 struct Restarting<S, F, B> {
     start: F,
     watch: Option<S>,
@@ -946,7 +952,10 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
             };
             match ending {
                 Ending::Stop => {
+                    // The Lease is released even if the lost ends cannot be logged.
+                    let lost = self.lose_ends();
                     self.release(election.as_ref()).await?;
+                    lost?;
                     break 'run;
                 }
                 Ending::Ended(error) => {
@@ -956,6 +965,7 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
                     return Err(error);
                 }
                 Ending::Lost(lost) => {
+                    self.lose_ends()?;
                     if let Some(election) = &election {
                         self.step_down(election, lost)?;
                     }
@@ -964,6 +974,15 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
         }
         log::info("stopped", json!({}))?;
         Ok(())
+    }
+
+    /// Counts what the term's end loses of the end report: the closings not yet taken
+    /// (docs/adr/0029-incident-end-report.md, point 7). Nothing without it.
+    fn lose_ends(&self) -> io::Result<()> {
+        match self.reporter.and_then(|r| r.incidents) {
+            Some(incidents) => incidents.end_term(Instant::now()),
+            None => Ok(()),
+        }
     }
 
     /// Releases the Lease once the controller has stopped, while the term still holds: once, and
@@ -1000,7 +1019,8 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
     /// when the next term starts (docs/adr/0021-refill-the-call-budget.md). The queue, the records
     /// and the owner cache went with the controller, so their gauges read 0; the deduplication
     /// cache's gauge is left as it is. The breaker is kept too, and the endpoint is shown closed
-    /// while a standby (docs/adr/0020-check-the-endpoint.md).
+    /// while a standby (docs/adr/0020-check-the-endpoint.md). A standby runs no tick, so the
+    /// tick's gauges are cleared (docs/adr/0029-incident-end-report.md, point 6).
     fn step_down(&self, election: &Election<'_, L>, lost: Lost) -> io::Result<()> {
         self.term.close();
         let reason = match lost {
@@ -1016,6 +1036,7 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
         self.metrics.set_leading(false);
         show_endpoint(self.metrics, BreakerState::Closed);
         show_held(self.metrics, self.options.rollouts, [0; 3], 0);
+        self.metrics.clear_tick();
         if self.shared.is_some() {
             self.metrics.set_gauge(QUEUE_GAUGE, &[], 0);
         }
@@ -1028,10 +1049,12 @@ impl<L: LeaseApi, C: Cluster> Serving<'_, L, C> {
                     cleared as u64,
                 );
             }
-            // The `remediation` messages dropped with the queue, and the source shown not ready
-            // while a standby, with `--report-remediations` only.
-            if reports_remediations(self.reporter, Some(outbox)) {
+            // The messages of the lower classes dropped with the queue.
+            if reports_low(self.reporter, Some(outbox)) {
                 count_low(outbox, self.metrics);
+            }
+            // The source shown not ready while a standby, with `--report-remediations` only.
+            if reports_remediations(self.reporter, Some(outbox)) {
                 self.metrics.set_gauge(remediations::SOURCE_READY, &[], 0);
             }
         }
@@ -1060,7 +1083,15 @@ async fn lead<C: Cluster>(
     } = cluster.watch(&options.namespaces, options.rollouts);
     let mut readiness = Readiness::new(&options.namespaces, options.rollouts);
     let mut watch_errors = WatchErrors::default();
+    // The Incidents whose end is reported, with the end report only
+    // (docs/adr/0029-incident-end-report.md).
+    let end_report = reporter
+        .and_then(|r| r.incidents)
+        .filter(|i| i.reports_end());
     let mut state = State::default();
+    if end_report.is_some() {
+        state.drops = Drops::new(&options.namespaces);
+    }
     let mut tracker = Tracker::new(options.settle);
     let mut ticker = tokio::time::interval(tick);
     let mut queue: VecDeque<Work> = VecDeque::new();
@@ -1089,10 +1120,22 @@ async fn lead<C: Cluster>(
     // the explanation slot, so a fact waits for it no longer than for a write (invariant 6).
     let mut incident_sweeping: Option<Notifying<'_>> = None;
     let mut last_incident_sweep: Option<Instant> = None;
+    // The forced reads of the outcome checks, only with the end report
+    // (docs/adr/0029-incident-end-report.md, point 2): nothing is listed otherwise.
+    let mut read_slot = ReadSlot::new();
     // kurita's Remediations, only with `--report-remediations`: a watch of this term that no
     // readiness waits for and no watch counter counts
     // (docs/adr/0028-incident-resource-and-remediation-report.md, point 7).
     let remediation_report = reports_remediations(reporter, outbox);
+    // The lower classes are sent with it or with the end report.
+    let low_report = reports_low(reporter, outbox);
+    // With the end report, each term numbers the Incidents it creates, and only those can be
+    // closed in it (docs/adr/0029-incident-end-report.md, point 1).
+    if let Some(incidents) = reporter.and_then(|r| r.incidents)
+        && incidents.reports_end()
+    {
+        incidents.table_mut().begin_term();
+    }
     let mut remediation_watch = remediation_report
         .then(|| reporter.and_then(|r| r.incidents))
         .flatten()
@@ -1208,7 +1251,7 @@ async fn lead<C: Cluster>(
                 next_message(
                     outbox,
                     dedup.as_deref(),
-                    remediation_report,
+                    low_report,
                     tokio::time::Instant::now(),
                 )?
             };
@@ -1220,9 +1263,14 @@ async fn lead<C: Cluster>(
                 None => None,
             };
         }
-        if remediation_report && let Some(outbox) = outbox {
+        if low_report && let Some(outbox) = outbox {
             count_low(outbox, metrics);
         }
+        // The read slot, beside the fact slot: the run loop never waits for a revision
+        // (docs/adr/0029-incident-end-report.md, point 2).
+        read_slot.start(&lookup, tokio::time::Instant::now(), |slot| {
+            end_report.is_some_and(|incidents| incidents.checks_slot(slot))
+        });
         tokio::select! {
             result = async { running.as_mut().expect("guarded by the condition").await },
                 if running.is_some() => {
@@ -1253,6 +1301,7 @@ async fn lead<C: Cluster>(
                 // A failed call is only logged and counted; the error is kausa's own log.
                 result?;
             }
+            () = read_slot.wait(), if read_slot.waits() => {}
             item = pods.next() => match item {
                 Some((watch, Some(Ok(event)))) => {
                     let listed = matches!(event, watcher::Event::InitDone);
@@ -1346,13 +1395,19 @@ async fn lead<C: Cluster>(
                     {
                         remediations::handle(&watch, item, incidents, outbox)?;
                     }
+                    // A check starts at its record's acceptance, from the Pods held then
+                    // (docs/adr/0029-incident-end-report.md, point 2).
+                    if let Some(incidents) = end_report {
+                        let ended = incidents.start_checks(|| state.by_owner(), Instant::now());
+                        report_outcomes(incidents, ended, outbox, Timestamp::now())?;
+                    }
                 }
                 Some((_, None)) | None => {
                     return Err(RunError::Failure("the remediation watch ended".to_owned()));
                 }
             },
             _ = ticker.tick() => {
-                let now = Timestamp::now();
+                let (now, tick_at) = (Timestamp::now(), Instant::now());
                 state.prune_events(now);
                 let (ready, later): (Vec<_>, Vec<_>) =
                     delayed.drain(..).partition(|(at, _)| *at <= Instant::now());
@@ -1361,7 +1416,8 @@ async fn lead<C: Cluster>(
                 for (_, job) in ready {
                     enqueue(&mut queue, job, metrics, waiting)?;
                 }
-                for incident in state.tick(&mut tracker, now) {
+                let (incidents, closings) = state.tick(&mut tracker, now);
+                for incident in incidents {
                     metrics.inc("kausa_incidents_total", &[("detection", incident.key.detection.id())]);
                     let pods_total = state.pods_of(&incident.key.namespace, &incident.owner);
                     let statement = fact::statement(&incident, pods_total);
@@ -1381,12 +1437,41 @@ async fn lead<C: Cluster>(
                         enqueue(&mut queue, state.job(incident), metrics, waiting)?;
                     }
                 }
+                // Without the end report, the closings are dropped here.
+                if let Some(incidents) = end_report {
+                    close(&state, &closings, incidents, outbox, (now, tick_at))?;
+                    // The checks look after the tick's closings, at what the tick left, and then
+                    // list what the read slot reads next.
+                    if incidents.checking() {
+                        let by_owner = state.by_owner();
+                        let ended = incidents.tick_checks(
+                            &by_owner,
+                            &CacheReads(&lookup),
+                            |namespace| state.drops.covering(Kind::Pods, namespace),
+                            Instant::now(),
+                        );
+                        report_outcomes(incidents, ended, outbox, now)?;
+                        let listed = incidents.listed(
+                            &by_owner,
+                            &CacheReads(&lookup),
+                            read_slot.last(),
+                            read_slot.in_flight(),
+                        );
+                        read_slot.list(listed);
+                    }
+                }
                 let records = [state.pods.len(), state.events.len(), state.deployments.len()];
                 show_held(metrics, options.rollouts, records, lookup.cached());
                 if let (Some(settings), Some(shared)) = (options.explain.as_ref(), shared)
                     && settings.model.is_some()
                 {
                     metrics.set_gauge(DEDUP_GAUGE, &[], shared.dedup.borrow().count() as u64);
+                }
+                // The tick's start and duration, with the end report only: bar 5 of
+                // docs/adr/0029-incident-end-report.md reads them.
+                if end_report.is_some() {
+                    let start = now.as_microsecond() as f64 / 1e6;
+                    metrics.set_tick(start, tick_at.elapsed().as_secs_f64());
                 }
             }
         }
@@ -1500,6 +1585,10 @@ fn show_zero_counters(metrics: &Metrics, options: &Options) {
         metrics.add(incidents::WRITE_ERRORS, &[], 0);
         metrics.add(incidents::SWEEP_ERRORS, &[], 0);
     }
+    // The counters of the end report (docs/adr/0029-incident-end-report.md, point 6), only with it.
+    if options.incidents.is_some_and(|s| s.report_end) {
+        end::start_counters(metrics);
+    }
     // The report of kurita's Remediations (docs/adr/0028-incident-resource-and-remediation-report.md,
     // points 6 and 10): its counters and its gauge only with the switch on.
     if options.incidents.is_some_and(|s| s.report_remediations) {
@@ -1527,18 +1616,18 @@ enum Message {
 }
 
 /// The next message to send: the dequeue rule's first, and only when it gives none and
-/// `remediation_report` holds, the next message of a lower class
+/// `low_report` holds, the next message of a lower class
 /// (docs/adr/0028-incident-resource-and-remediation-report.md, point 6).
 fn next_message(
     outbox: &Outbox<'_>,
     dedup: Option<&Dedup>,
-    remediation_report: bool,
+    low_report: bool,
     now: tokio::time::Instant,
 ) -> io::Result<Option<Message>> {
     if let Some(item) = outbox.take_next(dedup, now)? {
         return Ok(Some(Message::Ranked(item)));
     }
-    if !remediation_report {
+    if !low_report {
         return Ok(None);
     }
     Ok(outbox.take_low(now)?.map(Message::Low))
@@ -1553,15 +1642,35 @@ fn reports_remediations(reporter: Option<&Reporter<'_>>, outbox: Option<&Outbox<
             .is_some_and(|i| i.remediations().is_some())
 }
 
-/// Adds the outcomes of the lower classes since the last call to each class's counter: only the
-/// `remediation` class, whose messages exist only with `--report-remediations`.
+/// Whether messages of a lower class are sent: `remediation` ones with `--report-remediations`,
+/// `closed` and `outcome` ones with the end report of docs/adr/0029-incident-end-report.md, which
+/// no flag sets yet. Either needs incidents and a webhook.
+fn reports_low(reporter: Option<&Reporter<'_>>, outbox: Option<&Outbox<'_>>) -> bool {
+    reports_remediations(reporter, outbox)
+        || (outbox.is_some()
+            && reporter
+                .and_then(|r| r.incidents)
+                .is_some_and(|i| i.reports_end()))
+}
+
+/// Adds the outcomes of the lower classes since the last call to each type's counter: the
+/// `remediation` messages exist only with `--report-remediations`, and the `closed` and `outcome`
+/// messages of docs/adr/0029-incident-end-report.md only with the end report, so with neither
+/// nothing is counted.
 fn count_low(outbox: &Outbox<'_>, metrics: &Metrics) {
-    for (class, outcome, count) in outbox.take_low_outcomes() {
-        match class {
-            LowClass::Remediation => {
+    for (kind, outcome, count) in outbox.take_low_outcomes() {
+        match kind {
+            LowType::Remediation => {
                 metrics.add(
                     remediations::NOTIFICATIONS,
                     &[("outcome", outcome.as_str())],
+                    count,
+                );
+            }
+            LowType::Closed | LowType::Outcome => {
+                metrics.add(
+                    end::NOTIFICATIONS,
+                    &[("type", kind.as_str()), ("outcome", outcome.as_str())],
                     count,
                 );
             }
@@ -1625,6 +1734,128 @@ fn owner_lookup_failed_fields(
     })
 }
 
+/// The closings of one tick, with the end report (docs/adr/0029-incident-end-report.md, points 1,
+/// 3 and 6). One that takes an Incident of the term is logged as `incident closed`, with the
+/// fields of its `closed` message, queued as that message with a webhook, and counted by how it
+/// closed: `source-lost` when a watch that
+/// covers the Incident's namespace and counts for its detection dropped its records on a `403`
+/// after the last signal, `stopped-observing` otherwise. One that takes none is counted
+/// `no-incident`, and nothing else. `now` and `at` are the tick's time on the wall clock and on
+/// the monotonic one, read together: the last signal's age is taken on the first, as
+/// `last_signal_at` is, and the drops' on the second.
+fn close(
+    state: &State,
+    closings: &[Closing],
+    incidents: &Incidents<'_>,
+    outbox: Option<&Outbox<'_>>,
+    (now, at): (Timestamp, Instant),
+) -> io::Result<()> {
+    let metrics = incidents.metrics();
+    for closing in closings {
+        let taken = {
+            let mut table = incidents.table_mut();
+            let taken = table
+                .take_closing(closing)
+                .map(|(slot, entry)| (slot, entry.clone()));
+            taken.map(|(slot, entry)| {
+                let accepted = table.accepted(slot, entry.uid());
+                (entry, accepted)
+            })
+        };
+        let Some((entry, accepted)) = taken else {
+            metrics.inc(
+                end::ENDS,
+                &[("kind", "closed"), ("result", end::NO_INCIDENT)],
+            );
+            continue;
+        };
+        // How long before this tick the last signal was: a drop less long ago came after it.
+        let signal_age =
+            Duration::try_from(now.duration_since(closing.last_signal_at)).unwrap_or_default();
+        let how = if state
+            .drops
+            .lost_since(entry.detection(), entry.namespace(), signal_age, at)
+        {
+            end::How::SourceLost
+        } else {
+            end::How::StoppedObserving
+        };
+        // A target with no UID is no Pod's owner kausa can name.
+        let pods_now = entry
+            .target()
+            .uid()
+            .map_or(0, |uid| state.pods_in(entry.namespace(), &uid.to_string()));
+        let recorded = recorded(incidents, accepted);
+        // `None` only for `D008`, which the tracker never closes.
+        let Some(closed) = end::Closed::new(
+            &entry,
+            how,
+            (closing.last_signal_at, now),
+            pods_now,
+            recorded,
+        ) else {
+            continue;
+        };
+        metrics.inc(end::ENDS, &[("kind", "closed"), ("result", how.as_str())]);
+        log::info(
+            "incident closed",
+            crate::notification::closed_json_body(&closed, env!("CARGO_PKG_VERSION")),
+        )?;
+        // Its message waits in the `End` class, behind every other.
+        if let Some(outbox) = outbox {
+            outbox.enqueue_low(Low::Closed(Box::new(closed)), tokio::time::Instant::now())?;
+        }
+    }
+    Ok(())
+}
+
+/// The checks that ended, with the end report and the remediation report
+/// (docs/adr/0029-incident-end-report.md, points 2, 3 and 6): each counted by its result, logged
+/// as `incident outcome` with the fields of its `outcome` message, and queued as that message with
+/// a webhook.
+fn report_outcomes(
+    incidents: &Incidents<'_>,
+    ended: Vec<(table::Slot, Verdict)>,
+    outbox: Option<&Outbox<'_>>,
+    now: Timestamp,
+) -> io::Result<()> {
+    for (slot, verdict) in ended {
+        // `None` only for a slot no longer holding its entry, which a check never outlives.
+        let Some(outcome) = incidents.ended(slot, verdict, now) else {
+            continue;
+        };
+        incidents.metrics().inc(
+            end::ENDS,
+            &[("kind", "outcome"), ("result", verdict.as_str())],
+        );
+        log::info(
+            "incident outcome",
+            crate::notification::outcome_json_body(&outcome, env!("CARGO_PKG_VERSION")),
+        )?;
+        // Its message waits in the `End` class, behind every other.
+        if let Some(outbox) = outbox {
+            outbox.enqueue_low(Low::Outcome(Box::new(outcome)), tokio::time::Instant::now())?;
+        }
+    }
+    Ok(())
+}
+
+/// What kausa holds of kurita's record for an Incident, `accepted` being the record accepted for
+/// it (`remediation.recorded`, docs/adr/0029-incident-end-report.md, point 4): `not-read` with the
+/// report off; else `yes` with a record accepted, whatever 0028's gauge reads now; else
+/// `source-missing` while that gauge is 0, and `no` once it is 1.
+fn recorded(incidents: &Incidents<'_>, accepted: Option<Accepted>) -> end::Recorded {
+    let Some(state) = incidents.remediations() else {
+        return end::Recorded::NotRead;
+    };
+    // An accepted `proposedAt` is a time 0028's check parsed, always in range.
+    match accepted.and_then(|a| Some((a.action, Timestamp::from_second(a.proposed_at).ok()?))) {
+        Some((action, at)) => end::Recorded::Yes(action, at),
+        None if state.ready() => end::Recorded::No,
+        None => end::Recorded::SourceMissing,
+    }
+}
+
 fn log_incident(incident: &Incident, pods_total: usize, statement: &str) -> io::Result<()> {
     let sample = &incident.sample;
     log::info(
@@ -1679,6 +1910,90 @@ struct State {
     /// completes or is paused drops its record (docs/adr/0018-stuck-rollouts.md).
     deployments: HashMap<String, DeploymentRecord>,
     deployment_relist: HashMap<WatchKey, HashSet<String>>,
+    /// When each watch of the term last dropped its records on a `403`; empty without the end
+    /// report.
+    drops: Drops,
+}
+
+/// When each watch of the term last dropped its records on a `403`, with the end report
+/// (docs/adr/0029-incident-end-report.md, point 1): a fixed array of 3 kinds × (1 + n) watches,
+/// for n listed namespaces, each kind's watches in the order of `options.namespaces` after the
+/// cluster's, which a term with listed namespaces never has. Empty, it records nothing.
+#[derive(Debug, Default)]
+struct Drops {
+    namespaces: Vec<String>,
+    at: Vec<Option<Instant>>,
+}
+
+impl Drops {
+    /// The drop times of a term watching `namespaces`, none dropped yet.
+    fn new(namespaces: &[String]) -> Drops {
+        Drops {
+            namespaces: namespaces.to_vec(),
+            at: vec![None; 3 * (1 + namespaces.len())],
+        }
+    }
+
+    /// The position of the `kind` watch of `watch` (`None`: the cluster's), if the term has it.
+    fn position(&self, kind: Kind, watch: Option<&str>) -> Option<usize> {
+        let index = match watch {
+            None => 0,
+            Some(namespace) => 1 + self.namespaces.iter().position(|n| n == namespace)?,
+        };
+        let kind = match kind {
+            Kind::Pods => 0,
+            Kind::Events => 1,
+            Kind::Deployments => 2,
+        };
+        Some(kind * (1 + self.namespaces.len()) + index)
+    }
+
+    /// Records that the `kind` watch `watch` dropped its records at `now`.
+    fn record(&mut self, kind: Kind, watch: &WatchKey, now: Instant) {
+        if let Some(at) = self
+            .position(kind, watch.as_deref())
+            .and_then(|i| self.at.get_mut(i))
+        {
+            *at = Some(now);
+        }
+    }
+
+    /// The last drop of a `kind` watch that covers `namespace`: the cluster's, or the namespace's.
+    fn covering(&self, kind: Kind, namespace: &str) -> Option<Instant> {
+        [None, Some(namespace)]
+            .into_iter()
+            .filter_map(|watch| self.position(kind, watch))
+            .filter_map(|i| self.at.get(i).copied().flatten())
+            .max()
+    }
+
+    /// Whether a watch that covers `namespace` and counts for `detection` dropped its records
+    /// less than `age` before `now`: the Pods watch for `D001` to `D005` and `D009`, the
+    /// Deployments watch for `D014`, the Events watch for the `event` basis, and the Pods watch as
+    /// well for `D006`, `D007` and `D010`, whose Events give a signal only while kausa holds
+    /// their Pod. `D008` has none.
+    fn lost_since(
+        &self,
+        detection: Detection,
+        namespace: &str,
+        age: Duration,
+        now: Instant,
+    ) -> bool {
+        use Detection::*;
+        let kinds: &[Kind] = match detection {
+            CrashLoop | ImagePull | OutOfMemory | ContainerCreate | Unschedulable | PodEvicted => {
+                &[Kind::Pods]
+            }
+            RolloutStalled => &[Kind::Deployments],
+            ProbeFailure | VolumeFailure | SandboxCreate => &[Kind::Events, Kind::Pods],
+            PodCreate | ClaimProvisioning | AutoscalerMetrics => &[Kind::Events],
+            JobFailed => &[],
+        };
+        kinds
+            .iter()
+            .filter_map(|&kind| self.covering(kind, namespace))
+            .any(|dropped| now.saturating_duration_since(dropped) < age)
+    }
 }
 
 impl State {
@@ -1867,6 +2182,7 @@ impl State {
         if !forbidden(error) {
             return;
         }
+        self.drops.record(kind, watch, Instant::now());
         match kind {
             Kind::Pods => {
                 self.pod_relist.remove(watch);
@@ -1896,7 +2212,7 @@ impl State {
         });
     }
 
-    fn tick(&self, tracker: &mut Tracker, now: Timestamp) -> Vec<Incident> {
+    fn tick(&self, tracker: &mut Tracker, now: Timestamp) -> (Vec<Incident>, Vec<Closing>) {
         let pods: Vec<_> = self
             .pods
             .values()
@@ -2077,9 +2393,19 @@ impl State {
     /// A controller reference kausa does not follow is kept as the Pod carries it, UID included
     /// (`owner.rs`), so the UID alone would count a Pod of another namespace that names it.
     fn pods_of(&self, namespace: &str, owner: &OwnerRef) -> usize {
+        self.pods_in(namespace, &owner.uid)
+    }
+
+    /// The Pods kausa holds, by top-level owner, for the outcome checks.
+    fn by_owner(&self) -> ByOwner<'_> {
+        ByOwner::new(self.pods.values().map(|(pod, top, _)| (pod, top)))
+    }
+
+    /// The Pods kausa holds in `namespace` whose top-level owner has the UID `uid`.
+    fn pods_in(&self, namespace: &str, uid: &str) -> usize {
         self.pods
             .values()
-            .filter(|(record, o, _)| record.namespace == namespace && o.uid == owner.uid)
+            .filter(|(record, o, _)| record.namespace == namespace && o.uid == uid)
             .count()
     }
 }
@@ -2091,6 +2417,116 @@ type Explaining<'a> = Pin<Box<dyn Future<Output = io::Result<Next>> + 'a>>;
 /// What holds the notification slot: the delivery of one notification, with its retry and the
 /// least interval before the next.
 type Notifying<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + 'a>>;
+
+/// The least time between the starts of two `get`s of the read slot: 5 / 16 seconds, so at most 16
+/// in any half-open 5 seconds (docs/adr/0029-incident-end-report.md, point 2).
+const READ_SPACING: Duration = Duration::from_micros(312_500);
+
+/// A name of the read slot: the table slot of its check, the namespace and the ReplicaSet's name.
+type Listed = (usize, String, String);
+
+/// The read slot of docs/adr/0029-incident-end-report.md, point 2: the forced reads of the
+/// ReplicaSets that the pending `rollout-undo` checks need, one `get` in flight at a time, in a
+/// future polled as one more branch of the run loop's `select!`, so that the run loop, and the
+/// fact slot beside it, never wait for one. It holds the tick's list, the read in flight, the
+/// start of the last `get`, and the table slot of the check whose read ended last, where the next
+/// list starts.
+///
+/// What bounds the memory of its reads: one `get` in flight, of a ReplicaSet's metadata only
+/// (`get_metadata`), within `OWNER_LOOKUP_TIMEOUT`. `run.rs` spawns no task, so this slot, the fact
+/// slot's read and `on_pod`'s lookup are served by one task, each with at most one `get` in flight,
+/// and an answer is decoded and consumed with no `await` in between, so at most one parse is alive
+/// at a time beside the bodies in transit. What that peak is with a ReplicaSet of about 1.5 MiB of
+/// metadata read by the three at once is measured, not claimed here.
+struct ReadSlot<'a> {
+    /// The names the last tick listed, the one in flight excluded, at most `outcome::MAX_NAMES`.
+    listed: VecDeque<Listed>,
+    in_flight: Option<Listed>,
+    reading: Option<Pin<Box<dyn Future<Output = ()> + 'a>>>,
+    /// When the last `get` started.
+    started: Option<tokio::time::Instant>,
+    /// The table slot of the check whose read ended last, answered, failed or timed out.
+    last: Option<usize>,
+}
+
+impl<'a> ReadSlot<'a> {
+    fn new() -> Self {
+        Self {
+            listed: VecDeque::new(),
+            in_flight: None,
+            reading: None,
+            started: None,
+            last: None,
+        }
+    }
+
+    /// The tick's list, which replaces the last one.
+    fn list(&mut self, listed: Vec<Listed>) {
+        self.listed = listed.into();
+    }
+
+    fn last(&self) -> Option<usize> {
+        self.last
+    }
+
+    fn in_flight(&self) -> Option<(usize, &str, &str)> {
+        self.in_flight
+            .as_ref()
+            .map(|(slot, namespace, name)| (*slot, namespace.as_str(), name.as_str()))
+    }
+
+    /// Starts the forced read of the next listed name whose check is still `pending`, if none is
+    /// in flight and the last started `READ_SPACING` or more before `now`. The names of a check
+    /// that ended outside the tick, the last one included, are dropped unread.
+    fn start<L: OwnerLookup>(
+        &mut self,
+        lookup: &'a L,
+        now: tokio::time::Instant,
+        pending: impl Fn(usize) -> bool,
+    ) {
+        if self.reading.is_some()
+            || self
+                .started
+                .is_some_and(|started| now < started + READ_SPACING)
+        {
+            return;
+        }
+        let (slot, namespace, name) = loop {
+            match self.listed.pop_front() {
+                None => return,
+                Some(listed) if pending(listed.0) => break listed,
+                Some(_) => {}
+            }
+        };
+        self.started = Some(now);
+        self.in_flight = Some((slot, namespace.clone(), name.clone()));
+        self.reading = Some(Box::pin(async move {
+            lookup.force_replica_set(&namespace, &name).await;
+        }));
+    }
+
+    /// Whether the run loop has something to wait for here: a read in flight, or a name listed.
+    fn waits(&self) -> bool {
+        self.reading.is_some() || !self.listed.is_empty()
+    }
+
+    /// The end of the read in flight, or, with none, the time the next may start. Cancel-safe:
+    /// the read lives in the slot, and its end is taken in the same poll that sees it.
+    async fn wait(&mut self) {
+        match self.reading.as_mut() {
+            Some(reading) => {
+                reading.await;
+                self.reading = None;
+                self.last = self.in_flight.take().map(|(slot, _, _)| slot);
+            }
+            None => {
+                if let Some(started) = self.started {
+                    tokio::time::sleep_until(started + READ_SPACING).await;
+                }
+            }
+        }
+    }
+}
 
 /// What takes the free explanation slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2259,6 +2695,76 @@ impl OwnerLookup for KubeLookup {
         namespace: &str,
         name: &str,
     ) -> Result<Option<OwnerRef>, String> {
+        self.get(hop, namespace, name, false).await
+    }
+
+    async fn replica_set(&self, namespace: &str, name: &str) -> Result<(Uid, u64), ()> {
+        // Off, nothing is kept to answer from: no request.
+        if !self.keep_revision {
+            return Err(());
+        }
+        // The same name rule, the same cache, timeout and error TTL: the `get` is
+        // `controller_of`'s, which keeps the read in the entry it answers from.
+        self.controller_of(Hop::ReplicaSet, namespace, name)
+            .await
+            .map_err(|_| ())?;
+        let key = (Hop::ReplicaSet, namespace.to_owned(), name.to_owned());
+        self.cache
+            .borrow()
+            .get(&key)
+            .and_then(|(_, _, read)| read.as_deref().copied())
+            .ok_or(())
+    }
+
+    fn read(&self, namespace: &str, name: &str) -> Option<crate::outcome::Read> {
+        if !self.keep_revision {
+            return None;
+        }
+        let key = (Hop::ReplicaSet, namespace.to_owned(), name.to_owned());
+        let cache = self.cache.borrow();
+        let (answer, at, read) = cache.get(&key)?;
+        Some(crate::outcome::Read {
+            filled_at: *at,
+            fresh: fresh(answer, at),
+            answer: match answer {
+                Ok(_) => Ok(read.as_deref().copied()),
+                Err(_) => Err(()),
+            },
+        })
+    }
+
+    async fn force_replica_set(&self, namespace: &str, name: &str) {
+        if self.keep_revision {
+            // A failure fills the entry too; the check reads it from there.
+            let _ = self.get(Hop::ReplicaSet, namespace, name, true).await;
+        }
+    }
+
+    fn cached(&self) -> usize {
+        self.cache.borrow().len()
+    }
+}
+
+/// Whether a cached answer read at `at` is still used: `OWNER_CACHE_TTL` for an answer,
+/// `OWNER_ERROR_TTL` for a failure.
+fn fresh(answer: &Result<Option<OwnerRef>, String>, at: &Instant) -> bool {
+    let ttl = if answer.is_ok() {
+        OWNER_CACHE_TTL
+    } else {
+        OWNER_ERROR_TTL
+    };
+    at.elapsed() < ttl
+}
+
+impl KubeLookup {
+    /// The `get` of `controller_of`, answered from a fresh cache entry unless `forced`.
+    async fn get(
+        &self,
+        hop: Hop,
+        namespace: &str,
+        name: &str,
+        forced: bool,
+    ) -> Result<Option<OwnerRef>, String> {
         // The name comes from an `ownerReference` or an Event's `regarding`, unbounded, and the
         // namespace from an Event's `regarding` (a Pod's is its own): both go into the URL path.
         // No request, and no cache entry, for a name that is not a DNS-1123 subdomain or a
@@ -2266,16 +2772,9 @@ impl OwnerLookup for KubeLookup {
         if !is_dns_subdomain(name) || !is_dns_label(namespace) {
             return Err(REFUSED.to_owned());
         }
-        let fresh = |answer: &Result<Option<OwnerRef>, String>, at: &Instant| {
-            let ttl = if answer.is_ok() {
-                OWNER_CACHE_TTL
-            } else {
-                OWNER_ERROR_TTL
-            };
-            at.elapsed() < ttl
-        };
         let key = (hop, namespace.to_owned(), name.to_owned());
-        if let Some((answer, at, _)) = self.cache.borrow().get(&key)
+        if !forced
+            && let Some((answer, at, _)) = self.cache.borrow().get(&key)
             && fresh(answer, at)
         {
             return answer.clone();
@@ -2314,28 +2813,6 @@ impl OwnerLookup for KubeLookup {
         cache.insert(key, (answer.clone(), Instant::now(), read));
         answer
     }
-
-    async fn replica_set(&self, namespace: &str, name: &str) -> Result<(Uid, u64), ()> {
-        // Off, nothing is kept to answer from: no request.
-        if !self.keep_revision {
-            return Err(());
-        }
-        // The same name rule, the same cache, timeout and error TTL: the `get` is
-        // `controller_of`'s, which keeps the read in the entry it answers from.
-        self.controller_of(Hop::ReplicaSet, namespace, name)
-            .await
-            .map_err(|_| ())?;
-        let key = (Hop::ReplicaSet, namespace.to_owned(), name.to_owned());
-        self.cache
-            .borrow()
-            .get(&key)
-            .and_then(|(_, _, read)| read.as_deref().copied())
-            .ok_or(())
-    }
-
-    fn cached(&self) -> usize {
-        self.cache.borrow().len()
-    }
 }
 
 /// What a ReplicaSet's metadata says for an Incident: its UID as 16 bytes and its revision, or
@@ -2362,6 +2839,8 @@ mod tests {
         window: Duration::from_secs(24 * 3600),
         days: 1,
         report_remediations: false,
+        report_end: false,
+        outcome_window: crate::outcome::DEFAULT_WINDOW,
     };
 
     /// Every Pod in these tests has no owner, so no lookup is made; a lookup is an error.
@@ -2503,11 +2982,12 @@ mod tests {
         Box::new(Status::failure("an invented message", reason).with_code(code))
     }
 
-    /// The three shapes in which kube reports a refused list or watch.
+    /// The four shapes in which kube reports a refused list or watch.
     fn forbidden_errors() -> Vec<watcher::Error> {
         vec![
             watcher::Error::InitialListFailed(api_error(403)),
             watcher::Error::WatchStartFailed(api_error(403)),
+            watcher::Error::WatchFailed(api_error(403)),
             watcher::Error::WatchError(status(403, "Forbidden")),
         ]
     }
@@ -2598,6 +3078,383 @@ mod tests {
             );
             assert_eq!(state.events.len(), 4, "{error}: the Events stay");
         }
+    }
+
+    /// The drop times of a term watching `namespaces`, with the end report.
+    fn drops_of(namespaces: &[&str]) -> Drops {
+        Drops::new(
+            &namespaces
+                .iter()
+                .map(|n| (*n).to_owned())
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn a_forbidden_watch_records_its_drop_time_and_another_error_does_not() {
+        let mut state = State {
+            drops: drops_of(&["a", "b"]),
+            ..State::default()
+        };
+        let before = Instant::now();
+        state.on_watch_error(
+            Kind::Pods,
+            &ns("a"),
+            &watcher::Error::InitialListFailed(api_error(500)),
+        );
+        assert_eq!(state.drops.covering(Kind::Pods, "a"), None);
+        for error in forbidden_errors() {
+            state.on_watch_error(Kind::Pods, &ns("a"), &error);
+            assert!(
+                state.drops.covering(Kind::Pods, "a") >= Some(before),
+                "{error}"
+            );
+        }
+        assert_eq!(state.drops.covering(Kind::Pods, "b"), None);
+        assert_eq!(state.drops.covering(Kind::Events, "a"), None);
+        // Without the end report the array is empty, and a drop records nothing.
+        let mut off = State::default();
+        off.on_watch_error(Kind::Pods, &CLUSTER, &forbidden_errors().remove(0));
+        assert!(off.drops.at.is_empty());
+        assert_eq!(off.drops.covering(Kind::Pods, "a"), None);
+    }
+
+    #[test]
+    fn a_drop_counts_for_the_detections_of_its_kind_in_the_namespaces_it_covers() {
+        use Detection::*;
+        let start = Instant::now();
+        let now = start + Duration::from_secs(60);
+        let age = Duration::from_secs(120);
+        let mut drops = drops_of(&["a", "b"]);
+        drops.record(Kind::Pods, &ns("a"), start);
+        for (detection, lost) in [
+            (CrashLoop, true),
+            (ImagePull, true),
+            (OutOfMemory, true),
+            (ContainerCreate, true),
+            (Unschedulable, true),
+            (PodEvicted, true),
+            (ProbeFailure, true),
+            (VolumeFailure, true),
+            (SandboxCreate, true),
+            (PodCreate, false),
+            (ClaimProvisioning, false),
+            (AutoscalerMetrics, false),
+            (RolloutStalled, false),
+            (JobFailed, false),
+        ] {
+            assert_eq!(
+                drops.lost_since(detection, "a", age, now),
+                lost,
+                "{detection:?}"
+            );
+            assert!(!drops.lost_since(detection, "b", age, now), "{detection:?}");
+        }
+        // A drop before the last signal is no loss.
+        assert!(!drops.lost_since(CrashLoop, "a", Duration::from_secs(60), now));
+        assert!(!drops.lost_since(CrashLoop, "a", Duration::from_secs(30), now));
+        // The Events and the Deployments watches, each for its own detections.
+        let mut drops = drops_of(&["a"]);
+        drops.record(Kind::Events, &ns("a"), start);
+        assert!(drops.lost_since(PodCreate, "a", age, now));
+        assert!(drops.lost_since(ProbeFailure, "a", age, now));
+        assert!(!drops.lost_since(CrashLoop, "a", age, now));
+        drops.record(Kind::Deployments, &ns("a"), start);
+        assert!(drops.lost_since(RolloutStalled, "a", age, now));
+        // The cluster's watch covers every namespace; a watch the term lacks records nothing.
+        let mut cluster = drops_of(&[]);
+        cluster.record(Kind::Pods, &CLUSTER, start);
+        cluster.record(Kind::Events, &ns("c"), start);
+        assert!(cluster.lost_since(CrashLoop, "anywhere", age, now));
+        assert!(!cluster.lost_since(PodCreate, "c", age, now));
+        assert_eq!(cluster.at.len(), 3);
+        assert_eq!(drops_of(&["a", "b"]).at.len(), 9);
+    }
+
+    /// The Incidents of an API server never reached, with the end report and, with
+    /// `remediations`, the remediation report, holding `entry` in a new term.
+    fn ending(
+        remediations: bool,
+        entry: crate::incident_resource::table::Entry,
+    ) -> Incidents<'static> {
+        let settings = crate::incidents::Settings {
+            report_remediations: remediations,
+            report_end: true,
+            outcome_window: crate::outcome::DEFAULT_WINDOW,
+            ..INCIDENTS
+        };
+        let incidents = Incidents::new(
+            crate::incidents::tests::client("http://127.0.0.1:9"),
+            settings,
+            crate::incidents::tests::metrics(),
+        );
+        incidents.table_mut().begin_term();
+        incidents
+            .table_mut()
+            .insert(entry, Instant::now())
+            .expect("room in the table");
+        incidents
+    }
+
+    /// The closing of `entry`'s Incident, whose last signal was at `last_signal_at`.
+    fn closing_of(
+        entry: &crate::incident_resource::table::Entry,
+        last_signal_at: Timestamp,
+    ) -> Closing {
+        Closing {
+            key: crate::incident::IncidentKey {
+                namespace: entry.namespace().into(),
+                owner_kind: entry.target().kind().into(),
+                owner_name: entry.target().name().into(),
+                detection: entry.detection(),
+            },
+            first_seen: entry.first_seen(),
+            last_signal_at,
+        }
+    }
+
+    /// A webhook that is never reached: its messages are only queued.
+    fn webhook_never_reached() -> Notifier {
+        Notifier::new(
+            "http://192.0.2.1/hook".parse().expect("a URL"),
+            crate::notify::Format::Json,
+            None,
+            true,
+        )
+        .expect("a notifier")
+    }
+
+    fn at(text: &str) -> Timestamp {
+        text.parse().expect("a timestamp")
+    }
+
+    fn closed(metrics: &Metrics, result: &str) -> u64 {
+        metrics.counter(end::ENDS, &[("kind", "closed"), ("result", result)])
+    }
+
+    #[test]
+    fn a_closing_is_counted_by_how_it_closed_and_takes_its_incident_once() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let entry = crate::remediation::example_entry(Detection::CrashLoop, "5d0c2b7e9a1f4c38");
+        let closing = closing_of(&entry, at("2026-11-24T10:05:00Z"));
+        let now = at("2026-11-24T10:20:00Z");
+        // No drop: it stopped observing, and the closing takes the Incident.
+        let incidents = ending(false, entry.clone());
+        let metrics = incidents.metrics();
+        let mut state = State {
+            drops: drops_of(&["shop", "pay"]),
+            ..State::default()
+        };
+        let (notified, term) = (Metrics::default(), Term::unbounded());
+        let notifier = webhook_never_reached();
+        let outbox = Outbox::new(&notifier, Duration::ZERO, 30, &notified, &term);
+        close(
+            &state,
+            std::slice::from_ref(&closing),
+            &incidents,
+            Some(&outbox),
+            (now, Instant::now()),
+        )
+        .expect("the log");
+        // Its `closed` message waits in the `End` class.
+        assert!(matches!(outbox.low_queue()[..], [Low::Closed(_)]));
+        assert_eq!(closed(metrics, "stopped-observing"), 1);
+        // The same closing again matches no Incident: counted, and nothing else.
+        close(
+            &state,
+            std::slice::from_ref(&closing),
+            &incidents,
+            Some(&outbox),
+            (now, Instant::now()),
+        )
+        .expect("the log");
+        assert_eq!(outbox.low_queue().len(), 1);
+        assert_eq!(closed(metrics, end::NO_INCIDENT), 1);
+        assert_eq!(closed(metrics, "stopped-observing"), 1);
+        // A drop before the last signal, or of another namespace, or of a watch that does not
+        // count for the detection: still stopped observing.
+        let incidents = ending(false, entry.clone());
+        let metrics = incidents.metrics();
+        let long_ago = Instant::now()
+            .checked_sub(Duration::from_secs(20 * 60))
+            .expect("an earlier instant");
+        state.drops.record(Kind::Pods, &ns("shop"), long_ago);
+        state.on_watch_error(Kind::Pods, &ns("pay"), &forbidden_errors().remove(0));
+        state.on_watch_error(Kind::Events, &ns("shop"), &forbidden_errors().remove(0));
+        close(
+            &state,
+            std::slice::from_ref(&closing),
+            &incidents,
+            None,
+            (now, Instant::now()),
+        )
+        .expect("the log");
+        assert_eq!(closed(metrics, "stopped-observing"), 1);
+        assert_eq!(closed(metrics, "source-lost"), 0);
+        // The Pods watch of its namespace refused after the last signal: the source was lost.
+        let incidents = ending(false, entry);
+        let metrics = incidents.metrics();
+        state.on_watch_error(Kind::Pods, &ns("shop"), &forbidden_errors().remove(0));
+        close(
+            &state,
+            std::slice::from_ref(&closing),
+            &incidents,
+            None,
+            (now, Instant::now()),
+        )
+        .expect("the log");
+        assert_eq!(closed(metrics, "source-lost"), 1);
+        assert_eq!(closed(metrics, "stopped-observing"), 0);
+    }
+
+    #[test]
+    fn a_closing_takes_the_drops_age_at_the_ticks_instant() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let entry = crate::remediation::example_entry(Detection::CrashLoop, "5d0c2b7e9a1f4c38");
+        // The last signal was 15 minutes before the tick, on the wall clock.
+        let closing = closing_of(&entry, at("2026-11-24T10:05:00Z"));
+        let now = at("2026-11-24T10:20:00Z");
+        let incidents = ending(false, entry);
+        let metrics = incidents.metrics();
+        let mut state = State {
+            drops: drops_of(&["shop"]),
+            ..State::default()
+        };
+        // The Pods watch of its namespace dropped its records 16 minutes before the tick's
+        // instant: before the last signal, so it stopped observing, however late `close` runs.
+        let dropped = Instant::now();
+        state.drops.record(Kind::Pods, &ns("shop"), dropped);
+        let tick_at = dropped
+            .checked_add(Duration::from_secs(16 * 60))
+            .expect("a later instant");
+        close(
+            &state,
+            std::slice::from_ref(&closing),
+            &incidents,
+            None,
+            (now, tick_at),
+        )
+        .expect("the log");
+        assert_eq!(closed(metrics, "stopped-observing"), 1);
+        assert_eq!(closed(metrics, "source-lost"), 0);
+    }
+
+    #[test]
+    fn an_ended_check_is_counted_logged_and_queued_as_its_outcome_message() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let entry = crate::remediation::example_entry(Detection::CrashLoop, "5d0c2b7e9a1f4c38");
+        let uid = entry.uid();
+        let incidents = ending(true, entry);
+        let slot = {
+            let mut table = incidents.table_mut();
+            let (slot, _) = table.at(0).expect("the entry");
+            let record = Accepted {
+                action: crate::remediation::Action::RolloutUndo,
+                proposed_at: 1_795_500_000,
+            };
+            assert!(table.accept(slot, uid, record));
+            slot
+        };
+        let (notified, term) = (Metrics::default(), Term::unbounded());
+        let notifier = webhook_never_reached();
+        let outbox = Outbox::new(&notifier, Duration::ZERO, 30, &notified, &term);
+        let now = at("2026-11-24T11:30:00Z");
+        report_outcomes(
+            &incidents,
+            vec![(slot, Verdict::NotObserved)],
+            Some(&outbox),
+            now,
+        )
+        .expect("the log");
+        // Its `outcome` message waits in the `End` class.
+        assert!(matches!(outbox.low_queue()[..], [Low::Outcome(_)]));
+        let ends = |result: &str| {
+            incidents
+                .metrics()
+                .counter(end::ENDS, &[("kind", "outcome"), ("result", result)])
+        };
+        assert_eq!(ends("not-observed"), 1);
+        // A slot that no longer holds its entry: nothing.
+        let empty = Incidents::new(
+            crate::incidents::tests::client("http://127.0.0.1:9"),
+            INCIDENTS,
+            crate::incidents::tests::metrics(),
+        );
+        report_outcomes(&empty, vec![(slot, Verdict::Observed)], Some(&outbox), now)
+            .expect("the log");
+        assert_eq!(outbox.low_queue().len(), 1);
+        assert_eq!(
+            empty
+                .metrics()
+                .counter(end::ENDS, &[("kind", "outcome"), ("result", "observed")]),
+            0
+        );
+    }
+
+    #[test]
+    fn the_pods_held_now_are_those_of_the_target_in_its_namespace() {
+        let mut state = State::default();
+        let deployment = |uid: &str| OwnerRef {
+            api_version: "apps/v1".into(),
+            kind: "Deployment".into(),
+            name: "web".into(),
+            uid: uid.into(),
+        };
+        let target = "00000000-0000-4000-8000-000000000003";
+        for (namespace, name, uid) in [
+            ("shop", "web-1", target),
+            ("shop", "web-2", target),
+            ("pay", "web-3", target),
+            ("shop", "api-1", "00000000-0000-4000-8000-000000000004"),
+        ] {
+            let record = PodRecord {
+                namespace: namespace.into(),
+                name: name.into(),
+                uid: pod_uid(namespace, name),
+                ..PodRecord::default()
+            };
+            state
+                .pods
+                .insert(record.uid.clone(), (record, deployment(uid), true));
+        }
+        assert_eq!(state.pods_in("shop", target), 2);
+        assert_eq!(state.pods_in("pay", target), 1);
+        assert_eq!(state.pods_in("other", target), 0);
+    }
+
+    #[test]
+    fn what_kausa_holds_of_kuritas_record_follows_the_order_of_point_4() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let entry = crate::remediation::example_entry(Detection::CrashLoop, "5d0c2b7e9a1f4c38");
+        let proposed = at("2026-11-24T10:02:00Z");
+        let accepted = Accepted {
+            action: crate::remediation::Action::RolloutUndo,
+            proposed_at: proposed.as_second(),
+        };
+        let yes = end::Recorded::Yes(crate::remediation::Action::RolloutUndo, proposed);
+        // The report off: not read, whatever is held.
+        let off = ending(false, entry.clone());
+        assert_eq!(recorded(&off, Some(accepted)), end::Recorded::NotRead);
+        assert_eq!(recorded(&off, None), end::Recorded::NotRead);
+        // On, before its watch has listed: the source is missing, unless a record was accepted.
+        let on = ending(true, entry);
+        let source = on.remediations().expect("the report is on");
+        source.begin(&[]);
+        assert_eq!(recorded(&on, None), end::Recorded::SourceMissing);
+        assert_eq!(recorded(&on, Some(accepted)), yes);
+        // Once it has listed: no record, or the one accepted.
+        let (metrics, term) = (Metrics::default(), Term::unbounded());
+        let notifier = webhook_never_reached();
+        let outbox = Outbox::new(&notifier, Duration::ZERO, 30, &metrics, &term);
+        remediations::handle(&CLUSTER, Ok(watcher::Event::InitDone), &on, &outbox)
+            .expect("the log");
+        assert!(source.ready());
+        assert_eq!(recorded(&on, None), end::Recorded::No);
+        assert_eq!(recorded(&on, Some(accepted)), yes);
     }
 
     #[test]
@@ -2923,6 +3780,7 @@ mod tests {
             // The code decides, not the reason (Status::is_forbidden would match this one).
             watcher::Error::WatchError(status(0, "Forbidden")),
             watcher::Error::WatchFailed(kube::Error::LinesCodecMaxLineLengthExceeded),
+            watcher::Error::WatchFailed(api_error(500)),
             watcher::Error::NoResourceVersion,
         ];
         for error in errors {
@@ -3483,7 +4341,7 @@ mod tests {
             block_on(state.on_event(&CLUSTER, watcher::Event::Apply(event), &Parents))
                 .expect("the log is written");
             let mut tracker = Tracker::new(SignedDuration::from_secs(60));
-            let incidents = state.tick(&mut tracker, Timestamp::now());
+            let (incidents, _) = state.tick(&mut tracker, Timestamp::now());
             assert_eq!(incidents.len(), 1, "{about:?}");
             let incident = incidents.into_iter().next().expect("an incident");
             assert_eq!(incident.key.detection.id(), id, "{about:?}");
@@ -3567,7 +4425,7 @@ mod tests {
             [(Hop::ReplicaSet, "orphan-5d4c3b2a1".to_owned())]
         );
         let mut tracker = Tracker::new(SignedDuration::from_secs(60));
-        let incidents = state.tick(&mut tracker, Timestamp::now());
+        let (incidents, _) = state.tick(&mut tracker, Timestamp::now());
         assert_eq!(incidents.len(), 1, "{incidents:?}");
         let incident = &incidents[0];
         assert_eq!(incident.key.detection.id(), "D011");
@@ -4874,11 +5732,11 @@ mod tests {
 
         let mut tracker = Tracker::new(SignedDuration::from_secs(60));
         let now = Timestamp::now();
-        assert!(state.tick(&mut tracker, now).is_empty());
+        assert!(state.tick(&mut tracker, now).0.is_empty());
         let later = now
             .checked_add(SignedDuration::from_secs(60))
             .expect("a valid time");
-        let incidents = state.tick(&mut tracker, later);
+        let (incidents, _) = state.tick(&mut tracker, later);
         assert_eq!(incidents.len(), 1, "{incidents:?}");
         let incident = incidents.into_iter().next().expect("an incident");
         assert_eq!(
@@ -5508,6 +6366,225 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_term_counts_its_open_closings_lost_once() {
+        let options = options(true, 10);
+        let lost = |metrics: &Metrics| metrics.counter(end::LOST, &[("kind", "closed")]);
+        // Lost (the Lease taken by another), then stopped as a standby; or stopped while leading.
+        for taken in [true, false] {
+            let (metrics, term) = (Metrics::default(), Term::closed());
+            let shared = shared_of(&options, &metrics, &term);
+            // The client's buffer runs on the runtime that serves.
+            let rt = runtime();
+            let _guard = rt.enter();
+            let incidents = Incidents::new(
+                crate::incidents::tests::client("http://127.0.0.1:9"),
+                crate::incidents::Settings {
+                    report_end: true,
+                    outcome_window: crate::outcome::DEFAULT_WINDOW,
+                    ..INCIDENTS
+                },
+                &metrics,
+            );
+            let reporter = Reporter {
+                writer: None,
+                outbox: None,
+                incidents: Some(&incidents),
+                metrics: &metrics,
+                term: &term,
+            };
+            let lease = FakeLease::new(None);
+            let cluster = FakeCluster::new(vec![pod("shop", "web-1")], Explains::Done);
+            let serving = Serving {
+                options: &options,
+                lease: Some(&lease),
+                cluster: &cluster,
+                shared: Some(&shared),
+                reporter: Some(&reporter),
+                outbox: None,
+                metrics: &metrics,
+                term: &term,
+                listener: None,
+                timings: T,
+                tick: TEST_TICK,
+            };
+            let result = rt.block_on(serving.serve(async {
+                assert!(
+                    until(WAIT, || metrics.is_ready() && cluster.watches.get() == 1).await,
+                    "a term started"
+                );
+                // An Incident of this term whose closing never came.
+                incidents
+                    .table_mut()
+                    .insert(
+                        crate::remediation::example_entry(Detection::CrashLoop, "5d0c2b7e9a1f4c38"),
+                        Instant::now(),
+                    )
+                    .expect("room in the table");
+                if taken {
+                    lease.renewing.set(true);
+                    lease.write(Some(OTHER));
+                    assert!(
+                        until(WAIT, || counter(&metrics, TO_STANDBY) == 1).await,
+                        "stepped down"
+                    );
+                    assert_eq!(lost(&metrics), 1, "counted at the step-down");
+                }
+            }));
+            served(result);
+            // The stop of a standby loses nothing more.
+            assert_eq!(lost(&metrics), 1, "taken: {taken}");
+        }
+    }
+
+    /// The exposition after at least one tick that held the fake cluster's one Pod, with
+    /// incidents on and the end report as `report_end` says.
+    fn exposition_after_a_tick(report_end: bool) -> (String, f64, f64) {
+        let options = options(true, 10);
+        let (metrics, term) = (Metrics::default(), Term::closed());
+        let shared = shared_of(&options, &metrics, &term);
+        // The client's buffer runs on the runtime that serves.
+        let rt = runtime();
+        let _guard = rt.enter();
+        let incidents = Incidents::new(
+            crate::incidents::tests::client("http://127.0.0.1:9"),
+            crate::incidents::Settings {
+                report_end,
+                outcome_window: crate::outcome::DEFAULT_WINDOW,
+                ..INCIDENTS
+            },
+            &metrics,
+        );
+        let reporter = Reporter {
+            writer: None,
+            outbox: None,
+            incidents: Some(&incidents),
+            metrics: &metrics,
+            term: &term,
+        };
+        let cluster = FakeCluster::new(vec![pod("shop", "web-1")], Explains::Done);
+        let serving = Serving {
+            options: &options,
+            lease: None::<&FakeLease>,
+            cluster: &cluster,
+            shared: Some(&shared),
+            reporter: Some(&reporter),
+            outbox: None,
+            metrics: &metrics,
+            term: &term,
+            listener: None,
+            timings: T,
+            tick: TEST_TICK,
+        };
+        let unix = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("after 1970")
+                .as_secs_f64()
+        };
+        let before = unix();
+        let result = rt.block_on(serving.serve(async {
+            // A tick ran once the Pod is counted: the start shows 0 records.
+            assert!(
+                until(WAIT, || metrics
+                    .render()
+                    .contains("\nkausa_records{kind=\"pods\"} 1\n"))
+                .await,
+                "a tick held the Pod"
+            );
+        }));
+        served(result);
+        (metrics.render(), before, unix())
+    }
+
+    #[test]
+    fn the_tick_gauges_are_shown_only_with_the_end_report() {
+        let value = |text: &str, name: &str| -> Option<f64> {
+            text.lines()
+                .find_map(|line| line.strip_prefix(&format!("{name} ")))
+                .map(|v| v.parse().expect("a number"))
+        };
+        let [(start_name, start_help), (took_name, took_help)] = crate::metrics::TICK_GAUGES;
+        let (on, before, after) = exposition_after_a_tick(true);
+        for (name, help) in [(start_name, start_help), (took_name, took_help)] {
+            assert!(
+                on.contains(&format!(
+                    "# HELP {name} {help}\n# TYPE {name} gauge\n{name} "
+                )),
+                "{on}"
+            );
+        }
+        let start = value(&on, start_name).expect("the start");
+        let took = value(&on, took_name).expect("the duration");
+        assert!(
+            before <= start && start <= after,
+            "{before} {start} {after}"
+        );
+        assert!((0.0..=after - before).contains(&took), "{took}");
+        // Off, neither is ever set: the exposition shows nothing of the tick.
+        let (off, _, _) = exposition_after_a_tick(false);
+        assert!(!off.contains("kausa_tick_"), "{off}");
+    }
+
+    #[test]
+    fn a_step_down_clears_the_tick_gauges() {
+        let options = options(true, 10);
+        let (metrics, term) = (Metrics::default(), Term::closed());
+        let shared = shared_of(&options, &metrics, &term);
+        // The client's buffer runs on the runtime that serves.
+        let rt = runtime();
+        let _guard = rt.enter();
+        let incidents = Incidents::new(
+            crate::incidents::tests::client("http://127.0.0.1:9"),
+            crate::incidents::Settings {
+                report_end: true,
+                outcome_window: crate::outcome::DEFAULT_WINDOW,
+                ..INCIDENTS
+            },
+            &metrics,
+        );
+        let reporter = Reporter {
+            writer: None,
+            outbox: None,
+            incidents: Some(&incidents),
+            metrics: &metrics,
+            term: &term,
+        };
+        let lease = FakeLease::new(None);
+        let cluster = FakeCluster::new(vec![pod("shop", "web-1")], Explains::Done);
+        let serving = Serving {
+            options: &options,
+            lease: Some(&lease),
+            cluster: &cluster,
+            shared: Some(&shared),
+            reporter: Some(&reporter),
+            outbox: None,
+            metrics: &metrics,
+            term: &term,
+            listener: None,
+            timings: T,
+            tick: TEST_TICK,
+        };
+        let result = rt.block_on(serving.serve(async {
+            assert!(
+                until(WAIT, || metrics
+                    .render()
+                    .contains("\nkausa_tick_last_start_timestamp_seconds "))
+                .await,
+                "a tick of the term set the gauges"
+            );
+            lease.renewing.set(true);
+            lease.write(Some(OTHER));
+            assert!(
+                until(WAIT, || counter(&metrics, TO_STANDBY) == 1).await,
+                "stepped down"
+            );
+            let text = metrics.render();
+            assert!(!text.contains("kausa_tick_"), "{text}");
+        }));
+        served(result);
+    }
+
+    #[test]
     fn a_lost_lease_drops_the_explanation_in_flight_and_the_queued_notifications() {
         let options = options(true, 10);
         let (metrics, term) = (Metrics::default(), Term::closed());
@@ -5788,7 +6865,7 @@ mod tests {
             on_pod(&mut state, &CLUSTER, watcher::Event::Apply(pod.clone()));
         }
         let mut tracker = Tracker::new(SignedDuration::ZERO);
-        let incidents = state.tick(&mut tracker, Timestamp::now());
+        let (incidents, _) = state.tick(&mut tracker, Timestamp::now());
         assert_eq!(incidents.len(), pods.len(), "one incident per Pod");
         incidents.into_iter().map(|i| state.job(i)).collect()
     }
@@ -7013,6 +8090,38 @@ mod tests {
     }
 
     #[test]
+    fn the_start_shows_the_end_counters_at_0_only_with_the_end_report() {
+        let render = |settings| {
+            let metrics = Metrics::default();
+            let options = Options {
+                incidents: Some(settings),
+                ..default_options()
+            };
+            show_start(&metrics, &options, None, Instant::now());
+            metrics.render()
+        };
+        let off = render(INCIDENTS);
+        let on = render(crate::incidents::Settings {
+            report_end: true,
+            outcome_window: crate::outcome::DEFAULT_WINDOW,
+            ..INCIDENTS
+        });
+        let of_ends = |line: &str| {
+            [end::ENDS, end::NOTIFICATIONS, end::LOST]
+                .iter()
+                .any(|name| line.contains(name))
+        };
+        assert!(!off.lines().any(of_ends), "{off}");
+        let series = on.lines().filter(|l| of_ends(l) && !l.starts_with('#'));
+        // 0029's point 6: 8 results, 2 × 4 outcomes and 2 kinds lost, each at 0.
+        assert_eq!(series.clone().count(), 18, "{on}");
+        assert!(series.clone().all(|l| l.ends_with(" 0")), "{on}");
+        // Nothing else differs.
+        let rest: Vec<&str> = on.lines().filter(|l| !of_ends(l)).collect();
+        assert_eq!(rest, off.lines().collect::<Vec<_>>());
+    }
+
+    #[test]
     fn the_start_exposition_with_the_defaults_is_the_golden_file() {
         // Rendered by the code before incidents could be turned on, and kept byte for byte: a
         // feature that is off by default shows nothing new (tests/golden/metrics-start.prom).
@@ -7389,7 +8498,7 @@ mod tests {
     fn a_refused_watch_counts_a_restart_beside_its_error() {
         // A case: its name, the error and the restarts it counts.
         type Case = (&'static str, fn() -> watcher::Error, u64);
-        let cases: [Case; 4] = [
+        let cases: [Case; 5] = [
             (
                 "list refused",
                 || watcher::Error::InitialListFailed(api_error(403)),
@@ -7406,6 +8515,11 @@ mod tests {
                 1,
             ),
             (
+                "open watch refused",
+                || watcher::Error::WatchFailed(api_error(403)),
+                1,
+            ),
+            (
                 "server error",
                 || watcher::Error::InitialListFailed(api_error(500)),
                 0,
@@ -7413,7 +8527,7 @@ mod tests {
         ];
         assert_eq!(
             forbidden_errors().len(),
-            3,
+            4,
             "every shape of a refusal is a case"
         );
         for (case, error, expected) in cases {
@@ -7741,7 +8855,7 @@ mod tests {
     fn facts_of(state: &State) -> (Fact, Fact) {
         let now = Timestamp::now();
         let mut tracker = Tracker::new(SignedDuration::ZERO);
-        let incidents = state.tick(&mut tracker, now);
+        let (incidents, _) = state.tick(&mut tracker, now);
         assert_eq!(incidents.len(), 1);
         let incident = &incidents[0];
         let facts = || fact::statement(incident, 1).facts;
@@ -8160,5 +9274,366 @@ mod tests {
         })
         .collect();
         assert_eq!(order, ["ranked", "low"]);
+    }
+
+    #[test]
+    fn the_lower_classes_are_sent_with_either_report_and_a_webhook() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (metrics, term) = (Metrics::default(), Term::unbounded());
+        let notifier = webhook_never_reached();
+        let outbox = Outbox::new(&notifier, Duration::ZERO, 30, &metrics, &term);
+        for (remediations, end, webhook, low) in [
+            (false, false, true, false),
+            (true, false, true, true),
+            (false, true, true, true),
+            (true, true, true, true),
+            (false, true, false, false),
+            (true, false, false, false),
+        ] {
+            let incidents = Incidents::new(
+                crate::incidents::tests::client("http://127.0.0.1:9"),
+                crate::incidents::Settings {
+                    report_remediations: remediations,
+                    report_end: end,
+                    outcome_window: crate::outcome::DEFAULT_WINDOW,
+                    ..INCIDENTS
+                },
+                &metrics,
+            );
+            let outbox = webhook.then_some(&outbox);
+            let reporter = Reporter {
+                writer: None,
+                outbox,
+                incidents: Some(&incidents),
+                metrics: &metrics,
+                term: &term,
+            };
+            assert_eq!(
+                reports_low(Some(&reporter), outbox),
+                low,
+                "{remediations} {end} {webhook}"
+            );
+            // The source gauge stays with the remediation report alone.
+            assert_eq!(
+                reports_remediations(Some(&reporter), outbox),
+                remediations && webhook
+            );
+        }
+    }
+
+    /// A lookup whose forced reads each hold for the next of `holds` (`None`: no answer ever;
+    /// none left: no wait), and then fill the entry of their name with the ReplicaSet of
+    /// `incidents::tests::web_pod` and revision 1, fresh from then on.
+    #[derive(Default)]
+    struct HeldReads {
+        holds: RefCell<VecDeque<Option<Duration>>>,
+        starts: RefCell<Vec<tokio::time::Instant>>,
+        ends: RefCell<Vec<tokio::time::Instant>>,
+        filled: RefCell<HashMap<(String, String), Instant>>,
+    }
+
+    impl HeldReads {
+        fn holding(holds: &[Option<Duration>]) -> Self {
+            Self {
+                holds: RefCell::new(holds.iter().copied().collect()),
+                ..Self::default()
+            }
+        }
+    }
+
+    impl OwnerLookup for HeldReads {
+        async fn controller_of(
+            &self,
+            _hop: Hop,
+            namespace: &str,
+            name: &str,
+        ) -> Result<Option<OwnerRef>, String> {
+            Err(format!("unexpected owner lookup of {namespace}/{name}"))
+        }
+
+        fn read(&self, namespace: &str, name: &str) -> Option<crate::outcome::Read> {
+            let filled = self.filled.borrow();
+            let at = filled.get(&(namespace.to_owned(), name.to_owned()))?;
+            let uid = Uid::parse("00000000-0000-4000-8000-000000000004").expect("a UID");
+            Some(crate::outcome::Read {
+                filled_at: *at,
+                fresh: true,
+                answer: Ok(Some((uid, 1))),
+            })
+        }
+
+        async fn force_replica_set(&self, namespace: &str, name: &str) {
+            self.starts.borrow_mut().push(tokio::time::Instant::now());
+            let hold = self.holds.borrow_mut().pop_front();
+            match hold {
+                Some(Some(hold)) => tokio::time::sleep(hold).await,
+                Some(None) => std::future::pending::<()>().await,
+                None => {}
+            }
+            let now = tokio::time::Instant::now();
+            self.ends.borrow_mut().push(now);
+            self.filled
+                .borrow_mut()
+                .insert((namespace.to_owned(), name.to_owned()), now.into_std());
+        }
+    }
+
+    /// What `serve_reads` saw: the facts written, and each check's verdict with when it came.
+    struct ServedReads {
+        facts: usize,
+        verdicts: Vec<(table::Slot, Verdict, Duration)>,
+    }
+
+    /// Runs `slot` for `run_for` as `lead` runs its read slot: started before each `select!`,
+    /// polled as one of its branches, beside a fact slot whose writes take 100 ms each and a tick
+    /// of 1 second at which, with `incidents`, the checks tick and then list the slot's names.
+    /// The checks read the paused clock.
+    async fn serve_reads<'a, L: OwnerLookup>(
+        slot: &mut ReadSlot<'a>,
+        lookup: &'a L,
+        incidents: Option<&Incidents<'_>>,
+        pods: &ByOwner<'_>,
+        run_for: Duration,
+    ) -> ServedReads {
+        let start = tokio::time::Instant::now();
+        let end = tokio::time::sleep(run_for);
+        let mut end = pin!(end);
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        let mut writing: Option<Pin<Box<tokio::time::Sleep>>> = None;
+        let mut served = ServedReads {
+            facts: 0,
+            verdicts: Vec::new(),
+        };
+        loop {
+            if writing.is_none() {
+                writing = Some(Box::pin(tokio::time::sleep(Duration::from_millis(100))));
+            }
+            slot.start(lookup, tokio::time::Instant::now(), |index| {
+                incidents.is_none_or(|incidents| incidents.checks_slot(index))
+            });
+            tokio::select! {
+                () = &mut end => return served,
+                () = async { writing.as_mut().expect("armed").await } => {
+                    writing = None;
+                    served.facts += 1;
+                }
+                () = slot.wait(), if slot.waits() => {}
+                _ = ticker.tick() => {
+                    if let Some(incidents) = incidents
+                        && incidents.checking()
+                    {
+                        let now = tokio::time::Instant::now();
+                        let ended = incidents.tick_checks(
+                            pods,
+                            &CacheReads(lookup),
+                            |_| None,
+                            now.into_std(),
+                        );
+                        served
+                            .verdicts
+                            .extend(ended.into_iter().map(|(s, v)| (s, v, now - start)));
+                        let listed = incidents.listed(
+                            pods,
+                            &CacheReads(lookup),
+                            slot.last(),
+                            slot.in_flight(),
+                        );
+                        slot.list(listed);
+                    }
+                }
+            }
+        }
+    }
+
+    fn paused() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("a runtime")
+    }
+
+    fn names(slots: std::ops::Range<usize>) -> Vec<Listed> {
+        slots
+            .map(|slot| (slot, "shop".to_owned(), format!("web-{slot}")))
+            .collect()
+    }
+
+    /// Asserts that each start is `READ_SPACING` or more after the one before it.
+    fn assert_spaced(starts: &[tokio::time::Instant]) {
+        for pair in starts.windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!(gap >= READ_SPACING, "{gap:?}");
+        }
+    }
+
+    #[test]
+    fn the_names_of_a_check_that_ended_outside_the_tick_are_never_read() {
+        paused().block_on(async {
+            let lookup = HeldReads::default();
+            let mut slot = ReadSlot::new();
+            // Slot 1's check ended between two ticks, its names still listed; slot 2's goes on.
+            slot.list(vec![
+                (1, "shop".to_owned(), "web-a".to_owned()),
+                (1, "shop".to_owned(), "web-b".to_owned()),
+                (2, "shop".to_owned(), "api-a".to_owned()),
+            ]);
+            slot.start(&lookup, tokio::time::Instant::now(), |index| index == 2);
+            assert_eq!(slot.in_flight(), Some((2, "shop", "api-a")));
+            slot.wait().await;
+            assert_eq!(lookup.starts.borrow().len(), 1);
+            // The last check ended too: the names left are dropped, and nothing is waited for.
+            slot.list(names(0..16));
+            tokio::time::advance(READ_SPACING).await;
+            slot.start(&lookup, tokio::time::Instant::now(), |_| false);
+            assert_eq!(slot.in_flight(), None);
+            assert!(!slot.waits());
+            assert_eq!(lookup.starts.borrow().len(), 1);
+        });
+    }
+
+    #[test]
+    fn the_read_slot_starts_its_gets_at_least_312_5_ms_apart_also_after_the_loop_was_held() {
+        paused().block_on(async {
+            let lookup = HeldReads::default();
+            let mut slot = ReadSlot::new();
+            // With nothing listed, as without the end report, it waits for nothing and starts
+            // nothing.
+            slot.start(&lookup, tokio::time::Instant::now(), |_| true);
+            assert!(!slot.waits());
+            assert!(lookup.starts.borrow().is_empty());
+            slot.list(names(0..5));
+            let pods = ByOwner::default();
+            // Answers come at once: each start waits for the spacing, and no longer.
+            serve_reads(&mut slot, &lookup, None, &pods, Duration::from_secs(3)).await;
+            let starts = lookup.starts.borrow().clone();
+            assert_eq!(starts.len(), 5);
+            assert_spaced(&starts);
+            for pair in starts.windows(2) {
+                assert!(pair[1] - pair[0] < READ_SPACING + Duration::from_millis(2));
+            }
+            assert_eq!(slot.last(), Some(4));
+            // Within the spacing, the next start is refused, even with the slot free.
+            slot.list(names(5..8));
+            let now = tokio::time::Instant::now();
+            slot.start(&lookup, now, |_| true);
+            slot.wait().await;
+            assert_eq!(lookup.starts.borrow().len(), 6);
+            slot.start(
+                &lookup,
+                now + READ_SPACING - Duration::from_millis(1),
+                |_| true,
+            );
+            assert_eq!(slot.in_flight(), None);
+            // The run loop held for 3 seconds, polling nothing: the next start comes when it is
+            // polled again, and the one after it the spacing later, not in a burst.
+            tokio::time::advance(Duration::from_secs(3)).await;
+            let held_until = tokio::time::Instant::now();
+            serve_reads(&mut slot, &lookup, None, &pods, Duration::from_secs(2)).await;
+            let starts = lookup.starts.borrow().clone();
+            assert_eq!(starts.len(), 8);
+            assert_spaced(&starts);
+            assert!(starts[6] - held_until < Duration::from_millis(2));
+            assert_eq!(slot.last(), Some(7));
+            assert!(!slot.waits());
+        });
+    }
+
+    #[test]
+    fn answers_held_2_3_and_4_seconds_hold_the_read_slot_and_never_the_fact_slot() {
+        paused().block_on(async {
+            let second = Duration::from_secs(1);
+            let lookup =
+                HeldReads::holding(&[Some(2 * second), Some(3 * second), Some(4 * second)]);
+            let mut slot = ReadSlot::new();
+            slot.list(names(0..3));
+            let pods = ByOwner::default();
+            let start = tokio::time::Instant::now();
+            let served = serve_reads(&mut slot, &lookup, None, &pods, 12 * second).await;
+            let at = |instants: &[tokio::time::Instant]| -> Vec<Duration> {
+                instants.iter().map(|i| *i - start).collect()
+            };
+            // One `get` at a time: each starts when the one before ends, past the spacing.
+            assert_eq!(at(&lookup.starts.borrow()), [0, 2, 5].map(|s| s * second));
+            assert_eq!(at(&lookup.ends.borrow()), [2, 5, 9].map(|s| s * second));
+            assert_eq!(slot.last(), Some(2));
+            // The fact slot wrote one fact every 100 ms all along (invariant 6).
+            assert!(served.facts >= 119, "{}", served.facts);
+        });
+    }
+
+    #[test]
+    fn a_get_unanswered_past_5_seconds_ends_failed_at_the_lookup_timeout() {
+        use crate::incidents::tests::{Answer, api_server, client};
+        let (url, _requests) = api_server(|_| Answer::Hang);
+        paused().block_on(async {
+            let options = Options {
+                incidents: Some(INCIDENTS),
+                ..watching(&[], false)
+            };
+            let lookup = KubeCluster::new(client(&url), &options).lookup();
+            let mut slot = ReadSlot::new();
+            slot.list(vec![(3, "shop".to_owned(), "web-7d4b9c6f5".to_owned())]);
+            let pods = ByOwner::default();
+            let before = OWNER_LOOKUP_TIMEOUT - Duration::from_millis(100);
+            let served = serve_reads(&mut slot, &lookup, None, &pods, before).await;
+            assert_eq!(slot.in_flight(), Some((3, "shop", "web-7d4b9c6f5")));
+            assert!(served.facts >= 48, "{}", served.facts);
+            serve_reads(&mut slot, &lookup, None, &pods, Duration::from_millis(200)).await;
+            // Ended at the timeout, a failure, which fills the entry the check reads.
+            assert_eq!((slot.in_flight(), slot.last()), (None, Some(3)));
+            let read = lookup.read("shop", "web-7d4b9c6f5").expect("an entry");
+            assert_eq!(read.answer, Err(()));
+        });
+    }
+
+    #[test]
+    fn a_baseline_not_taken_900_seconds_after_acceptance_ends_not_checkable() {
+        use crate::detect::Detection::CrashLoop;
+        use crate::incidents::tests::{accepted, client, metrics, web_pod};
+        use crate::remediation::Action::RolloutUndo;
+        let checking = crate::incidents::Settings {
+            report_remediations: true,
+            report_end: true,
+            ..INCIDENTS
+        };
+        let (pod, top) = web_pod();
+        let pods = ByOwner::new([(&pod, &top)]);
+        // A `get` that never answers: read once, never again, and `not-checkable` at 900 s.
+        // One answered in 2 seconds: the baseline completes, and nothing ends at 900 s.
+        for (hold, verdict) in [
+            (None, Some(Verdict::NotCheckable)),
+            (Some(Duration::from_secs(2)), None),
+        ] {
+            paused().block_on(async {
+                let incidents = Incidents::new(client("http://192.0.2.1"), checking, metrics());
+                incidents.table_mut().begin_term();
+                let (undo, _) = accepted(&incidents, 0, CrashLoop, RolloutUndo);
+                let t0 = tokio::time::Instant::now();
+                assert_eq!(incidents.start_checks(|| &pods, t0.into_std()), []);
+                let lookup = HeldReads::holding(&[hold]);
+                let mut slot = ReadSlot::new();
+                let run_for = crate::outcome::BASELINE_DEADLINE + Duration::from_secs(5);
+                let served =
+                    serve_reads(&mut slot, &lookup, Some(&incidents), &pods, run_for).await;
+                assert_eq!(lookup.starts.borrow().len(), 1);
+                match verdict {
+                    Some(verdict) => {
+                        let [(slot, ended, at)] = served.verdicts[..] else {
+                            panic!("{:?}", served.verdicts);
+                        };
+                        assert_eq!((slot, ended), (undo, verdict));
+                        let deadline = crate::outcome::BASELINE_DEADLINE;
+                        assert!(at >= deadline && at < deadline + Duration::from_secs(1));
+                        assert!(!incidents.checking());
+                    }
+                    None => {
+                        assert!(served.verdicts.is_empty(), "{:?}", served.verdicts);
+                        assert!(incidents.checking());
+                    }
+                }
+            });
+        }
     }
 }

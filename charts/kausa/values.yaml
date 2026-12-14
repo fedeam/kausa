@@ -103,6 +103,16 @@ incidents:
   # remediations.kurita.fedeam.com; the chart does not install that CustomResourceDefinition, and
   # kausa waits for it while it is missing.
   reportRemediations: false
+  # Log when kausa stopped seeing each Incident's failure and, with notifications.enabled, post it
+  # to the webhook (a closed message; docs/adr/0029-incident-end-report.md). It never says the
+  # failure is resolved, and a missing closed message never means it is still there. Needs enabled
+  # and dryRun false; adds no permission.
+  reportEnd: false
+  # With reportEnd and reportRemediations both on, how long kausa looks for the change of each
+  # reported remediation on the owner's Pods before it posts an outcome message (20-360 minutes).
+  # Passed only while both are on, but checked whether they are on or off: a value out of range
+  # fails the install either way.
+  outcomeWindowMinutes: 60
 # Post each settled incident (detected) and each new explanation (explained) to one webhook, as
 # JSON, a Slack message or a Telegram message (docs/adr/0015-notifications.md,
 # docs/adr/0027-fact-statement-for-the-detections.md). Only the documented fields are sent, and a

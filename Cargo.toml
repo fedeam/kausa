@@ -41,6 +41,10 @@ unicode-normalization = "0.1.26"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 
+[dev-dependencies]
+# Paused time in tests (`tokio::time::pause`); the same crate and version as above.
+tokio = { version = "1.54.1", default-features = false, features = ["test-util"] }
+
 # The binary in the image: one optimized, stripped executable. A panic aborts, so it ends the
 # process and Kubernetes restarts the Pod, instead of unwinding.
 [profile.release]

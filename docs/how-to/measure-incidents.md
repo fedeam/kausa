@@ -61,12 +61,13 @@ export KAUSA_BENCH_CONTEXT=kind-bench
 `tests/bench/runs/`, which git ignores, because it holds this checkout's absolute path. It mounts
 `tests/bench/audit-policy.yaml` into the node and turns on the audit log at
 `/var/log/kubernetes/kube-apiserver-audit.log`: one line per finished request, at the Metadata
-level (no bodies), for ReplicaSets, Incidents and Events only. kubeadm's `ClusterConfiguration`
-takes `extraArgs` as a list of name and value from `v1beta4` (Kubernetes 1.31 and later) and as a
-map before; the configuration writes the list, and which form the node image's kind writes is a
-hypothesis: if the cluster does not start, write the map. Delete the cluster afterwards: parked
-Pods and failed Jobs are deleted with their namespaces, but a fresh cluster keeps one run's
-leftovers out of the next.
+level (no bodies), for ReplicaSets, Incidents and Events, and for the creates of kurita's
+Remediations, which [Measure the end report](measure-ends.md) reads. kubeadm's
+`ClusterConfiguration` takes `extraArgs` as a list of name and value from `v1beta4` (Kubernetes
+1.31 and later) and as a map before; the configuration writes the list, and which form the node
+image's kind writes is a hypothesis: if the cluster does not start, write the map. Delete the
+cluster afterwards: parked Pods and failed Jobs are deleted with their namespaces, but a fresh
+cluster keeps one run's leftovers out of the next.
 
 The scripts also need `kubectl`, `helm`, `python3` (standard library only) and, on kind, `kind`
 and `docker` on the host. `measure-start.sh` runs on macOS only.
@@ -113,6 +114,15 @@ for a node label no node has: 1,024 `D005` incidents with distinct fingerprints.
 kausa's counters once a second while they drain, for at most 40 minutes. 30 to 60 minutes in all;
 `--owners` and `--pods` change the counts.
 
+Three options added on 2026-12-09 for [0029's](../adr/0029-incident-end-report.md) bar 3, which
+`measure-ends.sh bar3` passes: `--longest` gives the failing Deployments, their namespaces and
+their containers the longest names that still yield Pods (`thousands-of-pods.py --longest`:
+namespaces of 63 bytes, Deployments of 242, containers of 63); `--notify` turns notifications on
+in `bar4`, in the `json` format, to the fake endpoint, as `bar8` has them, since the chart refuses
+`incidents.reportRemediations` without them; and `--set K=V`, repeatable, adds a chart value to
+kausa's install after the mode's own, in `bar4`, `bar5` and `bar8`. `run.txt` records each value,
+`longest names: yes` and `notifications: json, to the fake endpoint`.
+
 `summary.txt` holds, from `incidents_summary.py bar4`:
 
 - `incident lines`, `detected events written`, `event write errors`, `facts dropped`, and the
@@ -129,6 +139,8 @@ kausa's counters once a second while they drain, for at most 40 minutes. 30 to 6
   Events written reached their final count; both against the 7.9 to 21.5 seconds of Events alone.
 - `queue length, derived, max`: incidents logged less facts handled (Events written, writes
   failed, facts dropped) at each scrape. No gauge of the queue exists; this is a derivation.
+- `memory added, after hwm less before rss`: `memory.txt`'s `after` high-water mark less its
+  `before` RSS, in KiB.
 - `kausa_watch_errors_total`, `kausa_watch_relists_total` and `kausa_watch_restarts_total`:
   `unchanged`, or `MOVED by N`, which fails the bar. kurita's watch errors, relists and restarts,
   the bar's other half, are read from kurita's own metrics during the same run.

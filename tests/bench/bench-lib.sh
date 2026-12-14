@@ -1,11 +1,12 @@
 # shellcheck shell=bash disable=SC2034
-# The helpers of the measurement scripts of ADR 0028 (docs/how-to/measure-incidents.md): sourced
-# from the repository root by measure-start.sh, measure-incidents.sh, measure-cel-cost.sh and
-# probe-api.sh, never run. It sources tests/e2e/lib.sh for k, h, fail, start_endpoint, the
-# readers of kausa's log and metrics and restart_kausa, and replaces what does not fit a
-# measurement: the context comes from KAUSA_BENCH_CONTEXT and never from the kubeconfig's
-# current context, everything created lives in namespaces named PREFIX-*, and the cleanup
-# removes what the script created instead of deleting the cluster.
+# The helpers of the measurement scripts of ADR 0028 (docs/how-to/measure-incidents.md) and ADR
+# 0029 (docs/how-to/measure-ends.md): sourced from the repository root by measure-start.sh,
+# measure-incidents.sh, measure-cel-cost.sh, probe-api.sh and measure-ends.sh, never run. It
+# sources tests/e2e/lib.sh for k, h, fail, start_endpoint, the readers of kausa's log and metrics
+# and restart_kausa, and replaces what does not fit a measurement: the context comes from
+# KAUSA_BENCH_CONTEXT and never from the kubeconfig's current context, everything created lives in
+# namespaces named PREFIX-*, and the cleanup removes what the script created instead of deleting
+# the cluster.
 
 . tests/e2e/lib.sh
 
@@ -85,6 +86,7 @@ delete_namespaces() {
 
 # Creates the run's output directory, RUN, under tests/bench/runs/: named after the date, the
 # script ($1), the commit and the API server's version, which run.txt also holds. git ignores it.
+# The ADR's number in the name is BENCH_ADR's, 0028 when unset.
 # The version stays in SERVER_VERSION, for the chart's renders: helm template does not ask the
 # cluster, and a Helm whose default is below the chart's kubeVersion refuses to render.
 bench_run_dir() {
@@ -94,7 +96,7 @@ bench_run_dir() {
     'import json, sys; print(json.load(sys.stdin)["serverVersion"]["gitVersion"])')
   SERVER_VERSION=$version
   date=$(date -u +%Y-%m-%d)
-  RUN=tests/bench/runs/$date-0028-$1-$commit-$version-$(date -u +%H%M%S)
+  RUN=tests/bench/runs/$date-${BENCH_ADR:-0028}-$1-$commit-$version-$(date -u +%H%M%S)
   mkdir -p "$RUN"
   {
     echo "script: $1"
@@ -115,6 +117,10 @@ install_kausa() {
   # Registered first, so that an install that fails halfway is removed too; with no release the
   # uninstall fails, and the cleanup goes on.
   on_exit "h uninstall $RELEASE -n $NAMESPACE --wait --timeout 300s >/dev/null 2>&1"
+  # Registered after the uninstall, so it runs before it: a run that fails, an install that does
+  # not get ready included, keeps kausa's log, the only record of why. A mode's own logs are saved
+  # by name; this file is only written on a failing exit, by the last install to have a log.
+  on_exit 'save_log_on_failure'
   h install "$RELEASE" charts/kausa -n "$NAMESPACE" --create-namespace \
     --set rbac.scope=cluster \
     --set image.repository="${image%:*}" --set image.tag="${image##*:}" \
@@ -187,6 +193,13 @@ record_memory() {
 
 # Saves kausa's log, from the Pod named $1 (pod/<name>) or the Deployment, to $2.
 save_log() { k -n "$NAMESPACE" logs "${1:-deploy/kausa}" > "$2"; }
+
+# On a failing exit ($status, set by bench_cleanup), saves kausa's log to kausa-at-exit.log in the
+# run's directory, unless an earlier call already did.
+save_log_on_failure() {
+  [ "${status:-0}" -ne 0 ] && [ -n "${RUN:-}" ] && [ -d "$RUN" ] || return 0
+  [ -s "$RUN/kausa-at-exit.log" ] || save_log "" "$RUN/kausa-at-exit.log" 2>/dev/null
+}
 
 # The time (RFC 3339) of the first line of kausa's log $1 whose msg is $2, or of the last one when
 # $3 is "last"; empty when there is none.

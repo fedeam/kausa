@@ -66,7 +66,7 @@ the second); `UID` a UID pattern of 36 characters; `Name` a DNS-1123 subdomain o
 | `spec.regarding.kind` | `Job`, `ReplicaSet`, `StatefulSet`, `DaemonSet`, `CronJob`, `PersistentVolumeClaim` or `HorizontalPodAutoscaler`, required in `regarding` | For an Event incident about an object that is not a Pod, that object's kind |
 | `spec.regarding.name`, `spec.regarding.uid` | `Name`, required; `UID`, optional | Its name, and its UID when the Event gives one |
 | `spec.missing` | a set of at most 2 of `owner-lookup-failed` and `revision-lookup-failed`, required | Which of kausa's reads failed; empty when none did |
-| `status` | object, empty | kausa writes no status |
+| `status` | object, empty | kausa writes no status. The end report of [0029. Report when kausa stopped seeing an incident's failure, and whether the change of a proposed action was observed, never that the incident was resolved, off by default](../adr/0029-incident-end-report.md) (`--report-end`, proposed) does not write it either: the end goes to the log and the webhook only, and `status` stays reserved |
 
 The CEL rules on `spec`, besides immutability, each with its message:
 

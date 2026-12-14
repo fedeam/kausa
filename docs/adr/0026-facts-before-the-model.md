@@ -212,3 +212,6 @@ window; a test keeps the words `healthy`, `fixed`, `resolved`, `recovered`, `ok`
 `worked`, `applied`, `succeeded`, `remediated` and `restored` out of every value and fixed text.
 This takes effect only when 0029 is accepted, which needs its bars measured and 0028 accepted; until
 then the text above holds.
+
+Update 2026-12-14: [0029](0029-incident-end-report.md) was accepted on 2026-12-14; its update of
+2026-11-24 above takes effect.

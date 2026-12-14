@@ -123,6 +123,8 @@
 # with the gauge at 0 until kurita's CustomResourceDefinition (tests/e2e/fixtures, kurita's) is
 # applied and at 1 after it without a restart, and sends one remediation body, the golden one, for
 # one valid Remediation and none for none, each ignored reason, a duplicate or another namespace.
+# incidents.reportEnd=true adds --report-end and the outcome window and leaves the roles and the
+# can-i rows the remediation report's (ADR 0029's bar 2); off again, neither argument remains.
 # incidents.enabled=false removes the CustomResourceDefinition, the reader role, the
 # rule, the flags and the counters, and the matrix is the defaults' again.
 # With one replica, both then upgrade to an empty model.endpoint and no history, and check that kausa
@@ -2590,6 +2592,33 @@ for line in log.splitlines():
 ' "$WORK/kausa.log"
   echo "a duplicate and a Remediation in $NAMESPACE: sent nowhere; the log holds no field of" \
     "a record"
+
+  # The end report on too (docs/adr/0029-incident-end-report.md, bar 2): with it, the outcome
+  # window; the roles, and so the can-i rows, are the remediation report's, unchanged. Then off.
+  h upgrade "$RELEASE" charts/kausa -n "$NAMESPACE" --wait --timeout 180s --reuse-values \
+    --set incidents.reportEnd=true
+  [ "$(pods_ready 1)" = yes ] || fail "the upgrade with the end report left no one Ready kausa Pod"
+  pod=pod/$(kausa_pods | head -n 1)
+  args=$(kausa_args "$pod")
+  [ "$(printf '%s\n' "$args" | grep -cxF -- --report-end)" = 1 ] ||
+    fail "the kausa Pod does not run with exactly one --report-end"
+  printf '%s\n' "$args" | awk 'prev == "--outcome-window-minutes" && $0 == "60" { ok = 1 }
+    { prev = $0 } END { exit !ok }' ||
+    fail "the kausa Pod does not run with --outcome-window-minutes 60"
+  # report_rules_are checks the Incidents' rule too, before the Remediations' one, which stays
+  # the last rule while the report is on: incident_rules_are would need it last.
+  report_rules_are on
+  report_rows
+  h upgrade "$RELEASE" charts/kausa -n "$NAMESPACE" --wait --timeout 180s --reuse-values \
+    --set incidents.reportEnd=false
+  [ "$(pods_ready 1)" = yes ] ||
+    fail "the upgrade without the end report left no one Ready kausa Pod"
+  pod=pod/$(kausa_pods | head -n 1)
+  if kausa_args "$pod" | grep -qE -- '^--(report-end|outcome-window-minutes)$'; then
+    fail "the kausa Pod runs with an argument of the end report with it off"
+  fi
+  echo "the end report on: --report-end and the window, the roles and the can-i rows the" \
+    "remediation report's; off again"
 
   # The report off again, incidents on: the rule, the flag and the series go, the gauge with
   # them; the can-i rows are incidents on's. Then kurita's resource goes.
