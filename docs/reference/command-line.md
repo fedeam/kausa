@@ -2,13 +2,14 @@
 
 The commands and flags of the `kausa` binary, its exit codes, and the JSON lines it writes.
 
-Status as of 2026-12-14: what v0.7.0 does, with the `Detected` Event, the `detected` messages, the
-Incidents (`--incidents`, `--incident-days`), the remediation report (`--report-remediations`) and
-the end report (`--report-end`, `--outcome-window-minutes`) that it added, with the namespaced mode,
-the explanation history and the notifications of v0.3.0 (`--namespace`, `--history`,
-`--history-days` and the `--notify-*` flags) and the Deployment watch and the standby of v0.4.0
-(`--no-rollouts` and `--leader-lease`). `kausa run` detects and groups failures, logs incidents and
-writes each one's facts as a `Detected` Event; with `--endpoint` it explains each one within a call
+Status as of 2026-12-14: what v0.7.0 does, with the `Detected` Event, the `detected` messages
+(`--notify-max-per-hour`), the Incidents (`--incidents`, `--incident-days`), the remediation report
+(`--report-remediations`) and the end report (`--report-end`, `--outcome-window-minutes`) that it
+added, with the namespaced mode, the explanation history and the notifications of v0.3.0
+(`--namespace`, `--history`, `--history-days` and the other `--notify-*` flags) and the Deployment
+watch and the standby of v0.4.0 (`--no-rollouts` and `--leader-lease`).
+`kausa run` detects and groups failures, logs incidents and writes each one's facts as a `Detected`
+Event; with `--endpoint` it explains each one within a call
 budget, reuses explanations of repeated incidents, and writes the explanation as an Event on the
 failing workload; with `--dry-run` it logs the request instead; with `--metrics-address` it serves
 Prometheus metrics ([0001. Build a small, read-only explainer that writes one redacted explanation

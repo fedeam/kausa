@@ -1,5 +1,5 @@
 # The release tests/e2e/upgrade.sh upgrades from: the latest one, pinned. Bumped by a pull request
 # after each release (docs/how-to/maintain.md, "Cut a release"). Read with sed, never sourced.
-KAUSA_UPGRADE_FROM_VERSION=0.6.3
-KAUSA_UPGRADE_FROM_CHART_SHA256=c7107f974b0efe49f8fd86fc682cc5a5c5ac8a99cdb3620c32fbd4ac7f4978d1
-KAUSA_UPGRADE_FROM_IMAGE_DIGEST=sha256:6f812c35c7514db9f56bfbc971739bf765deb30e4f876143dfb5257928176eb6
+KAUSA_UPGRADE_FROM_VERSION=0.7.0
+KAUSA_UPGRADE_FROM_CHART_SHA256=bb0afafadc5e5182c5ceb76b0ae1a1955edd08b6390a778b5f14cea42ddb7940
+KAUSA_UPGRADE_FROM_IMAGE_DIGEST=sha256:37dc803266aba539e6fd4c4aff8f25ffda7dfbed2d0a2c05049e1c215c294329
