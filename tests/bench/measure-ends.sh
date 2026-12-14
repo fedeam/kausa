@@ -843,6 +843,24 @@ for i in range(0, len(docs), size):
   rm -f "$WORK"/paced-*.yaml
 }
 
+# One step of bar6's scale-down in one namespace, $1.
+bar6_scale_deployments() { k -n "$1" scale deploy --all --replicas=0 >/dev/null; }
+bar6_scale_replicasets() { k -n "$1" scale rs --all --replicas=0 >/dev/null; }
+bar6_delete_pods() { k delete --raw "/api/v1/namespaces/$1/pods" >/dev/null; }
+
+# Runs the step $3 in each of bar6's namespaces ($2) at once and waits for them all; $1 names the
+# phase in a failure.
+bar6_each() {
+  local phase=$1 namespaces=$2 step=$3 ns pid pids=()
+  for ns in $namespaces; do
+    "$step" "$ns" &
+    pids+=("$!")
+  done
+  for pid in "${pids[@]}"; do
+    wait "$pid" || fail "$phase: $step failed in one namespace"
+  done
+}
+
 # One phase of bar6, reportEnd $1: 500 failing Deployments, scaled to 0 within one minute once
 # their Incidents exist, then 335 seconds and the drain. Their progress deadline, 7200 seconds,
 # outlasts the phase: past the default 600, each would also be a D014 that its D005 handles, whose
@@ -863,18 +881,30 @@ bar6_phase() {
   wait_incidents "$PREFIX-$phase-failing-" 500 2400 ||
     fail "$phase: fewer than 500 Incidents after 40 minutes"
   sleep 30
-  echo "$phase: scaling the 500 Deployments to 0"
-  # One kubectl per namespace, all at once. One namespace after another, the signals of each
-  # namespace's 128 Deployments ended over 25 seconds, kubectl's own pacing of its requests (a
-  # hypothesis), and the four over 95, past the 55 seconds the summary's premise allows.
-  local pids=() pid
-  for ns in $(k get namespaces -o name | sed -n "s|^namespace/\($PREFIX-$phase-failing-.*\)|\1|p")
-  do
-    k -n "$ns" scale deploy --all --replicas=0 >/dev/null &
-    pids+=("$!")
-  done
-  for pid in "${pids[@]}"; do
-    wait "$pid" || fail "$phase: a scale to 0 failed"
+  echo "$phase: scaling the 500 Deployments to 0 and deleting their Pods"
+  # Left to the controller-manager, the Pods went at its pace: scaled one namespace after
+  # another, the signals ended over 95 seconds, and all at once over 85, each namespace's over
+  # about the same 85, past the 55 seconds the summary's premise allows. So each step runs in the
+  # four namespaces at once, and the last deletes each namespace's Pods, all the scenario's, in
+  # one deletecollection the API server serves. A ReplicaSet the Deployment controller has not
+  # yet scaled down would make its Pod again, so the ReplicaSets are scaled to 0 too, after their
+  # Deployments: before, the Deployment controller would scale them back up. The cluster's flags
+  # stay as they are: the Raspberry Pis have the same controller-manager.
+  local namespaces
+  namespaces=$(k get namespaces -o name |
+    sed -n "s|^namespace/\($PREFIX-$phase-failing-.*\)|\1|p")
+  bar6_each "$phase" "$namespaces" bar6_scale_deployments
+  bar6_each "$phase" "$namespaces" bar6_scale_replicasets
+  bar6_each "$phase" "$namespaces" bar6_delete_pods
+  local left gone=$((SECONDS + 300))
+  while :; do
+    left=0
+    for ns in $namespaces; do
+      left=$((left + $(k -n "$ns" get pods --no-headers 2>/dev/null | wc -l)))
+    done
+    [ "$left" -eq 0 ] && break
+    [ "$SECONDS" -lt "$gone" ] || fail "$phase: $left Pods left 300 seconds after the deletion"
+    sleep 1
   done
   local deadline=$((SECONDS + 1200))
   sleep 335
