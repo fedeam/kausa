@@ -485,5 +485,5 @@ default-render goldens,
 including a comparison of the cluster-scope rules with the v0.1.0 chart's: equal with `rollouts:
 false`, and with only the `deployments` rule more by default.
 
-`helm template` without a cluster needs `--kube-version` (1.32 or later): the chart declares
-`kubeVersion: ">=1.32.0-0"`, and helm's default version can be older.
+`helm template` without a cluster needs `--kube-version` (1.33 or later): the chart declares
+`kubeVersion: ">=1.33.0-0"`, and helm's default version can be older.

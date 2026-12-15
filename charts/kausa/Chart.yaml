@@ -5,8 +5,8 @@ type: application
 # The same version as the binary (Cargo.toml); the release checks that they match.
 version: 0.7.0
 appVersion: 0.7.0
-# k8s-openapi is built for the API of Kubernetes 1.32 (Cargo.toml); kausa uses only stable APIs.
-kubeVersion: ">=1.32.0-0"
+# k8s-openapi is built for the API of Kubernetes 1.33 (Cargo.toml); kausa uses only stable APIs.
+kubeVersion: ">=1.33.0-0"
 home: https://github.com/fedeam/kausa
 sources:
   - https://github.com/fedeam/kausa

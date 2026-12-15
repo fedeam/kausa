@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The minimum Kubernetes is now 1.33** (the chart's `kubeVersion` is `>=1.33.0-0`; it was 1.32):
+  kausa is built with `kube` 5.3.0 and `k8s-openapi` 0.29.0, whose oldest API is 1.33.
+
 ## [0.7.0] - 2026-12-14
 
 Every settled incident is now reported as facts, with or without a model: a `Detected` Event, and
