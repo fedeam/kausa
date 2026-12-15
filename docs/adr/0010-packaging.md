@@ -102,5 +102,5 @@ unchanged.
 Update 2026-12-15: rustls 0.23.48 deprecates `rustls::crypto::ring::default_provider` because ring
 has no post-quantum key exchange. kausa keeps ring, for the reasons above and because the
 Kubernetes client is built with it: the two calls that install it carry `#[expect(deprecated)]`
-with this update as the reason. Moving to aws-lc-rs, which brings a C and CMake build for each
+with this ADR as the reason. Moving to aws-lc-rs, which brings a C and CMake build for each
 architecture, and holding rustls below 0.23.48, which gives up its later fixes, were set aside.
