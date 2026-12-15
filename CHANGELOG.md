@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: the minimum Kubernetes is now 1.33** (the chart's `kubeVersion` is `>=1.33.0-0`; it
+  was 1.32): kausa is built with `kube` 5.3.0 and `k8s-openapi` 0.29.0, whose oldest API is 1.33.
+  **Upgrade note: on a 1.32 cluster `helm upgrade` refuses the chart; upgrade the cluster first.**
 - rustls 0.23.49, which deprecates ring's provider; kausa keeps ring, as
   [ADR 0010](docs/adr/0010-packaging.md)'s update of 2026-12-15 records.
 
