@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- rustls 0.23.49, which deprecates ring's provider; kausa keeps ring, as
+  [ADR 0010](docs/adr/0010-packaging.md)'s update of 2026-12-15 records.
+
 ## [0.7.0] - 2026-12-14
 
 Every settled incident is now reported as facts, with or without a model: a `Detected` Event, and
