@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **The minimum Kubernetes is now 1.33** (the chart's `kubeVersion` is `>=1.33.0-0`; it was 1.32):
-  kausa is built with `kube` 5.3.0 and `k8s-openapi` 0.29.0, whose oldest API is 1.33.
+- **Breaking: the minimum Kubernetes is now 1.33** (the chart's `kubeVersion` is `>=1.33.0-0`; it
+  was 1.32): kausa is built with `kube` 5.3.0 and `k8s-openapi` 0.29.0, whose oldest API is 1.33.
+  **Upgrade note: on a 1.32 cluster `helm upgrade` refuses the chart; upgrade the cluster first.**
 
 ## [0.7.0] - 2026-12-14
 

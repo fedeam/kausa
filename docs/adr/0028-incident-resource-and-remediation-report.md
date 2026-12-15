@@ -1326,5 +1326,5 @@ Update 2026-12-14: [0029](0029-incident-end-report.md) was accepted on 2026-12-1
 Update 2026-12-15: the oldest Kubernetes the chart allows is now 1.33 (`kubeVersion:
 >=1.33.0-0`), not 1.32: kausa moved to `kube` 5.3.0, which needs `k8s-openapi` 0.29.0, whose
 oldest API feature is `v1_33`, and Kubernetes 1.32 is no longer supported upstream. Bars 6 and 7
-were measured on k3s v1.32.0 and were not measured again on 1.33; that they hold on 1.33 is a
-hypothesis, backed by bar 7 holding on kind's Kubernetes v1.36.4.
+were measured in part on k3s v1.32.0 and were not measured again on 1.33; that they hold on 1.33
+is a hypothesis, backed by bar 7 holding on kind's Kubernetes v1.36.4.

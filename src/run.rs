@@ -177,8 +177,9 @@ fn inside(watch: &WatchKey, namespace: &str) -> bool {
 }
 
 /// Whether a watch error is the API server refusing the list or the watch (`403`). The status
-/// code decides, not the reason (docs/adr/0013-namespaced-install-mode.md). A watch already open
-/// when its grant is revoked reports the refusal as `WatchFailed` (kube-runtime 4.2.1).
+/// code decides, not the reason (docs/adr/0013-namespaced-install-mode.md). kube-client 5.3.0
+/// checks the watch response's status, so a refused watch is a `WatchStartFailed`; with 4.2.1 it
+/// was a `WatchFailed`. Both are matched.
 fn forbidden(error: &watcher::Error) -> bool {
     match error {
         watcher::Error::InitialListFailed(kube::Error::Api(status))
@@ -348,14 +349,14 @@ pub(crate) type Watches<K> = SelectAll<BoxStream<'static, Tagged<K>>>;
 
 /// One watch that starts over with a fresh watcher after a `403`, so that it lists again once
 /// access is back: kube-runtime 4.2.0 relists only after a failed list, and resumes a refused watch
-/// (with kube-client 4.2.1 a `WatchFailed`, open or resumed: `WatchStartFailed` is a transport
-/// error) from its resource version, which would never bring back the objects that did not change
-/// while `State` had dropped them (docs/adr/0013-namespaced-install-mode.md). It starts over the
-/// same way after any error inside an open watch (`interrupted`), so that a watch the API server
-/// cannot resume lists again instead of asking for the same resource version until it expires.
-/// After every error it waits for `backoff` before the next poll, as `StreamBackoff` does, but only
-/// an object the watch brings resets the delay, not a list: every fresh watcher sends `Init` and
-/// lists, so a refused namespace, or a watch that fails after every list, still backs off to the
+/// (a `WatchStartFailed` with kube-client 5.3.0, which checks the watch response's status; a
+/// `WatchFailed` with 4.2.1) from its resource version, which would never bring back the objects
+/// that did not change while `State` had dropped them (docs/adr/0013-namespaced-install-mode.md).
+/// It starts over the same way after any error inside an open watch (`interrupted`), so that a
+/// watch the API server cannot resume lists again instead of asking for the same resource version
+/// until it expires. After every error it waits for `backoff` before the next poll, as
+/// `StreamBackoff` does, but only an object the watch brings resets the delay, not a list: every
+/// fresh watcher sends `Init` and lists, so a refused namespace, or a watch that fails after every list, still backs off to the
 /// longest delay instead of being retried at the shortest one.
 struct Restarting<S, F, B> {
     start: F,

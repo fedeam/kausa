@@ -250,6 +250,6 @@ a restart starts with the burst, not a full hour. [0020. Check the model endpoin
 fails](0020-check-the-endpoint.md)'s breaker is kept across terms too.
 
 Update 2026-12-15: kausa is built with `kube` 5.3.0 and `k8s-openapi` 0.29.0 (`v1_33`), not
-`kube` 4.2.0 and `k8s-openapi` 0.28.0 (`v1_32`), and the chart requires Kubernetes 1.33: `kube`
+`kube` 4.2.1 and `k8s-openapi` 0.28.0 (`v1_32`), and the chart requires Kubernetes 1.33: `kube`
 5 needs `k8s-openapi` 0.29, which has no `v1_32`, and Kubernetes 1.32 is no longer supported
 upstream. `coordination::v1::Lease`, the one kausa uses, is unchanged.
