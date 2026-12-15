@@ -56,6 +56,9 @@ impl ModelClient {
         }
         // kausa uses ring, the provider the Kubernetes client is built with. Installing it twice
         // is harmless: the second call returns an error that is ignored.
+        // rustls 0.23.48 deprecates ring's provider for its lack of post-quantum key exchange;
+        // ADR 0010 keeps ring (its update of 2026-12-15).
+        #[expect(deprecated, reason = "ADR 0010 keeps ring")] // floor-ok: ADR 0010 keeps ring
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .no_proxy()
