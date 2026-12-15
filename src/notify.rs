@@ -156,6 +156,9 @@ impl Notifier {
     ) -> Result<Self, String> {
         // The provider the Kubernetes client and the model's client use; a second install is
         // refused, and that error is ignored.
+        // rustls 0.23.48 deprecates ring's provider for its lack of post-quantum key exchange;
+        // ADR 0010 keeps ring (its update of 2026-12-15).
+        #[expect(deprecated, reason = "ADR 0010 keeps ring")] // floor-ok: ADR 0010 keeps ring
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
             .no_proxy()

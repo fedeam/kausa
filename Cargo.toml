@@ -39,7 +39,7 @@ unicode-normalization = "0.1.26"
 # kausa installs ring, the provider the Kubernetes client already uses. No default features, so no
 # native TLS; the client is built with `no_proxy()`, so no proxy from the environment either.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
 
 [dev-dependencies]
 # Paused time in tests (`tokio::time::pause`); the same crate and version as above.
