@@ -204,3 +204,8 @@ parsed, and a page of 50 would pass the chart's 128Mi limit and crash-loop kausa
 A page of 2 stays under about 30 MiB, and the sweep drops the `metadata` it does not read before
 it reduces each object. The 55 KB per object holds for objects kausa writes only
 ([Explanation resource](../reference/explanation-resource.md)).
+
+Update 2026-12-15: the chart requires Kubernetes 1.33, not 1.32. kausa moved to `kube` 5.3.0, which
+needs `k8s-openapi` 0.29.0, whose oldest API feature is `v1_33`, and Kubernetes 1.32 is no longer
+supported upstream. The history uses only stable APIs (`apiextensions.k8s.io/v1` for its
+CustomResourceDefinition).
