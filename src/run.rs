@@ -356,8 +356,8 @@ pub(crate) type Watches<K> = SelectAll<BoxStream<'static, Tagged<K>>>;
 /// watch the API server cannot resume lists again instead of asking for the same resource version
 /// until it expires. After every error it waits for `backoff` before the next poll, as
 /// `StreamBackoff` does, but only an object the watch brings resets the delay, not a list: every
-/// fresh watcher sends `Init` and lists, so a refused namespace, or a watch that fails after every list, still backs off to the
-/// longest delay instead of being retried at the shortest one.
+/// fresh watcher sends `Init` and lists, so a refused namespace, or a watch that fails after every
+/// list, still backs off to the longest delay instead of being retried at the shortest one.
 struct Restarting<S, F, B> {
     start: F,
     watch: Option<S>,
