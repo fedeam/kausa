@@ -24,8 +24,9 @@ record too.
 
 Status as of 2026-12-21: kausa's Incidents, the remediation report and the end report are in
 v0.7.0 (2026-12-14), all off by default, and v0.7.0 is the minimum for any of them. kurita v0.1.0
-was released on 2026-12-21. The tested combination is kausa's release v0.7.0 with kurita's `main`
-at `cc78839`: kurita's end-to-end tests with kausa, run by hand in kind (node image
+was released on 2026-12-21. The tested combination is kausa's release v0.7.0 with kurita at
+`cc78839`, the branch of kurita's pull request #24, merged as `95c16d4` with the same `src/` and
+`charts/`: kurita's end-to-end tests with kausa, run by hand in kind (node image
 `kindest/node:v1.36.4`), installed kausa v0.7.0 with its Incidents, the remediation report and
 `incidents.reportEnd`, and kurita's chart and image built at that commit, and passed in both of
 kurita's scopes on 2026-12-14 ([Run the end-to-end tests in
@@ -204,7 +205,7 @@ If kurita has a Remediation and kausa sent nothing for it:
 
 ## Not verified
 
-- **kurita v0.1.0 with kausa.** The run with kausa used kurita's `main` at `cc78839`, before
+- **kurita v0.1.0 with kausa.** The run with kausa used kurita at `cc78839`, before
   v0.1.0 and its move to `kube` 5 and Kubernetes 1.33; the released chart and image have not run
   next to any kausa release.
 - **The commands on this page, as written.** They are taken from [Install kausa with
