@@ -275,8 +275,8 @@ tests/bench/measure-ends.sh bar5-held
 ```
 
 `bar5-held` runs kausa on the host (`--binary`), behind `tests/bench/held_proxy.py`, which
-forwards everything to a `kubectl proxy` of the context and holds only `GET
-/apis/apps/v1/namespaces/<namespace>/replicasets/<name>`, each answer `--holds` seconds, and only
+forwards everything to a `kubectl proxy` of the context and holds only
+`GET /apis/apps/v1/namespaces/<namespace>/replicasets/<name>`, each answer `--holds` seconds, and only
 once the script has written the acceptance's time, just before it creates the Remediations: the
 owner lookups of the detection, which read the same ReplicaSets, are answered at once. An owner
 lookup after that time would be held too; in these runs kausa makes none, since no Pod is
