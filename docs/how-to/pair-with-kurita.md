@@ -24,15 +24,17 @@ record too.
 
 Status as of 2026-12-21: kausa's Incidents, the remediation report and the end report are in
 v0.7.0 (2026-12-14), all off by default, and v0.7.0 is the minimum for any of them. kurita v0.1.0
-was released on 2026-12-21. kurita's end-to-end tests with kausa, run by hand in kind, installed
-kausa's release v0.7.0 with its Incidents, the remediation report and `incidents.reportEnd`, and
-kurita's chart from its repository, and passed in both of kurita's scopes on 2026-12-14 ([Run the
-end-to-end tests in
+was released on 2026-12-21. The tested combination is kausa's release v0.7.0 with kurita's `main`
+at `cc78839`: kurita's end-to-end tests with kausa, run by hand in kind (node image
+`kindest/node:v1.36.4`), installed kausa v0.7.0 with its Incidents, the remediation report and
+`incidents.reportEnd`, and kurita's chart and image built at that commit, and passed in both of
+kurita's scopes on 2026-12-14 ([Run the end-to-end tests in
 kind](https://github.com/fedeam/kurita/blob/main/docs/how-to/run-the-kind-tests.md#with-kausa)).
-kausa v0.7.0 is the only kausa release kurita v0.1.0 was tested with. kausa's own kind test checks
-the report against kurita's CustomResourceDefinition, not against a running kurita. The
-commands below, and kurita's chart pulled from its registry, were not run as written: see [Not
-verified](#not-verified).
+`cc78839` is before v0.1.0 and before kurita's change of 2026-12-15 (`c440101`) that moved it to
+`kube` 5 and `k8s-openapi` 0.29 and its chart's `kubeVersion` to `>=1.33.0-0`. **kurita v0.1.0 as
+released has not been run with kausa.** kausa's own kind test checks the report against kurita's
+CustomResourceDefinition, not against a running kurita. The commands below were not run as
+written: see [Not verified](#not-verified).
 
 ## Before you start
 
@@ -45,7 +47,8 @@ verified](#not-verified).
 - **For the report, notifications on** ([Send notifications to Slack, Telegram or a
   webhook](send-notifications.md)): the chart refuses `incidents.reportRemediations` without
   `incidents.enabled` and `notifications.enabled`, or with `dryRun`. Without a webhook, skip the
-  report: kurita still proposes, and you read its Remediations with `kubectl`.
+  report: leave `--set incidents.reportRemediations=true` out of step 1, or the chart refuses the
+  upgrade. kurita still proposes, and you read its Remediations with `kubectl`.
 - **The same namespaces for both.** kausa writes an Incident in the namespace of the failing
   workload, and kurita reads Incidents only in its scope: with kausa's `rbac.scope=namespaced`,
   give kurita `rbac.scope=namespaced` with the same `rbac.namespaces`, or give it
@@ -158,8 +161,10 @@ If kurita has a Remediation and kausa sent nothing for it:
 - **`incident-unknown`** in `kausa_remediations_ignored_total`: kausa reports only the Incidents
   the running process created, at most 500, each kept at least 6 hours. After a restart or a
   takeover, earlier Incidents are not reported.
-- **No Remediation at all** for an Incident: kurita sets aside an Incident 6 hours old or more, and
-  one its parse refuses, counted in `kurita_incidents_ignored_total{reason}`.
+- **No Remediation at all** for an Incident: kurita sets aside an Incident 6 hours old or more
+  (`too-old`), any Incident while it counts 500 Remediations or more (`at-cap`), and one its parse
+  refuses (`version`, `metadata`, `schema`, `vocabulary`, `name` or `rule`), or one over the
+  source's size cap (`too-large`), each counted in `kurita_incidents_ignored_total{reason}`.
 
 ## Turn it off
 
@@ -199,13 +204,16 @@ If kurita has a Remediation and kausa sent nothing for it:
 
 ## Not verified
 
+- **kurita v0.1.0 with kausa.** The run with kausa used kurita's `main` at `cc78839`, before
+  v0.1.0 and its move to `kube` 5 and Kubernetes 1.33; the released chart and image have not run
+  next to any kausa release.
 - **The commands on this page, as written.** They are taken from [Install kausa with
   Helm](install-with-helm.md), [Send notifications to Slack, Telegram or a
   webhook](send-notifications.md) and kurita's [Install kurita with
   Helm](https://github.com/fedeam/kurita/blob/main/docs/how-to/install-with-helm.md), which says
   that kurita's published chart and its commands were not run from the registry when it was
-  written. The tests above installed both from their images loaded into kind.
-- **A kausa release after v0.7.0 with kurita v0.1.0.** Not tested. kurita v0.1.0 reads the Incident
+  written. The run above installed both from images loaded into kind.
+- **A kausa release after v0.7.0 with kurita.** Not tested. kurita v0.1.0 reads the Incident
   schema and fact reasons of kausa v0.7.0; it refuses an Incident with a fact reason kausa adds
   later, as `vocabulary`, kurita's [Reading
   incidents](https://github.com/fedeam/kurita/blob/main/docs/reference/reading-incidents.md),
