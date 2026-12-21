@@ -301,6 +301,7 @@ kausa with Helm](docs/how-to/install-with-helm.md). To run your own build, build
 - [Data sent in notifications](docs/reference/data-sent-in-notifications.md)
 - [Install kausa with Helm](docs/how-to/install-with-helm.md)
 - [Send notifications to Slack, Telegram or a webhook](docs/how-to/send-notifications.md)
+- [Pair kausa with kurita](docs/how-to/pair-with-kurita.md)
 - [Try kausa against a cluster with a local model](docs/how-to/try-with-a-local-model.md)
 - [Set up a development environment and run the checks](docs/how-to/develop.md)
 - [Add a detection or redaction rule](docs/how-to/add-a-rule.md)

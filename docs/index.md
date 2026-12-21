@@ -177,6 +177,8 @@ checks](how-to/develop.md).
   long, and what it never stores.
 - [Incident resource](reference/incident-resource.md): the Incident object of each settled
   incident, off by default: what it holds, who may read it, and when kausa deletes it.
+- [Pair kausa with kurita](how-to/pair-with-kurita.md): install kurita v0.1.0 next to kausa
+  v0.7.0, see kurita's Remediation for an Incident and kausa's report of it, and turn it off.
 - [Try kausa against a cluster with a local model](how-to/try-with-a-local-model.md): a
   read-only run with Ollama.
 - [Add a detection or redaction rule](how-to/add-a-rule.md): the files, tests and docs to change.
