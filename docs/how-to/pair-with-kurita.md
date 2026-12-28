@@ -106,8 +106,8 @@ written: see [Not verified](#not-verified).
 
 Wait for a workload to fail, or make one fail in a test namespace that both scopes cover.
 
-1. **kausa's Incident**, one per settled incident, named `kausa.<fingerprint>.<first-seen Unix
-   seconds>`:
+1. **kausa's Incident**, one per settled incident, named
+   `kausa.<fingerprint>.<first-seen Unix seconds>`:
 
    ```sh
    kubectl get incidents -A
